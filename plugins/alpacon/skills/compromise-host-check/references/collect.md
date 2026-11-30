@@ -53,7 +53,7 @@ Before package verification, the check script uses `dpkg --search` or `rpm -qf` 
 
 ## The script
 
-Run this exact block with `execute_file`, `/bin/sh`, and arguments from the table. The block holds no tab and no quoted line break, so it survives being copied into a tool argument. The block is 925 lines, 53,555 bytes, with sha256 `ed310761523f60e7b0d4e7132dee850d9bec5d3a0cab4112dbb711bfba918b77`; the `run` record repeats the sha256 of the bytes that ran. Alpamon runs a verified file from a sealed copy at `/proc/self/fd/N`, so the check script hashes that path directly instead of putting it through the secret checks. The `R=` line is empty on a host; tests replace only that line to point at a fixture tree.
+Run this exact block with `execute_file`, `/bin/sh`, and arguments from the table. The block holds no tab and no quoted line break, so it survives being copied into a tool argument. The block is 936 lines, 54,490 bytes, with sha256 `ccd58222bbd50b7e1c8c43ca66f39cef6531b0fab4d6b5296fc744304725b5cd`; the `run` record repeats the sha256 of the bytes that ran. Alpamon runs a verified file from a sealed copy at `/proc/self/fd/N`, so the check script hashes that path directly instead of putting it through the secret checks. The `R=` line is empty on a host; tests replace only that line to point at a fixture tree.
 
 ```sh
 # compromise-host-check check script v1
@@ -127,7 +127,7 @@ parse_args() {
     esac
   done
   [ "$since_seen" -eq 1 ] || refuse 0 no-since
-  SINCE_EPOCH=$(awk -v d="$SINCE" 'BEGIN{split(d,a,"-");y=a[1]+0;m=a[2]+0;x=a[3]+0;y-=m<=2;e=int((y>=0?y:y-399)/400);q=y-e*400;z=int((153*(m+(m>2?-3:9))+2)/5)+x-1;print (e*146097+q*365+int(q/4)-int(q/100)+z-719468)*86400}')
+  SINCE_EPOCH=$(awk -v d="$SINCE" 'BEGIN{split(d,a,"-");y=a[1]+0;m=a[2]+0;x=a[3]+0;y-=m<=2;e=int((y>=0?y:y-399)/400);q=y-e*400;z=int((153*(m+(m>2?-3:9))+2)/5)+x-1;printf "%.0f\n", (e*146097+q*365+int(q/4)-int(q/100)+z-719468)*86400}')
 }
 
 begin_kind() { CURRENT_KIND=$1; KIND_RECORDS=0; KIND_UNKNOWNS=0; }
@@ -404,7 +404,7 @@ collect_authkeys() {
       [ -f "$file" ] || { unknown authkey "$logical" not-a-file; continue; }
       [ -r "$file" ] || { unknown authkey "$logical" unreadable; continue; }
       change_times "$file" || { unknown authkey "$logical" unreadable; continue; }; mtime=${CT%:*}; ctime=${CT#*:}
-      rows=$(read_file "$file" awk 'function keytype(s){return s~/^(ssh-(dss|rsa|ed25519)(-cert-v01@openssh.com)?|ecdsa-sha2-nistp(256|384|521)(-cert-v01@openssh.com)?|sk-(ssh-ed25519|ecdsa-sha2-nistp256)(-cert-v01)?@openssh.com)$/} function optnames(s, names,count,i,c,quoted,escaped,start,item,j,name,out,x){start=1;for(i=1;i<=length(s)+1;i++){c=substr(s,i,1);if(escaped){escaped=0;continue}if(c=="\\"){escaped=1;continue}if(c=="\""){quoted=!quoted;continue}if((c==","&&!quoted)||i>length(s)){item=substr(s,start,i-start);quoted=escaped=0;name="";for(j=1;j<=length(item);j++){c=substr(item,j,1);if(escaped){escaped=0;continue}if(c=="\\"){escaped=1;continue}if(c=="\""){quoted=!quoted;continue}if(c=="="&&!quoted){name=substr(item,1,j-1);break}}if(name=="")name=item;gsub(/^[ \t]+|[ \t]+$/, "", name);if(name!="")names[++count]=name;start=i+1}}for(i=1;i<=count;i++)for(j=i+1;j<=count;j++)if(names[j]<names[i]){x=names[i];names[i]=names[j];names[j]=x}for(i=1;i<=count;i++)out=out (out?",":"") names[i];return out} function parse(line,n,i,c,quoted,escaped,start,token,count){n=length(line);start=1;for(i=1;i<=n+1;i++){c=substr(line,i,1);if(escaped){escaped=0;continue}if(c=="\\"){escaped=1;continue}if(c=="\""){quoted=!quoted;continue}if(((c==" "||c=="\t")&&!quoted)||i>n){if(i>start){token=substr(line,start,i-start);if(keytype(token)){rest=substr(line,i+1);sub(/^[ \t]+/,"",rest);split(rest,a,/[ \t]+/);print NR "\t" token "\t" a[1] "\t" optnames(substr(line,1,start-1));return}}start=i+1}}print NR "\t?"} /^[ \t]*($|#)/{next} {parse($0)}') || { unknown authkey "$logical" changed-during-read; continue; }
+      rows=$(read_file "$file" awk 'function keytype(s){return s~/^(ssh-(dss|rsa|ed25519)(-cert-v01@openssh.com)?|ecdsa-sha2-nistp(256|384|521)(-cert-v01@openssh.com)?|sk-(ssh-ed25519|ecdsa-sha2-nistp256)(-cert-v01)?@openssh.com)$/} function optnames(s, names,count,i,c,quoted,escaped,start,item,j,name,out,x){start=1;for(i=1;i<=length(s)+1;i++){c=substr(s,i,1);if(escaped){escaped=0;continue}if(c=="\\"){escaped=1;continue}if(c=="\""){quoted=!quoted;continue}if((c==","&&!quoted)||i>length(s)){item=substr(s,start,i-start);quoted=escaped=0;name="";for(j=1;j<=length(item);j++){c=substr(item,j,1);if(escaped){escaped=0;continue}if(c=="\\"){escaped=1;continue}if(c=="\""){quoted=!quoted;continue}if(c=="="&&!quoted){name=substr(item,1,j-1);break}}if(name=="")name=item;gsub(/^[ \t]+|[ \t]+$/, "", name);if(name!="")names[++count]=name;start=i+1}}for(i=1;i<=count;i++)for(j=i+1;j<=count;j++)if(names[j]<names[i]){x=names[i];names[i]=names[j];names[j]=x}for(i=1;i<=count;i++)out=out (out?",":"") names[i];return out} function parse(line,n,i,c,quoted,escaped,start,token,count){n=length(line);start=1;for(i=1;i<=n+1;i++){c=substr(line,i,1);if(escaped){escaped=0;continue}if(c=="\\"){escaped=1;continue}if(c=="\""){quoted=!quoted;continue}if(((c==" "||c=="\t")&&!quoted)||i>n){if(i>start){token=substr(line,start,i-start);if(keytype(token)){rest=substr(line,i+1);sub(/^[ \t]+/,"",rest);split(rest,a,/[ \t]+/);print NR "\t" token "\t" a[1] "\t" optnames(substr(line,1,start-1));return}}start=i+1}}print NR "\t?"} /^[ \t\r]*($|#)/{next} {parse($0)}') || { unknown authkey "$logical" changed-during-read; continue; }
       [ -n "$rows" ] || continue
       while IFS=$TAB read -r line type blob options; do
         [ "$type" != '?' ] || { unknown authkey "$logical" unparsed; continue; }
@@ -803,7 +803,10 @@ program_info() {
   IFS=: read -r P_MTIME P_CTIME psize pdev pino <<EOF
 $pmeta
 EOF
-  if [ "$psize" -le "$MAX_HASH" ] 2>/dev/null; then RF_EXPECT=$pdev:$pino; psum=$(read_file "$R$1" sha256sum 2>/dev/null) && P_SHA=${psum%% *}; RF_EXPECT=; fi
+  if [ "$psize" -le "$MAX_HASH" ] 2>/dev/null; then
+    RF_EXPECT=$pdev:$pino; psum=$(read_file "$R$1" sha256sum 2>/dev/null); rc=$?; RF_EXPECT=
+    if [ "$rc" -eq 0 ]; then P_SHA=${psum%% *}; elif [ "$rc" -eq 125 ]; then unknown inspect "$1" changed-during-read; else unknown inspect "$1" unreadable; fi
+  fi
   package_of "$1"; P_PKG=$PKG
 }
 
@@ -821,7 +824,8 @@ inspect_programs() {
     /etc/anacrontab) program_awk='function out(k,from, i,t){for(i=from;i<=NF;i++){t=$i;gsub(/^["\047(]+|["\047);&|]+$/,"",t);if(i==from||t~/^\//)print NR "\t" k "\t" (i==from) "\t" t}} /^[ \t]*(#|$)/{next} /^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*=/{next} {out("cron",4)}';;
     *) return;;
   esac
-  rows=$(read_file "$R$1" awk "$program_awk") || { unknown inspect "$1" changed-during-read; return; }
+  RF_EXPECT=$fdev:$fino; rows=$(read_file "$R$1" awk "$program_awk"); rc=$?; RF_EXPECT=
+  [ "$rc" -eq 0 ] || { unknown inspect "$1" changed-during-read; return; }
   while IFS=$TAB read -r line key first program; do
     [ -n "$line" ] || continue
     [ "$first" = 1 ] || { [ -f "$R$program" ] && [ -x "$R$program" ]; } || continue
@@ -846,10 +850,16 @@ EOF
 inspect_keys() {
   command -v ssh-keygen >/dev/null 2>&1 || { unknown inspect "$1" missing-tool:ssh-keygen; return; }
   command -v journalctl >/dev/null 2>&1 || { unknown inspect "$1" missing-tool:journalctl; return; }
-  fps=$(read_file "$R$1" ssh-keygen -lf - 2>/dev/null | awk '$2~/^SHA256:/{print $2}') || { unknown inspect "$1" unparsed; return; }
+  listed=; RF_EXPECT=$fdev:$fino; keys=$(read_file "$R$1" awk '!/^[ \t\r]*(#|$)/{n++} END{print n+0}') && listed=$(read_file "$R$1" ssh-keygen -lf - 2>/dev/null); rc=$?; RF_EXPECT=
+  [ "$rc" -ne 125 ] || { unknown inspect "$1" changed-during-read; return; }
+  case "$keys" in ''|*[!0-9]*) unknown inspect "$1" unparsed; return;; esac
+  [ "$keys" -gt 0 ] || return
+  fps=$(printf '%s\n' "$listed" | awk '$2~/^SHA256:[A-Za-z0-9+\/]+$/{print $2}')
+  [ "$rc" -eq 0 ] && [ "$(printf '%s\n' "$fps" | awk 'NF{n++} END{print n+0}')" -eq "$keys" ] || unknown inspect "$1" unparsed
+  fps=$(printf '%s\n' "$fps" | sort -u)
   logins=$(journalctl -q _COMM=sshd --since "@$SINCE_EPOCH" -o short-unix 2>/dev/null) || { unknown inspect "$1" failed; return; }
   for fp in $fps; do
-    rows=$(printf '%s\n' "$logins" | awk -v fp="$fp" 'index($0," " fp)&&/Accepted publickey for /{u=$0; sub(/.*Accepted publickey for /,"",u); split(u,a," "); print int($1) "\t" a[1] "\t" a[3]}' | sort -u)
+    rows=$(printf '%s\n' "$logins" | awk -v fp="$fp" 'index($0," " fp)&&/Accepted publickey for /{u=$0; sub(/.*Accepted publickey for /,"",u); split(u,a," "); printf "%.0f\t%s\t%s\n", int($1), a[1], a[3]}' | sort -u)
     while IFS=$TAB read -r when user from; do
       [ -n "$when" ] && record key_login path "$1" fp "$fp" start "$when" user "$user" from "$from"
     done <<EOF
@@ -871,7 +881,7 @@ EOF
   if [ "$size" -le "$MAX_HASH" ] 2>/dev/null; then
     RF_EXPECT=$fdev:$fino; fsum=$(read_file "$file" sha256sum 2>/dev/null); rc=$?; RF_EXPECT=
     [ "$rc" -ne 125 ] || { unknown inspect "$logical" changed-during-read; return; }
-    [ "$rc" -ne 0 ] || sha=${fsum%% *}
+    if [ "$rc" -eq 0 ]; then sha=${fsum%% *}; else unknown inspect "$logical" unreadable; fi
   fi
   package_of "$logical"; verify_of "$logical" "$PKG"
   maybe_key sha256 "$sha"; k_sha=$MKEY; maybe_key package "$PKG"; k_pkg=$MKEY; maybe_key verify "$VERIFY"
@@ -887,7 +897,7 @@ inspect_process() {
   comm=?; IFS= read -r comm 2>/dev/null < "$proc/comm" || comm=?
   exe=$(readlink -- "$proc/exe" 2>/dev/null) || exe=?
   deleted=no; case "$exe" in *' (deleted)') exe=${exe%' (deleted)'}; deleted=yes;; esac
-  sha=?; xsum=$(read_file "$proc/exe" sha256sum 2>/dev/null) && sha=${xsum%% *}
+  sha=?; if xsum=$(read_file "$proc/exe" sha256sum 2>/dev/null); then sha=${xsum%% *}; elif [ "$exe" != '?' ] && [ -d "$proc" ]; then unknown inspect "/proc/$pid" unreadable; fi
   PKG=?; [ "$exe" = '?' ] || [ "$deleted" = yes ] || package_of "$exe"
   start=$(stat -c %Y -- "$proc" 2>/dev/null) || start=?
   chain= parent=$pid hops=0
@@ -898,6 +908,7 @@ inspect_process() {
     chain=${chain}${chain:+,}$parent:$name; hops=$((hops + 1))
     [ "$parent" != 1 ] || break
   done
+  [ -d "$proc" ] || { unknown inspect "/proc/$pid" exited; return; }
   maybe_key comm "$comm"; k_comm=$MKEY; maybe_key exe "$exe"; k_exe=$MKEY; maybe_key sha256 "$sha"; k_sha=$MKEY; maybe_key package "$PKG"; k_pkg=$MKEY; maybe_key start "$start"
   record process pid "$pid" "$k_comm" "$comm" "$k_exe" "$exe" deleted "$deleted" "$k_sha" "$sha" "$k_pkg" "$PKG" "$MKEY" "$start" chain "$chain"
 }
@@ -987,6 +998,6 @@ The check script requires Linux `/dev/fd` and `/proc/self/fd`, POSIX `sh`, `awk`
 
 Absolute secrets are stat’ed before account files or any other file is read. Home-relative secrets are stat’ed immediately after reading only passwd and login.defs. Secret overlap checks logical paths, targets resolved with `readlink -f`, and device and inode numbers, so a hard link is also an overlap, before opening, hashing, or grepping; an unresolved candidate is skipped conservatively. Account records include every passwd entry, classify numeric UID zero as `root`, and classify non-login system accounts as `system-nologin`. An empty passwd password field overrides shadow with `password=none`. When passwd is not read, the `secret` check for `~/` paths and the `authkey` and `systemd_unit` checks emit `unknown` for `/etc/passwd`. An `authorized_keys` line that is neither blank, a comment, nor parsed as a key emits `reason=unparsed`. A symlink is recorded even when its target is gone, so a dangling link is a record rather than `unreadable`; a regular-file target is hashed and searched through the link, and the record reports the later of the link's and the target's times. Runtime `.scope` and `.slice` units and their drop-in directories are skipped. When `/lib` is a symlink, the `/lib` unit directories are not walked a second time, and package ownership accepts either the `/lib` or the `/usr/lib` spelling. A secret pattern that passes through a directory the check script cannot search or list is `unknown` with `reason=unsearchable`, even when other matches exist. A read-only mount reports `atime_mode=readonly`, and the last mount on a mount point decides the mode. `pkg_modified` records carry the file's `mtime` and `ctime`. The alias check stats every package path in one batched `xargs` call and compares device and inode numbers with the secrets', including those recorded when the secrets were first stat’ed; the batch is bracketed by the root directory, so a `stat` that never ran skips verification. When a secret is a directory, a package path that resolves inside it skips verification too, while a package that owns the directory itself does not, since a verifier hashes no directory, and so does a regular package file on its filesystem with more hard links than the inventory lists for that inode, since the unlisted link may sit inside the secret. The verifier then opens package paths itself, so a path swapped between this check and the verifier is outside what the check script can guard.
 
-Socket records use the last `pid=N,fd=` occurrence in the `users:((...))` field and normalize IPv4-mapped addresses before encoding. A packaged unit directory lists a unit changed before `since` only when a requested pattern matches it or the search fails. Systemd discovery also includes `/run/systemd/transient`, both `system.control` directories, and every account’s `~/.local/share/systemd/user`. A secret whose nearest existing parent directory is unsearchable is `unknown` with `reason=unsearchable`. A failed pattern search prints `hits=?` and an `unknown` record for the file. A symlinked sudoers or `authorized_keys` file reports the later of the link’s and the target’s times. Only TCP listeners set `listening=yes` on a TCP connection. Sshd keywords written as `Keyword=value` are read like `Keyword value`, and `dpkg` diversion lines never count as package ownership. Every file, `wtmp` included, is read through a descriptor opened once and checked first: it must be a regular file, keep the inode it had when its metadata was read, resolve through `/proc/self/fd` to a path outside every secret, and match no secret's device and inode, then or at the first stat, nor be a hard-linked file while a secret is a directory. A directory secret whose ctime changed since its first stat refuses every read for the rest of the run, and the cron, systemd and web-root walks never list a directory inside a secret. A FIFO swapped in between the regular-file check and the open blocks that open; the run then ends without an `end` record. A refused or changed file is dropped as `reason=changed-during-read`, and a sudoers, sshd, `authorized_keys`, `/etc/shadow` or `wtmp` path that is not a regular file is `reason=not-a-file`. A missing `wtmp` is `reason=absent`. When `last` is wtmpdb, it reads `/var/log/wtmp.db` itself after the same path checks; util-linux `last` reads the checked descriptor, and its output counts only with a `begins` line. An sshd `Include` outside `/etc/ssh/sshd_config.d` is `reason=include-outside-default`. Sudoers files that sudo skips, those with a dot or a trailing `~`, are not read. An RPM `missing` line with an error is `unknown` with `reason=unreadable`. A login without a remote address has an empty `from`. Cron coverage includes `/etc/cron.yearly`; systemd coverage includes `/run/systemd/user` and the system and user generator directories. Package verification preserves spaced paths, accepts RPM attribute markers `c`, `d`, `g`, `l`, `r`, and ignores non-file diagnostics. Unknown digest evidence means position 3 for dpkg or position 3 (the `5` test) for RPM, rather than any `?` elsewhere.
+Socket records use the last `pid=N,fd=` occurrence in the `users:((...))` field and normalize IPv4-mapped addresses before encoding. A packaged unit directory lists a unit changed before `since` only when a requested pattern matches it or the search fails. Systemd discovery also includes `/run/systemd/transient`, both `system.control` directories, and every account’s `~/.local/share/systemd/user`. A secret whose nearest existing parent directory is unsearchable is `unknown` with `reason=unsearchable`. A failed pattern search prints `hits=?` and an `unknown` record for the file. A symlinked sudoers or `authorized_keys` file reports the later of the link’s and the target’s times. Only TCP listeners set `listening=yes` on a TCP connection. Sshd keywords written as `Keyword=value` are read like `Keyword value`, and `dpkg` diversion lines never count as package ownership. Every file, `wtmp` included, is read through a descriptor opened once and checked first: it must be a regular file, keep the inode it had when its metadata was read, resolve through `/proc/self/fd` to a path outside every secret, and match no secret's device and inode, then or at the first stat, nor be a hard-linked file while a secret is a directory. A directory secret whose ctime changed since its first stat refuses every read for the rest of the run, and the cron, systemd and web-root walks never list a directory inside a secret. A FIFO swapped in between the regular-file check and the open blocks that open; the run then ends without an `end` record. A refused or changed file is dropped as `reason=changed-during-read`, and a sudoers, sshd, `authorized_keys`, `/etc/shadow` or `wtmp` path that is not a regular file is `reason=not-a-file`. A missing `wtmp` is `reason=absent`. In inspect mode, a file, program or process executable whose hash fails is `unknown` with `reason=unreadable`, and a file or program larger than 16 MiB is not hashed and shows `sha256=?`. An `authorized_keys` file is `reason=unparsed` when `ssh-keygen` fails or yields a different number of fingerprints than it has key lines; the logins of the fingerprints it did yield are still listed, once per fingerprint. Its key lines, and the programs a unit or cron file names, are read from the inode that was hashed, so a file swapped in between is `reason=changed-during-read`. A process that exits while it is read is `reason=exited`. When `last` is wtmpdb, it reads `/var/log/wtmp.db` itself after the same path checks; util-linux `last` reads the checked descriptor, and its output counts only with a `begins` line. An sshd `Include` outside `/etc/ssh/sshd_config.d` is `reason=include-outside-default`. Sudoers files that sudo skips, those with a dot or a trailing `~`, are not read. An RPM `missing` line with an error is `unknown` with `reason=unreadable`. A login without a remote address has an empty `from`. Cron coverage includes `/etc/cron.yearly`; systemd coverage includes `/run/systemd/user` and the system and user generator directories. Package verification preserves spaced paths, accepts RPM attribute markers `c`, `d`, `g`, `l`, `r`, and ignores non-file diagnostics. Unknown digest evidence means position 3 for dpkg or position 3 (the `5` test) for RPM, rather than any `?` elsewhere.
 
 RPM verification passes [`--nodeps --noscripts`](https://rpm.org/docs/latest/man/rpm.8) so package verification scriptlets do not execute on the host.

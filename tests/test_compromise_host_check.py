@@ -178,6 +178,7 @@ def _collect(
     awk: str = 'awk',
     extra_fakes: dict[str, str] | None = None,
     sealed: bool = False,
+    environ: dict[str, str] | None = None,
     **env: str,
 ) -> Run:
     tmp_path.mkdir(parents=True, exist_ok=True)
@@ -211,7 +212,7 @@ def _collect(
     try:
         result = subprocess.run(  # noqa: S603  # documented script against isolated fakes
             [f'/bin/{shell}', entry, *args],
-            env={**os.environ, 'PATH': path, **logs, **env},
+            env={**os.environ, 'PATH': path, **logs, **(environ or {}), **env},
             capture_output=True,
             check=False,
             text=True,
@@ -230,7 +231,14 @@ JOURNALCTL = """case " $* " in
 esac"""
 
 
-def _inspect_host(tmp_path: Path, shell: str, *targets: str) -> Run:
+def _inspect_host(
+    tmp_path: Path,
+    shell: str,
+    *targets: str,
+    files: dict[str, str] | None = None,
+    fakes: dict[str, str] | None = None,
+    **env: str,
+) -> Run:
     root = _host_tree(tmp_path)
     _write(root, 'usr/local/bin/beacon', 'binary\n')
     _write(
@@ -257,6 +265,8 @@ def _inspect_host(tmp_path: Path, shell: str, *targets: str) -> Run:
     _write(root, 'proc/900/stat', '900 (bash) S 1 900 900 0\n')
     _write(root, 'proc/1/comm', 'systemd\n')
     _write(root, 'proc/1/stat', '1 (systemd) S 0 1 1 0\n')
+    for relative, content in (files or {}).items():
+        _write(root, relative, content)
     return _collect(
         tmp_path,
         shell,
@@ -271,11 +281,14 @@ def _inspect_host(tmp_path: Path, shell: str, *targets: str) -> Run:
                 'inspect=/proc/4121',
             )
         ),
-        extra_fakes={'journalctl': JOURNALCTL},
-        JOURNAL_JSON='{"_COMM":"bash","_SYSTEMD_UNIT":"session-3.scope","MESSAGE":"hunter2"}\n'
-        '{"_COMM":"bash","_SYSTEMD_UNIT":"session-3.scope"}',
-        JOURNAL_SSHD='1789000000.5 host sshd[7]: Accepted publickey for alice from '
-        '203.0.113.9 port 51000 ssh2: ED25519 SHA256:AAAAC3Nz',
+        extra_fakes={'journalctl': JOURNALCTL, **(fakes or {})},
+        environ={
+            'JOURNAL_JSON': '{"_COMM":"bash","_SYSTEMD_UNIT":"session-3.scope","MESSAGE":"hunter2"}\n'
+            '{"_COMM":"bash","_SYSTEMD_UNIT":"session-3.scope"}',
+            'JOURNAL_SSHD': '1789000000.5 host sshd[7]: Accepted publickey for alice from '
+            '203.0.113.9 port 51000 ssh2: ED25519 SHA256:AAAAC3Nz',
+            **env,
+        },
     )
 
 
@@ -2224,6 +2237,19 @@ def test_an_authorized_keys_line_without_a_known_key_type_is_unknown(
     assert 'check kind=authkey status=partial' in result.lines
 
 
+def test_a_crlf_blank_line_in_authorized_keys_is_not_unparsed(
+    tmp_path: Path, shell: str
+):
+    root = _host_tree(tmp_path)
+    keys = 'ssh-ed25519 AAAAfixture ok\r\n\r\n \t\r\n# note\r\n'
+    _write(root, 'home/alice/.ssh/authorized_keys', keys)
+
+    result = _collect(tmp_path, shell, root, f'since={SINCE}')
+
+    assert [row['line'] for row in result.records('authkey')] == ['1']
+    assert not any(row['kind'] == 'authkey' for row in result.records('unknown'))
+
+
 def test_checks_that_walk_account_homes_are_unknown_when_passwd_is_not_read(
     tmp_path: Path, shell: str
 ):
@@ -3291,6 +3317,251 @@ def test_inspect_finds_logins_with_a_named_key(tmp_path: Path, shell: str):
         ('SHA256:AAAAC3Nz', 'alice', '203.0.113.9')
     ]
     assert 'note' not in '\n'.join(result.lines)
+
+
+def test_inspect_is_unknown_for_keys_when_ssh_keygen_fails(tmp_path: Path, shell: str):
+    result = _inspect_host(
+        tmp_path,
+        shell,
+        'inspect=/home/alice/.ssh/authorized_keys',
+        fakes={'ssh-keygen': 'cat >/dev/null; exit 255'},
+    )
+
+    assert result.records('key_login') == []
+    assert (
+        'unknown kind=inspect path=/home/alice/.ssh/authorized_keys reason=unparsed'
+    ) in result.lines
+    assert 'check kind=inspect status=partial' in result.lines
+
+
+def test_inspect_is_unknown_for_a_key_line_without_a_fingerprint(
+    tmp_path: Path, shell: str
+):
+    result = _inspect_host(
+        tmp_path,
+        shell,
+        'inspect=/home/alice/.ssh/authorized_keys',
+        files={
+            'home/alice/.ssh/authorized_keys': (
+                'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5fixture note\n'
+                'ssh-ed25519 AAAAbroken second\n'
+            )
+        },
+    )
+
+    assert [row['fp'] for row in result.records('key_login')] == ['SHA256:AAAAC3Nz']
+    assert (
+        'unknown kind=inspect path=/home/alice/.ssh/authorized_keys reason=unparsed'
+    ) in result.lines
+
+
+def test_inspect_does_not_count_a_crlf_blank_line_as_a_key(tmp_path: Path, shell: str):
+    result = _inspect_host(
+        tmp_path,
+        shell,
+        'inspect=/home/alice/.ssh/authorized_keys',
+        files={
+            'home/alice/.ssh/authorized_keys': (
+                'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5fixture note\r\n\r\n \t\r\n'
+            )
+        },
+    )
+
+    assert result.records('unknown') == []
+    assert 'check kind=inspect status=complete' in result.lines
+
+
+def test_inspect_lists_a_key_registered_twice_once(tmp_path: Path, shell: str):
+    result = _inspect_host(
+        tmp_path,
+        shell,
+        'inspect=/home/alice/.ssh/authorized_keys',
+        files={
+            'home/alice/.ssh/authorized_keys': (
+                'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5fixture one\n'
+                'from="203.0.113.9" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5fixture two\n'
+            )
+        },
+        fakes={
+            'ssh-keygen': 'cat >/dev/null\n'
+            "printf '256 SHA256:AAAAC3Nz one (ED25519)\\n256 SHA256:AAAAC3Nz two (ED25519)\\n'"
+        },
+    )
+
+    assert len(result.records('key_login')) == 1
+    assert result.records('unknown') == []
+
+
+def test_inspect_is_unknown_when_the_key_file_is_swapped_after_it_was_hashed(
+    tmp_path: Path, shell: str
+):
+    keys = 'home/alice/.ssh/authorized_keys'
+    swap = tmp_path / 'swap'
+    swap.mkdir()
+    replacement = _write(swap, 'keys', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5fixture new\n')
+
+    result = _inspect_host(
+        tmp_path,
+        shell,
+        f'inspect=/{keys}',
+        fakes={
+            'sha256sum': 'cat >/dev/null\n'
+            'n=$(($(cat "$SWAP_COUNT" 2>/dev/null || echo 0) + 1)); echo "$n" > "$SWAP_COUNT"\n'
+            '[ "$n" -ne 2 ] || /bin/mv "$SWAP_SRC" "$SWAP_DST"\n'
+            "printf '%064d  -\\n' 0"
+        },
+        SWAP_COUNT=str(swap / 'count'),
+        SWAP_SRC=str(replacement),
+        SWAP_DST=str(tmp_path / 'host' / keys),
+    )
+
+    assert result.records('key_login') == []
+    assert (
+        f'unknown kind=inspect path=/{keys} reason=changed-during-read' in result.lines
+    )
+
+
+def test_inspect_is_unknown_when_a_cron_file_is_swapped_after_it_was_hashed(
+    tmp_path: Path, shell: str
+):
+    swap = tmp_path / 'swap'
+    swap.mkdir()
+    replacement = _write(swap, 'cron', '* * * * * root /usr/local/bin/other\n')
+
+    result = _inspect_host(
+        tmp_path,
+        shell,
+        'inspect=/etc/cron.d/beacon',
+        fakes={
+            'sha256sum': 'cat >/dev/null\n'
+            'n=$(($(cat "$SWAP_COUNT" 2>/dev/null || echo 0) + 1)); echo "$n" > "$SWAP_COUNT"\n'
+            '[ "$n" -ne 2 ] || /bin/mv "$SWAP_SRC" "$SWAP_DST"\n'
+            "printf '%064d  -\\n' 0"
+        },
+        SWAP_COUNT=str(swap / 'count'),
+        SWAP_SRC=str(replacement),
+        SWAP_DST=str(tmp_path / 'host/etc/cron.d/beacon'),
+    )
+
+    assert result.records('exec') == []
+    assert (
+        'unknown kind=inspect path=/etc/cron.d/beacon reason=changed-during-read'
+    ) in result.lines
+
+
+def test_inspect_is_unknown_when_ssh_keygen_prints_no_fingerprint(
+    tmp_path: Path, shell: str
+):
+    result = _inspect_host(
+        tmp_path,
+        shell,
+        'inspect=/home/alice/.ssh/authorized_keys',
+        fakes={'ssh-keygen': "cat >/dev/null; printf 'notice SHA256: invalid\\n'"},
+    )
+
+    assert result.records('key_login') == []
+    assert (
+        'unknown kind=inspect path=/home/alice/.ssh/authorized_keys reason=unparsed'
+    ) in result.lines
+
+
+def test_inspect_is_unknown_for_a_process_that_exits_while_read(
+    tmp_path: Path, shell: str
+):
+    real = shutil.which('greadlink') or shutil.which('readlink')
+    assert real is not None
+
+    result = _inspect_host(
+        tmp_path,
+        shell,
+        'inspect=/proc/4121',
+        fakes={
+            'readlink': 'case "$*" in (*/proc/4121/exe) /bin/rm -rf "$PROC_DIR"; exit 1;; esac\n'
+            'exec "$REAL_READLINK" "$@"'
+        },
+        PROC_DIR=str(tmp_path / 'host/proc/4121'),
+        REAL_READLINK=real,
+    )
+
+    assert result.records('process') == []
+    assert 'unknown kind=inspect path=/proc/4121 reason=exited' in result.lines
+
+
+def test_inspect_prints_a_login_after_2038_as_a_time(tmp_path: Path, shell: str):
+    result = _inspect_host(
+        tmp_path,
+        shell,
+        'inspect=/home/alice/.ssh/authorized_keys',
+        JOURNAL_SSHD='4102444800.5 host sshd[7]: Accepted publickey for alice from '
+        '203.0.113.9 port 51000 ssh2: ED25519 SHA256:AAAAC3Nz',
+    )
+
+    assert [row['start'] for row in result.records('key_login')] == [
+        '2100-01-01T00:00:00Z'
+    ]
+
+
+def test_inspect_never_reuses_the_previous_key_file_fingerprints(
+    tmp_path: Path, shell: str
+):
+    real = shutil.which('awk')
+    assert real is not None
+
+    result = _inspect_host(
+        tmp_path,
+        shell,
+        'inspect=/home/alice/.ssh/authorized_keys',
+        'inspect=/root/.ssh/authorized_keys',
+        files={'root/.ssh/authorized_keys': 'ssh-ed25519 AAAArootkey root\n'},
+        fakes={
+            'awk': 'case "$*" in (*\'(#|$)/{n++}\'*)\n'
+            '  n=$(($(cat "$AWK_COUNT" 2>/dev/null || echo 0) + 1)); echo "$n" > "$AWK_COUNT"\n'
+            '  [ "$n" -ne 2 ] || { "$REAL_AWK" "$@"; exit 2; };;\n'
+            'esac\n'
+            'exec "$REAL_AWK" "$@"'
+        },
+        AWK_COUNT=str(tmp_path / 'awk-count'),
+        REAL_AWK=real,
+    )
+
+    assert [row['path'] for row in result.records('key_login')] == [
+        '/home/alice/.ssh/authorized_keys'
+    ]
+    assert (
+        'unknown kind=inspect path=/root/.ssh/authorized_keys reason=unparsed'
+    ) in result.lines
+
+
+def test_inspect_of_a_key_file_with_no_keys_is_complete(tmp_path: Path, shell: str):
+    result = _inspect_host(
+        tmp_path,
+        shell,
+        'inspect=/home/alice/.ssh/authorized_keys',
+        files={'home/alice/.ssh/authorized_keys': '# no keys yet\n\n'},
+        fakes={'ssh-keygen': 'cat >/dev/null; exit 255'},
+    )
+
+    assert result.records('unknown') == []
+    assert 'check kind=inspect status=complete' in result.lines
+
+
+@pytest.mark.parametrize(
+    ('target', 'unhashed'),
+    [
+        ('inspect=/etc/cron.d/beacon', '/etc/cron.d/beacon'),
+        ('inspect=/etc/cron.d/beacon', '/usr/local/bin/beacon'),
+        ('inspect=/proc/4121', '/proc/4121'),
+    ],
+)
+def test_inspect_is_unknown_for_a_hash_that_failed(
+    tmp_path: Path, shell: str, target: str, unhashed: str
+):
+    result = _inspect_host(
+        tmp_path, shell, target, fakes={'sha256sum': 'cat >/dev/null; exit 1'}
+    )
+
+    assert f'unknown kind=inspect path={unhashed} reason=unreadable' in result.lines
+    assert 'check kind=inspect status=partial' in result.lines
 
 
 def test_inspect_follows_a_process_to_its_parents(tmp_path: Path, shell: str):
