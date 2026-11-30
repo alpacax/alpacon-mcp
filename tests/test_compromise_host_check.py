@@ -169,6 +169,32 @@ def _write(root: Path, relative: str, content: str, when: int = AFTER) -> Path:
     return path
 
 
+def _age_atime(path: Path) -> int:
+    """Move `path`'s atime before its mtime, so relatime records the next read."""
+    os.utime(path, ns=(BEFORE * 10**9, path.stat().st_mtime_ns))
+    return path.stat().st_atime_ns
+
+
+def _skip_unless_reads_set_atime(tmp_path: Path) -> None:
+    probe = tmp_path / 'atime-probe'
+    (probe / 'entry').mkdir(parents=True)
+    _write(probe, 'file', 'x')
+    before = (_age_atime(probe), _age_atime(probe / 'file'))
+    os.listdir(probe)
+    (probe / 'file').read_bytes()
+    after = (probe.stat().st_atime_ns, (probe / 'file').stat().st_atime_ns)
+    if any(old == new for old, new in zip(before, after, strict=True)):
+        pytest.skip('this filesystem does not record reads in atime')
+
+
+def _tree_state(*roots: Path) -> dict[Path, tuple[int, int]]:
+    return {
+        path: (path.lstat().st_mtime_ns, path.lstat().st_size)
+        for root in roots
+        for path in [root, *root.rglob('*')]
+    }
+
+
 def _collect(
     tmp_path: Path,
     shell: str,
@@ -461,6 +487,45 @@ def test_the_script_writes_no_file(shell: str):
     assert not re.search(
         r'(?:^|[\s;|&])>(?![=>&]|\s*/dev/null)\s*["$A-Za-z/]', script, re.M
     )
+
+
+@pytest.mark.parametrize(
+    'mode',
+    [
+        ('webroot=/var/www/html', 'pattern=/dev/tcp/', 'protect=/app/.env'),
+        ('inspect=/etc/cron.d/beacon', 'inspect=/proc/4121'),
+    ],
+)
+def test_a_run_leaves_the_host_and_temp_directory_unchanged(
+    tmp_path: Path, shell: str, mode: tuple[str, ...]
+):
+    root = _host_tree(tmp_path)
+    _write(root, 'app/.env', 'secret\n')
+    _write(root, 'var/www/html/shell.php', '<?php echo 1; ?>\n')
+    _write(root, 'etc/cron.d/beacon', '* * * * * root /usr/local/bin/beacon\n')
+    _write(root, 'usr/local/bin/beacon', 'binary\n').chmod(0o755)
+    _write(root, 'proc/4121/comm', 'beacon\n')
+    (root / 'proc/4121/exe').symlink_to(root / 'usr/local/bin/beacon')
+    _write(root, 'proc/4121/stat', '4121 (beacon) S 1 4121 4121 0\n')
+    temp = tmp_path / 'tmpdir'
+    temp.mkdir()
+    before = _tree_state(root, temp)
+
+    result = _collect(
+        tmp_path,
+        shell,
+        root,
+        f'since={SINCE}',
+        *mode,
+        extra_fakes={'journalctl': JOURNALCTL},
+        TMPDIR=str(temp),
+        JOURNAL_JSON='',
+        JOURNAL_SSHD='',
+    )
+
+    assert result.lines[-1].startswith('end status=complete records=')
+    assert len(result.lines) > 3
+    assert _tree_state(root, temp) == before
 
 
 def test_only_one_file_holds_the_check_script(shell: str):
@@ -1976,9 +2041,11 @@ def test_every_content_reader_honors_secret_overlap(
     content: str,
     extra_args: tuple[str, ...],
 ):
+    _skip_unless_reads_set_atime(tmp_path)
     root = _host_tree(tmp_path)
-    _write(root, relative, content)
+    secret = _write(root, relative, content)
     logical = '/' + relative
+    atime = _age_atime(secret)
 
     result = _collect(
         tmp_path,
@@ -1995,6 +2062,7 @@ def test_every_content_reader_honors_secret_overlap(
         and row['reason'] == 'secret-overlap'
         for row in result.records('unknown')
     )
+    assert secret.stat().st_atime_ns == atime
 
 
 def test_package_verification_does_not_hash_a_named_secret(tmp_path: Path, shell: str):
@@ -3576,14 +3644,46 @@ def test_inspect_follows_a_process_to_its_parents(tmp_path: Path, shell: str):
 
 
 def test_inspect_never_opens_a_protected_file(tmp_path: Path, shell: str):
-    result = _inspect_host(
-        tmp_path, shell, 'protect=/etc/cron.d/beacon', 'inspect=/etc/cron.d/beacon'
+    _skip_unless_reads_set_atime(tmp_path)
+    root = _host_tree(tmp_path)
+    secret = _write(root, 'etc/cron.d/beacon', '* * * * * root /usr/bin/beacon\n')
+    atime = _age_atime(secret)
+
+    result = _collect(
+        tmp_path,
+        shell,
+        root,
+        f'since={SINCE}',
+        'protect=/etc/cron.d/beacon',
+        'inspect=/etc/cron.d/beacon',
     )
 
     assert result.records('file') == []
     assert (
         'unknown kind=inspect path=/etc/cron.d/beacon reason=secret-overlap'
     ) in result.lines
+    assert secret.stat().st_atime_ns == atime
+
+
+def test_a_directory_secret_is_never_listed_or_read(tmp_path: Path, shell: str):
+    _skip_unless_reads_set_atime(tmp_path)
+    root = _host_tree(tmp_path)
+    inner = _write(root, 'app/conf/db.php', '<?php $password = "x"; ?>\n')
+    directory = root / 'app/conf'
+    atimes = (_age_atime(directory), _age_atime(inner))
+
+    result = _collect(
+        tmp_path,
+        shell,
+        root,
+        f'since={SINCE}',
+        'webroot=/app',
+        'pattern=password',
+        'protect=/app/conf',
+    )
+
+    assert result.lines[-1].startswith('end status=complete')
+    assert (directory.stat().st_atime_ns, inner.stat().st_atime_ns) == atimes
 
 
 def test_inspect_reports_missing_targets_and_bad_pids(tmp_path: Path, shell: str):
