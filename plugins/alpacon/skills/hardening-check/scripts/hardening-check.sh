@@ -474,8 +474,8 @@ else ef "mode=${1-}" "group=${3-}";fi
 U08(){
 pw&&gp||return 0
 names=$(awk -F: '
-FILENAME==ARGV[1]{if ($3==0 && $1!="root")out[$1]=1;next}
-NF!=4{bad=1}$3==0{n=split($4,a,",");for (i=1;i<=n;i++)if (a[i]!="" && a[i]!="root")out[a[i]]=1}
+FILENAME==ARGV[1]{if($4!~/^[0-9]+$/)bad=1;else if ($4==0 && $1!="root")out[$1]=1;next}
+NF!=4||$3!~/^[0-9]+$/{bad=1}$3==0{n=split($4,a,",");for (i=1;i<=n;i++)if (a[i]!="" && a[i]!="root")out[a[i]]=1}
 END{if(bad||FNR==0)exit 1;for (name in out)print name}
 ' "$P" "$G")||{ ur;return;}
 rl admin_accounts names "$names"
@@ -483,8 +483,8 @@ rl admin_accounts names "$names"
 U09(){
 pw&&gp||return 0
 names=$(awk -F: '
-FILENAME==ARGV[1]{users[$1]=1;gids[$4]=1;next}
-NF!=4{bad=1}{used=($3 in gids);n=split($4,a,",");for (i=1;i<=n;i++)if (a[i] in users)used=1;if (!used)print $1}
+FILENAME==ARGV[1]{users[$1]=1;gids[$4+0]=1;bad+=$4!~/^[0-9]+$/;next}
+NF!=4||$3!~/^[0-9]+$/{bad=1}{used=(($3+0) in gids);n=split($4,a,",");for (i=1;i<=n;i++)if (a[i] in users)used=1;if (!used)print $1}
 END{if(bad||FNR==0)exit 1}
 ' "$P" "$G")||{ ur;return;}
 rl orphan_groups names "$names"
@@ -955,17 +955,17 @@ p '%s\n' "$2" | awk -F= -v mode="$1" '
 function trim(v){sub(/^[ \t]+/,"",v);sub(/[ \t]+$/,"",v);return v}
 function safe(v,a,n,i){n=split(v,a,/[, \t]+/);for(i=1;i<=n;i++){if(a[i]=="warn_if_reject")i++
 else if(a[i]~/^((reject|defer)_unauth_destination|reject)$/)return 1;else if(a[i]=="permit")return 0}}
-function judge(rec, a,n,r,l,d,net,s,end,pair,eq,name,value){
+function judge(rec, a,n,r,l,d,net,s,end,pair,eq,name,value,c,dp){
 n=split(rec,a,/[ \t]+/)
-if(a[2]!="inet"||a[8]!~/(^|\/)smtpd$/)return 3
+if((a[2]!="inet"&&(a[2]!="pass"||!ps||a[1]!=svc))||a[8]!~/(^|\/)smtpd$/)return 3
 r=recipient;l=relay;d=vrfy;net=networks;greeting=banner;s=rec
 while(match(s,/-o[ \t]+/)){
 s=substr(s,RSTART+RLENGTH)
-if(substr(s,1,1)=="{"){end=index(s,"}");if(!end)return 2;pair=substr(s,2,end-2);s=substr(s,end+1)}
+if(substr(s,1,1)=="{"){for(end=2;end<=length(s);end++){c=substr(s,end,1);if(c=="{")dp++;else if(c=="}"&&!dp--)break}
+if(end>length(s))return 2;pair=substr(s,2,end-2);s=substr(s,end+1);dp=0}
 else{pair=s;sub(/[ \t].*/,"",pair);s=substr(s,length(pair)+1)}
 eq=index(pair,"=");if(!eq)return 2
 name=tolower(trim(substr(pair,1,eq-1)));value=tolower(trim(substr(pair,eq+1)))
-if(index(value,"$")||index(value,sprintf("%c",96)))return 2
 if(name=="smtpd_recipient_restrictions")r=value
 else if(name=="smtpd_relay_restrictions")l=value
 else if(name=="disable_vrfy_command")d=value
@@ -974,33 +974,40 @@ else if(name=="smtpd_banner")greeting=value
 }
 return policy(r,l,d,net,greeting)
 }
-function policy(r,l,d,net,greeting){
-    if(mode=="mail")return d!="yes"
-    if(mode=="banner")return greeting==""||greeting~/[$]mail_name/
+function ref(v){return index(v,"$")||index(v,sprintf("%c",96))}
+function policy(r,l,d,net,greeting,g){
+    if(mode=="mail")return d=="yes"?0:ref(d)?2:1
+    if(mode=="banner"){if(greeting==""||greeting~/[$]([{(]mail_name[})]|mail_name([^a-z0-9_]|$))/)return 1
+        g=greeting;gsub(/[$]([{(]my(hostname|domain)[})]|my(hostname|domain)([^a-z0-9_]|$))/,"",g);g=trim(g);return ref(g)?2:g~/^(esmtp)?$/}
     if(net~/\/0([, \t]|$)|(^|[, \t])[*]([, \t]|$)/)return 1
+    if(ref(net)||ref(l)||ref(r))return 2
     return !safe(l)&&!safe(r)
 }
-BEGIN{relay="defer_unauth_destination"}
+BEGIN{relay="defer_unauth_destination";svc="smtpd"}
 $0=="!POSTFIX_MASTER"{master=1;next}
 $0=="!INCOMPLETE"{unknown=1;next}
 !master{
-key=tolower($1);gsub(/[ \t]/,"",key);value=tolower($2)
+key=tolower($1);gsub(/[ \t]/,"",key);value=tolower(substr($0,index($0,"=")+1))
 if(key=="smtpd_recipient_restrictions")recipient=value
 else if(key=="smtpd_relay_restrictions")relay=value
 else if(key=="disable_vrfy_command")vrfy=trim(value)
 else if(key=="mynetworks")networks=value
 else if(key=="smtpd_banner")banner=trim(value)
+else if(key=="postscreen_greet_banner"){pg=trim(value);pgs=1}
+else if(key=="smtpd_service_name")svc=trim(value)
 next
 }
-{master_records[++count]=$0}
+{split($0,f,/[ \t]+/);k=f[1] " " f[2];if(!(k in rec))order[++count]=k;rec[k]=$0}
 END{
+for(i=1;i<=count;i++){split(rec[order[i]],f,/[ \t]+/);ps+=f[8]~/(^|\/)postscreen$/}
 for(i=1;i<=count;i++){
-    result=judge(master_records[i])
+    result=judge(rec[order[i]])
     if(result==3)continue
     observed=1
     if(result==1)bad=1;else if(result==2)unknown=1
 }
-if(!observed&&!unknown)bad=policy(recipient,relay,vrfy,networks,banner)
+if(mode=="banner"&&ps&&!(pgs&&pg=="")){result=policy("","","","",pgs?pg:banner);bad+=result==1;unknown+=result==2}
+if(!observed&&!unknown){result=policy(recipient,relay,vrfy,networks,banner);bad=result==1;unknown=result==2}
 if(bad)exit 1;if(unknown)exit 2
 }'
 }
@@ -1205,8 +1212,10 @@ function unquote(line,txt,a,n,v){while(match(line,/"([^"\\]|\\.)*"/)){a=RSTART;n
 txt=txt substr(line,1,a-1) (v=="any"||v=="none"?v:"@");line=substr(line,a+n)}q+=(line~/"/);return txt line}
 {o=o " " unquote($0)}END{gsub(/^[ \t\r\n]+/,"",o);gsub(/[{};]/," & ",o);n=split(tolower(o),t,/[ \t\r\n]+/);
 d=0;st[0]=1
-for(i=1;i<=n;i++)if(t[i]=="{"){h=t[st[d]];if(h==k){r++;g=op[d];j=i;l=1;u=v=dn=0;while(l&&j<n){j++;if(t[j]=="{")l++;else if(t[j]=="}")l--;else{a=t[j];
-ng=sub(/^!/,"",a)||t[j-1]=="!";if(a~/^(any|0[.]0[.]0[.]0\/(0|0[.]0[.]0[.]0)|::\/0)$/){if(ng)dn=1;else u+=!dn}else if(!dn&&a!=""&&a!~/^[;!]$/&&a!="none"&&!ip(a))v=1}}if(l)x++;
+for(i=1;i<=n;i++)if(t[i]=="{"){h=t[st[d]];if(h==k){r++;g=op[d];j=i;l=1;u=v=d4=d6=nst=0;while(l&&j<n){j++;if(t[j]=="{"){l++;if(t[j-1]=="!")nst=v=1}else if(t[j]=="}")l--;else if(!nst){a=t[j]
+if(a=="key"){j++;v=1;continue}
+ng=sub(/^!/,"",a)||t[j-1]=="!";w4=a~/^(any|0[.]0[.]0[.]0\/(0|0[.]0[.]0[.]0))$/;w6=a~/^(any|::\/0)$/;dn=d4&&d6
+if(l>1&&ng)nst=v=1;else if(w4||w6){if(ng){d4=d4||w4;d6=d6||w6}else u+=w4&&!d4||w6&&!d6}else if(!dn&&a!=""&&a!~/^[;!]$/&&a!="none"&&!ip(a))v=1}}if(l)x++;
 b+=u;x+=v;gl+=g&&!u&&!v}
 op[++d]=h=="options";st[d]=i+1}else if(t[i]==";")st[d]=i+1;else if(t[i]=="}"){d--;st[d]=i+1}print r+0,b+0,x+q+(d!=0),gl+0}' )||{ eu rules=unknown coverage=unknown reason=check-error;return;}
 set -- $s;r=$1

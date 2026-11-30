@@ -145,11 +145,13 @@ The script judges 51 of the 67 items. 13 need a person, 3 belong to another skil
 - `U-37`: Ordinary users run a 750 `crontab` or `at` through its group, so that group must be `root` or have no members.
 - `U-40`: With zero exports in `/etc/exports` and `/etc/exports.d/*.exports`, no share lacks access control (PDF p. 89). The export configuration files must still be root-owned with no permission bit beyond 644.
 - `U-40`: An export line with no client, with only default options such as `/srv -rw`, or with whitespace between the path and its options as in `/srv (rw)`, shares the path with every host, as `exportfs` reports it for `<world>`, so it counts as unrestricted.
+- `U-47`, `U-50`, `U-51`: An explicit address list counts as restricted; the check does not judge how wide its prefixes are, so a list whose prefixes together cover every address, such as `0.0.0.0/1; 128.0.0.0/1;`, passes. A list that nests another list with a negation, names a key or ACL, or references a Postfix variable is `unknown`.
 - `U-53`: ProFTPD's default `ServerIdent on` banner names the product even where it omits the version, so only `ServerIdent off` or a custom string without product, version or `%` variables passes.
 - `U-57`: ProFTPD refuses root unless `RootLogin` is on, so its part fails only where some `RootLogin` turns root login on, in any context.
 - `U-57`: vsftpd blocks root when either its active `user_list` does or a deny-sense `pam_listfile` file in its PAM service lists root.
 - `U-62`: Sendmail's stock `SmtpGreetingMessage`, which carries the `$v` or `$Z` version macro, counts as no warning message.
 - `U-62`: Postfix's stock `smtpd_banner`, which carries `$mail_name`, counts as no warning message.
+- `U-62`: A Postfix banner that holds only `$myhostname` or `$mydomain` counts as no warning message. Behind `postscreen`, its first greeting, `postscreen_greet_banner` (by default `smtpd_banner` from `main.cf`), is judged as well.
 - `U-63`: The guide's pass line names mode 640 and its fail line says beyond 640, so a stricter mode such as the 440 that Ubuntu and Rocky Linux ship passes.
 
 ## Needs a person

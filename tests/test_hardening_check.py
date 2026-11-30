@@ -3044,6 +3044,235 @@ def config_semantics_runs(tmp_path_factory):
             group=BASE_DEBIAN.group + 'crontab:x:107:\n',
             stats=(('/usr/bin/crontab', '750 root crontab'),),
         ),
+        'bind-ipv4-only-denial': _debian(
+            files=(
+                (
+                    '/etc/bind/named.conf.options',
+                    'version "Authorized use only";\nallow-transfer { !0.0.0.0/0; any; };\nallow-update { !0.0.0.0/0; any; };\n',
+                ),
+            )
+        ),
+        'bind-both-families-denied': _debian(
+            files=(
+                (
+                    '/etc/bind/named.conf.options',
+                    'version "Authorized use only";\nallow-transfer { !0.0.0.0/0; !::/0; any; };\nallow-update { !::/0; !0.0.0.0/0; any; };\n',
+                ),
+            )
+        ),
+        'postfix-postscreen-vrfy': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\nsmtpd pass - - y - - smtpd\n  -o disable_vrfy_command=no\n',
+                ),
+            )
+        ),
+        'postfix-postscreen': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\nsmtpd pass - - y - - smtpd\n',
+                ),
+            )
+        ),
+        'admin-primary-group': _debian(
+            passwd=PASSWD + 'opsadmin:x:1500:0:Ops:/home/opsadmin:/bin/sh\n'
+        ),
+        'bind-nested-negation': _debian(
+            files=(
+                (
+                    '/etc/bind/named.conf.options',
+                    'version "Authorized use only";\nallow-transfer { { !any; }; any; };\nallow-update { none; };\n',
+                ),
+            )
+        ),
+        'bind-negated-nested-list': _debian(
+            files=(
+                (
+                    '/etc/bind/named.conf.options',
+                    'version "Authorized use only";\nallow-transfer { !{ any; }; any; };\nallow-update { none; };\n',
+                ),
+            )
+        ),
+        'postfix-redefined-service': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\nsmtpd pass - - y - - smtpd\n  -o disable_vrfy_command=no\nsmtpd pass - - y - - smtpd\n  -o disable_vrfy_command=yes\n',
+                ),
+            )
+        ),
+        'postfix-variable-in-other-option': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\nsmtpd pass - - y - - smtpd\n  -o { syslog_name = $myhostname/mx }\n  -o disable_vrfy_command=no\n',
+                ),
+            )
+        ),
+        'postfix-braced-mail-name': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = $myhostname ESMTP ${mail_name}\n',
+                ),
+            )
+        ),
+        'zero-padded-primary-gid': _debian(
+            passwd=PASSWD.replace('root:x:0:0:', 'root:x:0:00:')
+        ),
+        'postfix-indirect-mynetworks': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\nmynetworks = $trusted_networks\ntrusted_networks = 127.0.0.0/8\nsmtpd_relay_restrictions = permit_mynetworks, reject_unauth_destination\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - - smtpd\n  -o trusted_networks=0.0.0.0/0\n',
+                ),
+            )
+        ),
+        'postfix-indirect-banner': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\ngreeting = $mail_name\nsmtpd_banner = $myhostname ESMTP $greeting\n',
+                ),
+            )
+        ),
+        'postfix-banner-option-and-vrfy': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - - smtpd\n  -o smtpd_banner=$myhostname\n  -o disable_vrfy_command=no\n',
+                ),
+            )
+        ),
+        'postfix-unreferenced-pass-service': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\nsmtpd pass - - y - - smtpd\nunused pass - - y - - smtpd\n  -o disable_vrfy_command=no\n',
+                ),
+            )
+        ),
+        'postfix-notice-variable-banner': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nmail_name_notice = Authorized use only\nsmtpd_banner = $myhostname ESMTP ${mail_name_notice}\n',
+                ),
+            )
+        ),
+        'bind-nested-address-list': _debian(
+            files=(
+                (
+                    '/etc/bind/named.conf.options',
+                    'version "Authorized use only";\nallow-transfer { { 192.0.2.2; }; };\nallow-update { none; };\n',
+                ),
+            )
+        ),
+        'non-numeric-primary-gid': _debian(
+            passwd=PASSWD + 'ops:x:1500:bad:Ops:/home/ops:/bin/sh\n'
+        ),
+        'postfix-brace-inside-braced-value': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = no\nsmtpd_banner = Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - - smtpd\n  -o { syslog_name = ${myhostname} -o disable_vrfy_command=yes }\n',
+                ),
+            )
+        ),
+        'postfix-postscreen-stock-greeting': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = $myhostname ESMTP $mail_name\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\nsmtpd pass - - y - - smtpd\n  -o { smtpd_banner = $myhostname Authorized use only }\n',
+                ),
+            )
+        ),
+        'postfix-postscreen-own-greeting': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = $myhostname ESMTP $mail_name\npostscreen_greet_banner = Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\nsmtpd pass - - y - - smtpd\n  -o { smtpd_banner = $myhostname Authorized use only }\n',
+                ),
+            )
+        ),
+        'postfix-hostname-only-banner': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - - smtpd\n  -o smtpd_banner=$myhostname\n',
+                ),
+            )
+        ),
+        'postfix-equals-in-banner': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = $myhostname ESMTP server=$mail_name\n',
+                ),
+            )
+        ),
+        'bind-nested-world': _debian(
+            files=(
+                (
+                    '/etc/bind/named.conf.options',
+                    'version "Authorized use only";\nallow-transfer { { any; }; };\nallow-update { none; };\n',
+                ),
+            )
+        ),
+        'bind-key-named-any': _debian(
+            files=(
+                (
+                    '/etc/bind/named.conf.options',
+                    'version "Authorized use only";\nallow-transfer { key "any"; };\nallow-update { none; };\n',
+                ),
+            )
+        ),
     }
     return _parsed_cases(tmp_path_factory, hosts)
 
@@ -3089,6 +3318,17 @@ def config_semantics_runs(tmp_path_factory):
         ('pwquality-not-enforcing', 'U-02'),
         ('crontab-user-group', 'U-37'),
         ('exim-heavy', 'U-62'),
+        ('bind-ipv4-only-denial', 'U-50'),
+        ('bind-ipv4-only-denial', 'U-51'),
+        ('postfix-postscreen-vrfy', 'U-48'),
+        ('postfix-variable-in-other-option', 'U-48'),
+        ('postfix-braced-mail-name', 'U-62'),
+        ('postfix-banner-option-and-vrfy', 'U-48'),
+        ('postfix-brace-inside-braced-value', 'U-48'),
+        ('postfix-postscreen-stock-greeting', 'U-62'),
+        ('postfix-hostname-only-banner', 'U-62'),
+        ('postfix-equals-in-banner', 'U-62'),
+        ('bind-nested-world', 'U-50'),
     ],
 )
 def test_settings_that_expose_a_service_are_violations(
@@ -3143,6 +3383,13 @@ def test_settings_that_expose_a_service_are_violations(
         ('nfs-hash-in-quoted-path', 'U-40'),
         ('chrony-second-sourcedir', 'U-65'),
         ('crontab-memberless-group', 'U-37'),
+        ('bind-both-families-denied', 'U-50'),
+        ('bind-both-families-denied', 'U-51'),
+        ('postfix-postscreen', 'U-48'),
+        ('postfix-redefined-service', 'U-48'),
+        ('postfix-unreferenced-pass-service', 'U-48'),
+        ('bind-nested-address-list', 'U-50'),
+        ('postfix-postscreen-own-greeting', 'U-62'),
     ],
 )
 def test_documented_defaults_and_alternate_syntax_pass_a_secured_setting(
@@ -3151,6 +3398,19 @@ def test_documented_defaults_and_alternate_syntax_pass_a_secured_setting(
     run, _ = config_semantics_runs[case]
 
     assert run.items[ItemId(item_id)].verdict is Verdict.PASS
+
+
+def test_u09_matches_a_zero_padded_primary_gid_to_its_group(config_semantics_runs):
+    run, _ = config_semantics_runs['zero-padded-primary-gid']
+
+    assert 'root' not in run.items[ItemId('U-09')].facts['names']
+
+
+def test_u08_counts_an_account_whose_primary_group_is_root(config_semantics_runs):
+    run, _ = config_semantics_runs['admin-primary-group']
+
+    item = run.items[ItemId('U-08')]
+    assert (item.facts['admin_accounts'], item.facts['names']) == ('1', ('opsadmin',))
 
 
 @pytest.mark.parametrize(
@@ -3163,6 +3423,14 @@ def test_documented_defaults_and_alternate_syntax_pass_a_secured_setting(
         ('hosts-equiv-fifo', 'U-27', 'incomplete'),
         ('rhosts-symlink', 'U-27', 'incomplete'),
         ('faillock-custom-conf', 'U-03', 'incomplete'),
+        ('bind-nested-negation', 'U-50', 'incomplete'),
+        ('bind-negated-nested-list', 'U-50', 'incomplete'),
+        ('postfix-indirect-mynetworks', 'U-47', 'incomplete'),
+        ('postfix-indirect-banner', 'U-62', 'incomplete'),
+        ('postfix-notice-variable-banner', 'U-62', 'incomplete'),
+        ('non-numeric-primary-gid', 'U-08', 'incomplete'),
+        ('non-numeric-primary-gid', 'U-09', 'incomplete'),
+        ('bind-key-named-any', 'U-50', 'incomplete'),
     ],
 )
 def test_unobservable_state_is_unknown_rather_than_judged(
