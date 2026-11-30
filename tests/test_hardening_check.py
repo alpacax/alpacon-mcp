@@ -3265,6 +3265,233 @@ def config_semantics_runs(tmp_path_factory):
                 ),
             )
         ),
+        'postfix-listener-selects-backend': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\n  -o smtpd_service_name=smtpd2\nsmtpd pass - - y - - smtpd\nsmtpd2 pass - - y - - smtpd\n  -o disable_vrfy_command=no\n',
+                ),
+            )
+        ),
+        'postfix-listener-greet-banner': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\n  -o { postscreen_greet_banner = $myhostname ESMTP $mail_name }\nsmtpd pass - - y - - smtpd\n',
+                ),
+            )
+        ),
+        'postfix-listener-smtpd-banner': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\n  -o { smtpd_banner = $myhostname ESMTP $mail_name }\nsmtpd pass - - y - - smtpd\n',
+                ),
+            )
+        ),
+        'postfix-listener-own-greeting': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = $myhostname ESMTP $mail_name\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\n  -o { postscreen_greet_banner = Authorized use only }\nsmtpd pass - - y - - smtpd\n  -o { smtpd_banner = Authorized use only }\n',
+                ),
+            )
+        ),
+        'postfix-variable-service-name': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\nbackend = smtpd2\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\n  -o smtpd_service_name=$backend\nsmtpd pass - - y - - smtpd\nsmtpd2 pass - - y - - smtpd\n  -o disable_vrfy_command=no\n',
+                ),
+            )
+        ),
+        'postfix-uppercase-service-name': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\n  -o smtpd_service_name=SMTPD2\nsmtpd pass - - y - - smtpd\nSMTPD2 pass - - y - - smtpd\n  -o disable_vrfy_command=no\n',
+                ),
+            )
+        ),
+        'postfix-mynetworks-file': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\nmynetworks = /etc/postfix/trusted\nsmtpd_relay_restrictions = permit_mynetworks, reject_unauth_destination\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - - smtpd\n',
+                ),
+            )
+        ),
+        'postfix-negated-world-network': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\nmynetworks = 127.0.0.0/8, !0.0.0.0/0\nsmtpd_relay_restrictions = permit_mynetworks, reject_unauth_destination\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - - smtpd\n',
+                ),
+            )
+        ),
+        'postfix-literal-product-greeting': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = $myhostname Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\n  -o { postscreen_greet_banner = $myhostname ESMTP Postfix }\nsmtpd pass - - y - - smtpd\n',
+                ),
+            )
+        ),
+        'postfix-greet-banner-default-reference': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = $myhostname Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\n  -o postscreen_greet_banner=$smtpd_banner\nsmtpd pass - - y - - smtpd\n',
+                ),
+            )
+        ),
+        'postfix-hash-inside-option': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = $myhostname Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\n  -o { postscreen_greet_banner = $myhostname Authorized use only #1 }\nsmtpd pass - - y - - smtpd\n',
+                ),
+            )
+        ),
+        'postfix-bare-option': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen -o\nsmtpd pass - - y - - smtpd\n',
+                ),
+            )
+        ),
+        'postfix-uppercase-parameter-name': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\n  -o SMTPD_SERVICE_NAME=alt\nsmtpd pass - - y - - smtpd\n  -o disable_vrfy_command=no\nalt pass - - y - - smtpd\n',
+                ),
+            )
+        ),
+        'postfix-unused-uppercase-service': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\nsmtpd pass - - y - - smtpd\nSMTPD pass - - y - - smtpd\n  -o disable_vrfy_command=no\n',
+                ),
+            )
+        ),
+        'postfix-zero-padded-mask': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\nmynetworks = 0.0.0.0/00\nsmtpd_relay_restrictions = permit_mynetworks, reject_unauth_destination\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - - smtpd\n',
+                ),
+            )
+        ),
+        'postfix-cidr-table-network': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = Authorized use only\nmynetworks = cidr:/etc/postfix/0\nsmtpd_relay_restrictions = permit_mynetworks, reject_unauth_destination\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - - smtpd\n',
+                ),
+            )
+        ),
+        'postfix-punctuation-banner': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = $myhostname ESMTP #\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - - smtpd\n',
+                ),
+            )
+        ),
+        'postfix-smtp-product-greeting': _debian(
+            files=(
+                (
+                    '/etc/postfix/main.cf',
+                    'disable_vrfy_command = yes\nsmtpd_banner = $myhostname Authorized use only\n',
+                ),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\n  -o { postscreen_greet_banner = $myhostname SMTP Postfix }\nsmtpd pass - - y - - smtpd\n',
+                ),
+            )
+        ),
+        'exim-acl-text-in-banner': _debian(
+            installed='openssh-server exim4-daemon-heavy',
+            active_units='sshd.service',
+            loaded_units='sshd.service',
+            files=(
+                (
+                    '/etc/exim4/exim4.conf',
+                    'smtp_banner = $smtp_active_hostname Authorized use only # acl_smtp_vrfy = accept\n',
+                ),
+            ),
+        ),
         'bind-key-named-any': _debian(
             files=(
                 (
@@ -3329,6 +3556,15 @@ def config_semantics_runs(tmp_path_factory):
         ('postfix-hostname-only-banner', 'U-62'),
         ('postfix-equals-in-banner', 'U-62'),
         ('bind-nested-world', 'U-50'),
+        ('postfix-listener-selects-backend', 'U-48'),
+        ('postfix-listener-greet-banner', 'U-62'),
+        ('postfix-listener-smtpd-banner', 'U-62'),
+        ('postfix-uppercase-service-name', 'U-48'),
+        ('postfix-literal-product-greeting', 'U-62'),
+        ('postfix-uppercase-parameter-name', 'U-48'),
+        ('postfix-zero-padded-mask', 'U-47'),
+        ('postfix-punctuation-banner', 'U-62'),
+        ('postfix-smtp-product-greeting', 'U-62'),
     ],
 )
 def test_settings_that_expose_a_service_are_violations(
@@ -3390,6 +3626,12 @@ def test_settings_that_expose_a_service_are_violations(
         ('postfix-unreferenced-pass-service', 'U-48'),
         ('bind-nested-address-list', 'U-50'),
         ('postfix-postscreen-own-greeting', 'U-62'),
+        ('postfix-listener-own-greeting', 'U-62'),
+        ('postfix-negated-world-network', 'U-47'),
+        ('postfix-greet-banner-default-reference', 'U-62'),
+        ('postfix-hash-inside-option', 'U-62'),
+        ('postfix-unused-uppercase-service', 'U-48'),
+        ('exim-acl-text-in-banner', 'U-48'),
     ],
 )
 def test_documented_defaults_and_alternate_syntax_pass_a_secured_setting(
@@ -3431,6 +3673,10 @@ def test_u08_counts_an_account_whose_primary_group_is_root(config_semantics_runs
         ('non-numeric-primary-gid', 'U-08', 'incomplete'),
         ('non-numeric-primary-gid', 'U-09', 'incomplete'),
         ('bind-key-named-any', 'U-50', 'incomplete'),
+        ('postfix-variable-service-name', 'U-48', 'incomplete'),
+        ('postfix-mynetworks-file', 'U-47', 'incomplete'),
+        ('postfix-bare-option', 'U-48', 'incomplete'),
+        ('postfix-cidr-table-network', 'U-47', 'incomplete'),
     ],
 )
 def test_unobservable_state_is_unknown_rather_than_judged(

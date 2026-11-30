@@ -949,38 +949,33 @@ esac
 *) cfg "$ec";;
 esac
 }
-records(){ awk '{sub(/#.*/,"");if($0~/^[ \t]*$/)next;if($0~/^[ \t]/)s=s " " $0;else{if(s!="")print s;s=$0}}END{print s}';}
+records(){ awk '{sub(/^[ \t]*#.*/,"");if($0~/^[ \t]*$/)next;if($0~/^[ \t]/)s=s " " $0;else{if(s!="")print s;s=$0}}END{print s}';}
 postfix_va(){
 p '%s\n' "$2" | awk -F= -v mode="$1" '
 function trim(v){sub(/^[ \t]+/,"",v);sub(/[ \t]+$/,"",v);return v}
 function safe(v,a,n,i){n=split(v,a,/[, \t]+/);for(i=1;i<=n;i++){if(a[i]=="warn_if_reject")i++
 else if(a[i]~/^((reject|defer)_unauth_destination|reject)$/)return 1;else if(a[i]=="permit")return 0}}
-function judge(rec, a,n,r,l,d,net,s,end,pair,eq,name,value,c,dp){
-n=split(rec,a,/[ \t]+/)
-if((a[2]!="inet"&&(a[2]!="pass"||!ps||a[1]!=svc))||a[8]!~/(^|\/)smtpd$/)return 3
-r=recipient;l=relay;d=vrfy;net=networks;greeting=banner;s=rec
-while(match(s,/-o[ \t]+/)){
-s=substr(s,RSTART+RLENGTH)
+function opts(rec,o, s,end,pair,eq,c,dp,n,v){split("",o);s=rec;if(s~/[ \t]-o[ \t]*$/)return 2
+while(match(s,/-o[ \t]+/)){s=substr(s,RSTART+RLENGTH)
 if(substr(s,1,1)=="{"){for(end=2;end<=length(s);end++){c=substr(s,end,1);if(c=="{")dp++;else if(c=="}"&&!dp--)break}
 if(end>length(s))return 2;pair=substr(s,2,end-2);s=substr(s,end+1);dp=0}
 else{pair=s;sub(/[ \t].*/,"",pair);s=substr(s,length(pair)+1)}
 eq=index(pair,"=");if(!eq)return 2
-name=tolower(trim(substr(pair,1,eq-1)));value=tolower(trim(substr(pair,eq+1)))
-if(name=="smtpd_recipient_restrictions")r=value
-else if(name=="smtpd_relay_restrictions")l=value
-else if(name=="disable_vrfy_command")d=value
-else if(name=="mynetworks")net=value
-else if(name=="smtpd_banner")greeting=value
-}
-return policy(r,l,d,net,greeting)
+n=trim(substr(pair,1,eq-1));v=trim(substr(pair,eq+1));o[n]=n=="smtpd_service_name"?v:tolower(v)}}
+function ov(o,k,d){return k in o?o[k]:d}
+function judge(rec, a,o){split(rec,a,/[ \t]+/)
+if((a[2]!="inet"&&(a[2]!="pass"||!(a[1] in sv)))||a[8]!~/(^|\/)smtpd$/)return 3
+if(opts(rec,o))return 2
+return policy(ov(o,"smtpd_recipient_restrictions",recipient),ov(o,"smtpd_relay_restrictions",relay),ov(o,"disable_vrfy_command",vrfy),
+ov(o,"mynetworks",networks),ov(o,"smtpd_banner",banner))
 }
 function ref(v){return index(v,"$")||index(v,sprintf("%c",96))}
 function policy(r,l,d,net,greeting,g){
     if(mode=="mail")return d=="yes"?0:ref(d)?2:1
     if(mode=="banner"){if(greeting==""||greeting~/[$]([{(]mail_name[})]|mail_name([^a-z0-9_]|$))/)return 1
-        g=greeting;gsub(/[$]([{(]my(hostname|domain)[})]|my(hostname|domain)([^a-z0-9_]|$))/,"",g);g=trim(g);return ref(g)?2:g~/^(esmtp)?$/}
-    if(net~/\/0([, \t]|$)|(^|[, \t])[*]([, \t]|$)/)return 1
-    if(ref(net)||ref(l)||ref(r))return 2
+        g=greeting;gsub(/[$]([{(]my(hostname|domain)[})]|my(hostname|domain)([^a-z0-9_]|$))/,"",g);if(ref(g))return 2;gsub(/[^a-z0-9 \t]/,"",g);return g~/^[ \t]*(e?smtp)?[ \t]*(postfix)?[ \t]*$/}
+    if(net~/(^|[, \t])(\/|[a-z]+:)/||ref(net)||ref(l)||ref(r))return 2
+    if(net~/(^|[, \t])([^!, \t]+\/0+|[*])([, \t]|$)/)return 1
     return !safe(l)&&!safe(r)
 }
 BEGIN{relay="defer_unauth_destination";svc="smtpd"}
@@ -994,19 +989,21 @@ else if(key=="disable_vrfy_command")vrfy=trim(value)
 else if(key=="mynetworks")networks=value
 else if(key=="smtpd_banner")banner=trim(value)
 else if(key=="postscreen_greet_banner"){pg=trim(value);pgs=1}
-else if(key=="smtpd_service_name")svc=trim(value)
+else if(key=="smtpd_service_name")svc=trim(substr($0,index($0,"=")+1))
 next
 }
 {split($0,f,/[ \t]+/);k=f[1] " " f[2];if(!(k in rec))order[++count]=k;rec[k]=$0}
 END{
-for(i=1;i<=count;i++){split(rec[order[i]],f,/[ \t]+/);ps+=f[8]~/(^|\/)postscreen$/}
+for(i=1;i<=count;i++){split(rec[order[i]],f,/[ \t]+/);if(f[8]!~/(^|\/)postscreen$/)continue
+if(opts(rec[order[i]],o)){unknown=1;continue}x=ov(o,"smtpd_service_name",svc);unknown+=ref(x)>0;sv[x]=1
+y="postscreen_greet_banner" in o;x=y?o["postscreen_greet_banner"]:pgs?pg:ov(o,"smtpd_banner",banner);if(x~/^[$][{(]?smtpd_banner[})]?$/)x=ov(o,"smtpd_banner",banner)
+if(mode=="banner"&&(x!=""||!y&&!pgs)){y=policy("","","","",x);bad+=y==1;unknown+=y==2}}
 for(i=1;i<=count;i++){
     result=judge(rec[order[i]])
     if(result==3)continue
     observed=1
     if(result==1)bad=1;else if(result==2)unknown=1
 }
-if(mode=="banner"&&ps&&!(pgs&&pg=="")){result=policy("","","","",pgs?pg:banner);bad+=result==1;unknown+=result==2}
 if(!observed&&!unknown){result=policy(recipient,relay,vrfy,networks,banner);bad=result==1;unknown=result==2}
 if(bad)exit 1;if(unknown)exit 2
 }'
@@ -1028,7 +1025,7 @@ if(k~/relay_from_hosts|accept[ \t]+hosts/&&v~/\/0([:; \t]|$)|(^|[:; \t])[*]([:; 
 exit!(ok&&a)}';;
 mail:*sendmail*) p '%s\n' "$text" | awk 'tolower($0)~/privacyoptions/&&(tolower($0)~/goaway/||(tolower($0)~/noexpn/&&tolower($0)~/novrfy/)){ok=1}END{exit!ok}';;
 mail:*postfix*) postfix_va mail "$text";;
-mail:*) p '%s\n' "$text" | awk 'tolower($0)~/acl_smtp_(vrfy|expn)[ \t]*=[ \t]*accept/{exit 1}';;
+mail:*) p '%s\n' "$text" | awk 'tolower($0)~/^[ \t]*acl_smtp_(vrfy|expn)[ \t]*=[ \t]*accept/{exit 1}';;
 banner:*vsftpd*) p '%s\n' "$text" | awk -F= 'tolower($1)~/^[ \t]*ftpd_banner[ \t]*$/{ok=(tolower($2)!~/(vsftpd|ftp|version|[0-9]+[.][0-9]+)/)}END{exit!ok}';;
 banner:*) p '%s\n' "$text" | awk 'tolower($1)=="serverident"{n++;b+=!(tolower($2)~/^(off|no|false|0)$/||NF>2&&tolower($0)!~/(proftp|ftp|%|[0-9]+[.][0-9]+)/)}END{exit!n||b}';;
 esac
