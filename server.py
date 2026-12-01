@@ -80,7 +80,6 @@ TOOLSET_REGISTRY: dict[str, str] = {
     'audit': 'audit_tools',
     'approvals': 'approval_tools',
     'webhooks': 'webhook_tools',
-    'packages': 'package_tools',
     'certs': 'cert_tools',
     'tokens': 'token_tools',
     'ledger': 'ledger_tools',

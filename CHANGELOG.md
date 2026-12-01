@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- Removed the `packages` toolset, its six workspace package repository tools, and both `alpacon://packages/...` resource templates (#528). In `--toolsets` or `ALPACON_MCP_TOOLSETS`, select the remaining toolsets you want, or select `workspace` to register only the always-on tools and prompts. An empty selection registers all available toolsets.
+
 ### Changed
 
 - Command history uses the visible nested `work_session` state before a fallback lookup, including rows that omit flat pause markers and session ids (#507). Desktop alerts share a pause across affected command ids without `paused_at`, alert once for an unverified trigger, and recognize a distinct marked trigger as another pause even without an intervening active read. Clients keep parsing the existing optional response fields.

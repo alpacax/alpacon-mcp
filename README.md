@@ -251,7 +251,7 @@ argument wins when both are set. Default: `all` (register everything).
 
 Available toolsets (1:1 with tool modules): `servers`, `commands`, `webftp`,
 `metrics`, `alerts`, `events`, `system-info`, `iam`, `security`, `audit`,
-`approvals`, `webhooks`, `packages`, `certs`, `tokens`, `ledger` (stdio
+`approvals`, `webhooks`, `certs`, `tokens`, `ledger` (stdio
 only). Workspace, health,
 and Work Session tools are always registered regardless of selection, as are
 the MCP prompts; their names (`workspace`, `health`, `work-sessions`,
@@ -512,10 +512,6 @@ These are served in remote mode only; see `docs/api-reference.md`.
 - **list_sudo_policies** / **request_sudo_policy**: Elevated-privilege policies; requesting one needs a human approval
 
 Approving or rejecting a request is deliberately human-only and happens out of band (web console or Slack).
-
-### 📦 Package management
-- **list_system_package_entries** / **install_system_package** / **remove_system_package**: OS packages
-- **list_python_packages** / **install_python_package** / **remove_python_package**: Python packages
 
 ### 📜 Certificates
 - **list_certificate_authorities** / **create_certificate_authority** / **get_certificate_authority** / **update_certificate_authority** / **delete_certificate_authority**: CAs
