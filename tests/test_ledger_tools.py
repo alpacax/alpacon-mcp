@@ -404,6 +404,41 @@ class TestAuthorization:
         assert result['status'] == 'error'
         assert 'detail' not in result
 
+    @pytest.mark.asyncio
+    async def test_a_ledger_refusal_keeps_its_legacy_result(self, ledger) -> None:
+        client, _ = ledger
+        body = {
+            'code': 'permission_denied',
+            'hint': 'Ask a ledger administrator.',
+            'reason_class': 'execution_order',
+            'next_step': {
+                'kind': 'wait_for_command',
+                'command': ENTRY_ID,
+                'status_path': '/api/events/commands/7e3984de-49ab-4cc6-bcdf-21fbd35858b8/',
+            },
+        }
+        client.request.return_value = {
+            'error': 'HTTP Error',
+            'status_code': HTTPStatus.FORBIDDEN,
+            'response': json.dumps(body),
+        }
+
+        with patch('server.tool_accepts_arguments', return_value=True):
+            result = await list_ledger_entries(workspace='testworkspace', region='ap1')
+
+        assert result == {
+            'status': 'error',
+            'status_code': HTTPStatus.FORBIDDEN,
+            'error_code': 'permission_denied',
+            'message': 'Failed to list command pre-approval ledger entries. Ask a ledger administrator.',
+            'hint': 'Ask a ledger administrator.',
+            'region': 'ap1',
+            'workspace': 'testworkspace',
+            'detail': body,
+        }
+        assert client.request.await_count == 1
+        assert client.get.await_count == 1
+
 
 class TestCapability:
     @pytest.mark.asyncio

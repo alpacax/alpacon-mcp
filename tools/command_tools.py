@@ -13,17 +13,22 @@ from pydantic import Field, Strict, TypeAdapter
 from utils.command_rejection import attach_rejection
 from utils.common import (
     COMMAND_ENV_REFUSAL_HINTS,
+    DEFAULT_REFUSAL_RENDERING,
     FILE_EXEC_INLINE_CREDENTIAL_HINT,
     FILE_EXEC_REFUSAL_HINTS,
     INLINE_CREDENTIAL_HINT,
+    LEGACY_REFUSAL_RENDERING,
     PAUSE_DENIAL_CODES,
     WORK_SESSION_PAUSED_NEXT_ACTION,
     WORK_SESSION_PURPOSE_APPROVAL_HINT,
+    RefusalRendering,
     UnexpectedResponseShapeError,
     build_list_params,
     empty_value_error,
     error_response,
     exclude_none,
+    has_refusal_outcome_fields,
+    legacy_command_poll_details,
     pending_approval_response,
     resolve_work_session_id,
     success_response,
@@ -1285,6 +1290,8 @@ async def _put_to_s3(upload_url: str, data: bytes) -> str | None:
 def _transfer_refusal(
     result: object,
     default_message: str,
+    rendering: RefusalRendering = DEFAULT_REFUSAL_RENDERING,
+    /,
     *,
     prefix: str,
     error_code: str,
@@ -1298,6 +1305,7 @@ def _transfer_refusal(
     # region and workspace let a plan-limit answer build its billing link.
     if refused := unwrap_http_result(
         result,
+        rendering,
         default_message=default_message,
         region=region,
         workspace=workspace,
@@ -1362,11 +1370,16 @@ async def _read_file_from_host(
         return error_response(prefix + reason, error_code='file_read_failed', **extra)
 
     def _refused(
-        result: object, default_message: str, **extra: object
+        result: object,
+        default_message: str,
+        rendering: RefusalRendering = DEFAULT_REFUSAL_RENDERING,
+        /,
+        **extra: object,
     ) -> ToolErrorResponse | None:
         return _transfer_refusal(
             result,
             default_message,
+            rendering,
             prefix=prefix,
             error_code='file_read_failed',
             region=region,
@@ -1406,10 +1419,19 @@ async def _read_file_from_host(
         download_id=download_id,
     )
 
-    def _stalled(outcome: Stalled, poll_message: str) -> ToolErrorResponse:
+    def _stalled(
+        outcome: Stalled,
+        poll_message: str,
+        rendering: RefusalRendering = DEFAULT_REFUSAL_RENDERING,
+    ) -> ToolErrorResponse:
         match outcome:
             case Refused(response):
-                refused = _refused(response, poll_message, download_id=download_id)
+                refused = _refused(
+                    response,
+                    poll_message,
+                    rendering,
+                    download_id=download_id,
+                )
                 return refused or _failed(poll_message, download_id=download_id)
             case Failed(reason):
                 return _failed(
@@ -1428,7 +1450,9 @@ async def _read_file_from_host(
         interval=_FILE_READ_POLL_INTERVAL,
     )
     if command is not None and not isinstance(command, CommandHidden):
-        return _stalled(command, 'Failed to poll the download command')
+        return _stalled(
+            command, 'Failed to poll the download command', LEGACY_REFUSAL_RENDERING
+        )
     # Only a confirmed transfer says the file is behind the URL.
     if transfer := await await_transfer_success(
         f'{_API_WEBFTP_DOWNLOADS}{download_id}/status/',
@@ -2251,12 +2275,24 @@ async def _poll_command_result(
         )
 
         if isinstance(result, dict) and 'error' in result:
+            message = f'Failed to poll command result: {result.get("error")}'
+            if has_refusal_outcome_fields(result) and (
+                refusal := unwrap_http_result(
+                    result,
+                    default_message=message,
+                    command_id=command_id,
+                    region=region,
+                    workspace=workspace,
+                    **echo,
+                )
+            ):
+                return refusal
             return error_response(
-                f'Failed to poll command result: {result.get("error")}',
+                message,
                 command_id=command_id,
                 region=region,
                 workspace=workspace,
-                details=result,
+                details=legacy_command_poll_details(result),
                 **echo,
             )
 
@@ -2346,6 +2382,7 @@ async def state_command_purpose(
 
     if err := unwrap_http_result(
         answer,
+        RefusalRendering(typed_message='The purpose was not accepted.'),
         # The server answers a settled command and a bystander's answer with the
         # same code on purpose, so this cannot tell the agent which it was.
         default_message=(

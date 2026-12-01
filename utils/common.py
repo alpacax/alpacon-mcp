@@ -8,11 +8,12 @@ import re
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
-from typing import Literal, TypeGuard, assert_never, get_args
+from typing import Literal, NamedTuple, TypeGuard, assert_never, get_args
 from urllib.parse import urlparse
 
 from pydantic import TypeAdapter, ValidationError
 
+from utils.error_handler import validate_region_format, validate_workspace_format
 from utils.logger import get_logger
 from utils.notification_context import remember_console_link
 from utils.token_manager import get_token_manager
@@ -41,6 +42,10 @@ WORK_SESSION_PURPOSE_APPROVAL_HINT = (
     "MCP edits to a session's title or description and additions to its scopes are "
     'queued for human approval even for an admin or group manager, unless the workspace '
     'uses advisory execution control. Wait until the change applies before retrying.'
+)
+_WORK_SESSION_NOT_ACTIVE_MESSAGE = (
+    'The attached Work Session is not active yet. A human must approve '
+    'it out-of-band (Alpacon web console or Slack)'
 )
 
 # One string for the two transports the same denial arrives on—an HTTP error
@@ -684,8 +689,7 @@ def work_session_gate_response(
     match code:
         case 'work_session_not_active':
             return pending_approval_response(
-                'The attached Work Session is not active yet. A human must approve '
-                'it out-of-band (Alpacon web console or Slack) before this operation '
+                f'{_WORK_SESSION_NOT_ACTIVE_MESSAGE} before this operation '
                 'will run. Call work_session_get and retry once data.status is active; '
                 'stop if it is rejected, cancelled, expired, revoked, or completed.',
                 category='WORK_SESSION_PENDING',
@@ -830,8 +834,19 @@ def is_http_error(result: object) -> bool:
     return isinstance(result, dict) and 'error' in result
 
 
+class RefusalRendering(NamedTuple):
+    read_outcome: bool = True
+    typed_message: str | None = None
+
+
+DEFAULT_REFUSAL_RENDERING = RefusalRendering()
+LEGACY_REFUSAL_RENDERING = RefusalRendering(read_outcome=False)
+
+
 def unwrap_http_result(
     result: object,
+    rendering: RefusalRendering = DEFAULT_REFUSAL_RENDERING,
+    /,
     *,
     default_message: str,
     **id_context: object,
@@ -852,13 +867,26 @@ def unwrap_http_result(
     body = _parse_error_body(result)
     refusal = _refusal_fields(body)
     code = http_error_code(result)
-    if code == 'auth_session_principal_required' and 'hint' in refusal:
+    outcome = (
+        _refusal_outcome(body, status_code, code, id_context)
+        if rendering.read_outcome
+        else {}
+    )
+    has_call = 'next_tool_call' in outcome
+    if code == 'auth_session_principal_required' and 'hint' in refusal and not has_call:
         refusal['hint'] = _ERROR_CODE_HINT[code]
     error_kwargs.update(refusal)
 
     if code is not None and is_work_session_gate_code(code):
         response = work_session_gate_response(code, **error_kwargs)
-        if code == 'work_session_required' and body is not None:
+        if has_call:
+            message = (
+                f'{_WORK_SESSION_NOT_ACTIVE_MESSAGE}.'
+                if code == 'work_session_not_active'
+                else response['message']
+            )
+            response['message'] = _with_refusal_hint(message, refusal.get('hint'))
+        elif code == 'work_session_required' and body is not None:
             fields = body.get('field_errors')
             entries = (
                 fields.get('non_field_errors') if isinstance(fields, dict) else None
@@ -888,7 +916,7 @@ def unwrap_http_result(
                 response['message'] = ' '.join(messages) if messages else explanation
             if (hint := refusal.get('hint')) and hint not in response['message']:
                 response['message'] = f'{response["message"]} {hint}'
-        return remember_console_link(response, body)
+        return remember_console_link(_apply_refusal_outcome(response, outcome), body)
 
     # A plan-limit refusal gets its own actionable result, ahead of the
     # generic _ERROR_CODE_HINT lookup below. The contract is 402-specific
@@ -899,16 +927,19 @@ def unwrap_http_result(
         axis = _plan_limit_axis(body, code)
         if axis is not None:
             next_value = body.get('next') if body is not None else None
-            return plan_limit_response(
+            response = plan_limit_response(
                 error_code=code,
                 axis=axis,
                 next_value=next_value if isinstance(next_value, str) else None,
                 **error_kwargs,
             )
+            return _apply_refusal_outcome(response, outcome)
 
     message = result.get('message', default_message)
     server_reason = False
-    if code in COMMAND_ENV_REFUSAL_HINTS and body is not None:
+    if has_call:
+        message = rendering.typed_message or default_message
+    elif code in COMMAND_ENV_REFUSAL_HINTS and body is not None:
         names = body.get('refused_keys')
         if (
             status_code == HTTPStatus.BAD_REQUEST
@@ -939,15 +970,13 @@ def unwrap_http_result(
     if code is not None:
         error_kwargs['error_code'] = code
         # The server's sentence already says what to do; the hint is the fallback.
-        if hint is None and not server_reason:
+        if hint is None and not server_reason and not has_call:
             hint = _ERROR_CODE_HINT.get(code)
             if serves_ledger_tools():
                 hint = _LEDGER_ERROR_CODE_HINT.get(code, hint)
-    if hint is None and not server_reason:
+    if hint is None and not server_reason and not has_call:
         hint = refusal_hint(refusal.get('gate'), refusal.get('missing'))
-    if hint is not None:
-        separator = ' ' if message.endswith('.') else '. '
-        message = f'{message}{separator}{hint}'
+    message = _with_refusal_hint(message, hint)
     if code in PAUSE_DENIAL_CODES and body is not None:
         # Only a person resumes a paused session; the console link stays with
         # the local signal, as for every other refusal.
@@ -956,7 +985,146 @@ def unwrap_http_result(
         error_kwargs['requires_human_approval'] = True
         error_kwargs['next_action'] = WORK_SESSION_PAUSED_NEXT_ACTION
 
-    return remember_console_link(error_response(message, **error_kwargs), body)
+    response = error_response(message, **error_kwargs)
+    return remember_console_link(_apply_refusal_outcome(response, outcome), body)
+
+
+def _with_refusal_hint(message: str, hint: JsonValue) -> str:
+    if not isinstance(hint, str):
+        return message
+    separator = ' ' if message.endswith('.') else '. '
+    return f'{message}{separator}{hint}'
+
+
+_OUTCOME_IDENTIFIER = re.compile(r'[a-z][a-z0-9_]{0,63}')
+_COMMAND_UUID = re.compile(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
+_OUTCOME_STATUS_CODES = (
+    HTTPStatus.PAYMENT_REQUIRED,
+    HTTPStatus.FORBIDDEN,
+    HTTPStatus.METHOD_NOT_ALLOWED,
+    HTTPStatus.TOO_MANY_REQUESTS,
+)
+
+
+def _refusal_outcome(
+    body: Mapping[str, JsonValue] | None,
+    status_code: object,
+    code: str | None,
+    context: Mapping[str, object],
+) -> dict[str, JsonValue]:
+    if (
+        body is None
+        or not code
+        or body.get('code') != code
+        or status_code not in _OUTCOME_STATUS_CODES
+    ):
+        return {}
+
+    outcome: dict[str, JsonValue] = {}
+    reason_class = body.get('reason_class')
+    if isinstance(reason_class, str) and _OUTCOME_IDENTIFIER.fullmatch(reason_class):
+        outcome['reason_class'] = reason_class
+
+    step = body.get('next_step')
+    if not isinstance(step, dict):
+        return outcome
+    kind = step.get('kind')
+    if not isinstance(kind, str) or not _OUTCOME_IDENTIFIER.fullmatch(kind):
+        return outcome
+    next_step: dict[str, JsonValue] = {'kind': kind}
+    outcome['next_step'] = next_step
+
+    command = step.get('command')
+    status_path = step.get('status_path')
+    if (
+        kind != 'wait_for_command'
+        or not isinstance(command, str)
+        or not _COMMAND_UUID.fullmatch(command)
+        or status_path != f'/api/events/commands/{command}/'
+    ):
+        return outcome
+    next_step.update(command=command, status_path=status_path)
+
+    workspace, region = context.get('workspace'), context.get('region')
+    if (
+        'reason_class' in outcome
+        and isinstance(workspace, str)
+        and validate_workspace_format(workspace)
+        and validate_region_format(region)
+    ):
+        # server imports common before building the tool registry.
+        from server import tool_accepts_arguments
+
+        arguments: dict[str, JsonValue] = {
+            'command_id': command,
+            'workspace': workspace,
+            'region': region,
+        }
+        if tool_accepts_arguments('check_command_status', arguments):
+            outcome['next_tool_call'] = {
+                'tool': 'check_command_status',
+                'arguments': arguments,
+            }
+    return outcome
+
+
+def _apply_refusal_outcome(
+    response: ToolErrorResponse, outcome: Mapping[str, JsonValue]
+) -> ToolErrorResponse:
+    if 'next_tool_call' in outcome:
+        for key in ('next_action', 'recovery_hints', 'related_tools'):
+            response.pop(key, None)
+    response.update(outcome)
+    return response
+
+
+def has_refusal_outcome_fields(result: Mapping[str, object]) -> bool:
+    """Detect an outcome body before a legacy caller would echo the raw envelope."""
+    body = _parse_error_body(result)
+    return body is not None and ('reason_class' in body or 'next_step' in body)
+
+
+def legacy_command_poll_details(result: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Keep the poll's legacy envelope while excluding unrecognized refusal fields."""
+    status_code = result.get('status_code')
+    raw = result.get('response')
+    if status_code not in _OUTCOME_STATUS_CODES or not isinstance(raw, str):
+        return result
+
+    has_duplicate_keys = False
+
+    def parse_pairs(pairs: list[tuple[str, JsonValue]]) -> dict[str, JsonValue]:
+        nonlocal has_duplicate_keys
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            has_duplicate_keys = True
+        return obj
+
+    try:
+        body = json.loads(raw, object_pairs_hook=parse_pairs)
+    except ValueError:
+        return result
+    if not isinstance(body, dict):
+        return result
+    code = body.get('code')
+    if not isinstance(code, str) or not code:
+        return result
+
+    fields = {'code': code, **_refusal_fields(body)}
+    axis = body.get('axis')
+    if (
+        status_code == HTTPStatus.PAYMENT_REQUIRED
+        and isinstance(axis, str)
+        and axis == _plan_limit_axis(body, code)
+    ):
+        fields['axis'] = axis
+    if code in PAUSE_DENIAL_CODES and isinstance(
+        session_id := body.get('work_session_id'), str
+    ):
+        fields['work_session_id'] = session_id
+    if has_duplicate_keys or fields != body:
+        return {**result, 'response': json.dumps(fields)}
+    return result
 
 
 def _refusal_fields(body: Mapping[str, JsonValue] | None) -> dict[str, JsonValue]:
