@@ -512,6 +512,49 @@ class TestCommandRefusalResults:
 
         _assert_wire_result(result, expected)
 
+    async def test_rate_stop_preserves_backoff(
+        self, patched_http_client, mock_token_for_integration
+    ) -> None:
+        outcome = {'reason_class': 'rate', 'next_step': {'kind': 'stop'}}
+        requests: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request.method)
+            return httpx.Response(
+                429, json={'code': 'rate_limited', 'gate': 'rate', **outcome}
+            )
+
+        patched_http_client.set_handler(handler)
+        result = await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS)
+
+        _assert_wire_result(
+            result,
+            {
+                **_COMMAND_FAILURE,
+                'status_code': 429,
+                'error_code': 'rate_limited',
+                'gate': 'rate',
+                'recovery_hints': [
+                    'Too many requests. Wait a few seconds before retrying.',
+                ],
+                **outcome,
+            },
+        )
+        assert requests == ['POST']
+
+    @pytest.mark.parametrize('kind', ['ask_human', 'stop'])
+    async def test_forbidden_step_keeps_role_guidance(
+        self, kind: str, patched_http_client, mock_token_for_integration
+    ) -> None:
+        outcome = {'reason_class': 'role', 'next_step': {'kind': kind}}
+        patched_http_client.set_handler(
+            lambda _: httpx.Response(403, json={**_ROLE_REFUSAL, **outcome})
+        )
+
+        result = await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS)
+
+        _assert_wire_result(result, {**_ROLE_FAILURE, **outcome})
+
     @pytest.mark.parametrize(
         ('reason_class', 'step', 'expected'),
         [
@@ -853,6 +896,62 @@ class TestCommandRefusalResults:
         if variant == 'legacy':
             assert details['response'] == wire_body
         _assert_wire_result(result, structured)
+
+    @pytest.mark.parametrize(
+        ('status', 'code_fields', 'expected_code_fields'),
+        [
+            (400, {'code': 'invalid_request'}, {'code': 'invalid_request'}),
+            (400, {}, {}),
+            (400, {'code': ''}, {}),
+            (400, {'code': ['invalid']}, {}),
+            (302, {}, {}),
+        ],
+        ids=['coded', 'missing-code', 'empty-code', 'non-string-code', 'redirect'],
+    )
+    async def test_non_refusal_poll_keeps_filtered_legacy_details(
+        self,
+        status: int,
+        code_fields,
+        expected_code_fields,
+        patched_http_client,
+        mock_token_for_integration,
+    ) -> None:
+        documented_fields = {'hint': 'Invalid poll request.'}
+        requests: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request.method)
+            if request.method == 'POST':
+                return httpx.Response(200, json={'id': _PREDECESSOR})
+            assert request.url.path == _PREDECESSOR_PATH
+            return httpx.Response(
+                status,
+                json={
+                    **code_fields,
+                    **documented_fields,
+                    'reason_class': 'execution_order',
+                    'next_step': _WAIT_STEP,
+                    'extra': 'unrecognized-field',
+                },
+            )
+
+        patched_http_client.set_handler(handler)
+        result = await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS)
+
+        body = _structured(result)
+        assert body['status'] == 'error'
+        assert body['message'] == 'Failed to poll command result: HTTP Error'
+        assert body['command_id'] == _PREDECESSOR
+        assert {'reason_class', 'next_step', 'next_tool_call'}.isdisjoint(body)
+        details = body['details']
+        assert isinstance(details, dict)
+        assert details['status_code'] == status
+        assert json.loads(details['response']) == {
+            **expected_code_fields,
+            **documented_fields,
+        }
+        _assert_wire_result(result, body)
+        assert requests == ['POST', 'GET']
 
     async def test_refused_file_submission_preserves_its_action(
         self, patched_http_client, mock_token_for_integration

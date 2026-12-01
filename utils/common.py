@@ -1002,6 +1002,7 @@ def _with_refusal_hint(message: str, hint: JsonValue) -> str:
 
 _OUTCOME_IDENTIFIER = re.compile(r'[a-z][a-z0-9_]{0,63}')
 _COMMAND_UUID = re.compile(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
+_OUTCOME_FIELD_NAMES = frozenset({'reason_class', 'next_step'})
 _OUTCOME_STATUS_CODES = (
     HTTPStatus.PAYMENT_REQUIRED,
     HTTPStatus.FORBIDDEN,
@@ -1083,20 +1084,17 @@ def _apply_refusal_outcome(
 
 
 def has_refusal_outcome_fields(result: Mapping[str, object]) -> bool:
-    """Detect an outcome body before a legacy caller would echo the raw envelope."""
+    if result.get('status_code') not in _OUTCOME_STATUS_CODES:
+        return False
     body = _parse_error_body(result)
-    return body is not None and ('reason_class' in body or 'next_step' in body)
+    return body is not None and not _OUTCOME_FIELD_NAMES.isdisjoint(body)
 
 
 def legacy_command_poll_details(result: dict[str, JsonValue]) -> dict[str, JsonValue]:
     """Keep the poll's legacy envelope while excluding unrecognized refusal fields."""
     status_code = result.get('status_code')
     raw = result.get('response')
-    if (
-        not isinstance(status_code, int)
-        or not 400 <= status_code < 600
-        or not isinstance(raw, str)
-    ):
+    if not isinstance(raw, str):
         return result
 
     has_duplicate_keys = False
@@ -1114,9 +1112,16 @@ def legacy_command_poll_details(result: dict[str, JsonValue]) -> dict[str, JsonV
         return result
     if not isinstance(body, dict):
         return result
+    has_outcome_fields = not _OUTCOME_FIELD_NAMES.isdisjoint(body)
+    if not has_outcome_fields and (
+        not isinstance(status_code, int) or not 400 <= status_code < 600
+    ):
+        return result
     code = body.get('code')
     if not isinstance(code, str) or not code:
-        return result
+        if not has_outcome_fields:
+            return result
+        return {**result, 'response': json.dumps(_refusal_fields(body))}
 
     fields = {'code': code, **_refusal_fields(body)}
     axis = body.get('axis')

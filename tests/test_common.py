@@ -676,6 +676,18 @@ class TestUnwrapHttpResultPlanLimit:
         # Re-registration guidance (C9) is server-axis only.
         assert 'delete the old server entry' in next_action
 
+    def test_plan_stop_preserves_the_plan_limit_result(self, mock_token_manager):
+        mock_token_manager.get_base_url_override.return_value = None
+        envelope = self._envelope(code='server_limit_exceeded', axis='server')
+        context = {'default_message': 'Failed', 'region': 'us1', 'workspace': 'acme'}
+        legacy = _unwrap_error(envelope, **context)
+        outcome = {'reason_class': 'plan', 'next_step': {'kind': 'stop'}}
+        raw = envelope['response']
+        assert isinstance(raw, str)
+        envelope['response'] = json.dumps({**json.loads(raw), **outcome})
+
+        assert _unwrap_error(envelope, **context) == {**legacy, **outcome}
+
     def test_a_non_string_next_is_reported_as_null(self, mock_token_manager):
         mock_token_manager.get_base_url_override.return_value = None
         envelope = self._envelope(code='server_limit_exceeded', axis='server')
