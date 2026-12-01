@@ -5,6 +5,7 @@ import re
 import uuid
 from collections.abc import Mapping, MutableMapping
 from datetime import UTC, datetime
+from http import HTTPStatus
 from typing import Annotated, TypedDict
 
 import httpx
@@ -2287,12 +2288,15 @@ async def _poll_command_result(
                 )
             ):
                 if refusal['status'] == 'error' and 'next_tool_call' not in refusal:
-                    refusal['recovery_hints'] = [
+                    hints = [
                         (
                             'Use check_command_status with this command_id to read the accepted command. '
                             f'{DO_NOT_RESUBMIT}.'
                         ),
                     ]
+                    if refusal.get('status_code') == HTTPStatus.TOO_MANY_REQUESTS:
+                        hints.insert(0, 'Wait a few seconds before checking status.')
+                    refusal['recovery_hints'] = hints
                 return refusal
             return error_response(
                 message,

@@ -786,8 +786,9 @@ class TestCommandRefusalResults:
         )
         assert requests == [('POST', post), ('GET', detail)]
 
+    @pytest.mark.parametrize('status', [403, 429])
     async def test_partial_poll_refusal_points_only_to_the_accepted_command(
-        self, patched_http_client, mock_token_for_integration
+        self, status: int, patched_http_client, mock_token_for_integration
     ) -> None:
         requests: list[tuple[str, str]] = []
 
@@ -795,18 +796,21 @@ class TestCommandRefusalResults:
             requests.append((request.method, request.url.path))
             if request.method == 'POST':
                 return httpx.Response(200, json={'id': _PREDECESSOR})
+            code = 'rate_limited' if status == 429 else 'permission_denied'
             return httpx.Response(
-                429, json={'code': 'rate_limited', 'reason_class': 'execution_order'}
+                status, json={'code': code, 'reason_class': 'execution_order'}
             )
 
         patched_http_client.set_handler(handler)
         result = _structured(await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS))
 
-        assert result['status_code'] == 429
+        assert result['status_code'] == status
         assert result['command_id'] == _PREDECESSOR
         assert result['reason_class'] == 'execution_order'
         assert 'next_tool_call' not in result
+        delay = ['Wait a few seconds before checking status.'] if status == 429 else []
         assert result['recovery_hints'] == [
+            *delay,
             (
                 'Use check_command_status with this command_id to read the accepted command. '
                 'Do not resubmit the command.'
