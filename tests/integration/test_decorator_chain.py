@@ -6,6 +6,7 @@ import ast
 import base64
 import importlib
 import inspect
+import json
 import logging
 from http import HTTPStatus
 from types import FunctionType, ModuleType
@@ -15,7 +16,7 @@ import httpx
 import pytest
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import CallToolResult, InputRequiredResult
+from mcp.types import CallToolResult, InputRequiredResult, TextContent
 
 import utils.decorators as decorators
 from server import ALL_TOOL_MODULES, ALWAYS_ON_MODULES, TOOLS_PACKAGE, mcp
@@ -399,6 +400,97 @@ def _structured(result: CallToolResult | InputRequiredResult) -> ToolPayload:
         f'tool returned no structured content object: {type(result.structured_content)}'
     )
     return result.structured_content
+
+
+_REFUSAL_SERVER_ID = '550e8400-e29b-41d4-a716-446655440000'
+_ROLE_HINT = 'Your roles do not allow this action; it needs a role that covers it.'
+_ROLE_REFUSAL = {
+    'code': 'rbac_permission_required',
+    'gate': 'role',
+    'missing': 'role',
+    'hint': _ROLE_HINT,
+}
+_COMMAND_ARGUMENTS = {
+    'server_id': _REFUSAL_SERVER_ID,
+    'command': 'id',
+    'workspace': 'my-workspace',
+    'region': 'us1',
+}
+_COMMAND_FAILURE = {
+    'status': 'error',
+    'message': 'Command execution failed',
+    'server_id': _REFUSAL_SERVER_ID,
+    'region': 'us1',
+    'workspace': 'my-workspace',
+}
+_ROLE_FAILURE = {
+    **_COMMAND_FAILURE,
+    'message': f'Command execution failed. {_ROLE_HINT}',
+    'status_code': 403,
+    'gate': 'role',
+    'missing': 'role',
+    'hint': _ROLE_HINT,
+    'error_code': 'rbac_permission_required',
+}
+
+
+def _assert_wire_result(
+    result: CallToolResult | InputRequiredResult, expected: ToolPayload
+) -> None:
+    assert _structured(result) == expected
+    assert isinstance(result, CallToolResult)
+    assert result.is_error is False
+    (content,) = result.content
+    assert isinstance(content, TextContent)
+    assert json.loads(content.text) == expected
+
+
+class TestCommandRefusalResults:
+    @pytest.mark.parametrize(
+        ('status', 'body', 'expected'),
+        [
+            (403, _ROLE_REFUSAL, _ROLE_FAILURE),
+            (418, None, {**_COMMAND_FAILURE, 'status_code': 418}),
+            (
+                403,
+                None,
+                {
+                    **_COMMAND_FAILURE,
+                    'status_code': 403,
+                    'recovery_hints': [
+                        "Check if the API token has 'command_execute' ACL permission.",
+                        'Use list_command_acls to view current permissions.',
+                        'Ask a workspace admin to grant command ACL via create_command_acl.',
+                        (
+                            'If command ACLs live on the command pre-approval ledger, a '
+                            'Command ACL admin grants it under Pre-approved commands on the '
+                            "service token's page in the web console."
+                        ),
+                    ],
+                    'related_tools': ['list_command_acls', 'create_command_acl'],
+                },
+            ),
+        ],
+        ids=['legacy-role-refusal', 'missing-envelope', 'legacy-403-hints'],
+    )
+    async def test_legacy_wire_goldens(
+        self,
+        status: int,
+        body: dict[str, str] | None,
+        expected: ToolPayload,
+        patched_http_client,
+        mock_token_for_integration,
+    ) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.method == 'POST'
+            assert request.url.path == '/api/events/commands/'
+            return httpx.Response(status, json=body)
+
+        patched_http_client.set_handler(handler)
+
+        result = await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS)
+
+        _assert_wire_result(result, expected)
 
 
 class TestPublishedSchema:
