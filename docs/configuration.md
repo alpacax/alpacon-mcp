@@ -19,7 +19,7 @@ export ALPACON_MCP_US1_BACKUP_TOKEN="your-us1-backup-token"
 
 #### Using with uvx
 
-Environment variables are best for CLI usage and testing:
+Set the token environment variable before launching the MCP server with `uvx alpacon-mcp`.
 
 ```bash
 # Set environment variables
@@ -31,6 +31,10 @@ uvx alpacon-mcp
 # Or inline for one-time use
 ALPACON_MCP_AP1_PRODUCTION_TOKEN="your-token" uvx alpacon-mcp
 ```
+
+If you run the separate Alpacon CLI for your own automation, set `ALPACON_OUTPUT=json`
+on the CLI process to request JSON output. MCP clients receive structured tool results
+in both stdio and streamable HTTP.
 
 ### Method 2: Configuration file
 

@@ -14,7 +14,7 @@ Alpacon is reached only through its MCP tools. Clients name them differently (`l
 
 ## Read every result before the next call
 
-- Branch on `status`, not on prose: `success`, `error`, `pending_approval`, `purpose_required`, and `mfa_required` are the common values. For any other value, read `message` and `next_action`.
+- Read the `status` field in the MCP tool result to decide what to do next. Common values are `success`, `error`, `pending_approval`, `purpose_required`, and `mfa_required`. For any other value, read `message` and `next_action`.
 - When a result carries `next_action`, do what it says. `requires_human_approval: true` means a person decides; `approvable_by_agent: false` means no tool of yours can.
 - A command result can say `success` and still carry `sudo_denial` or `sudo_hint`: the sudo inside it did not run. With `sudo_denial`, a person can resolve it; follow its `next_action`, which says when to rerun, knowing the whole line runs again. With `sudo_hint` alone, it is a hard denial: do not wait for it and do not rerun it unchanged. When `sudo_denial` says another sudo call was denied outright, `sudo_hint` names that call, and a rerun hits it again.
 - A Work Session, approval or session analysis names only the servers you can reach. A result carrying `hidden_targets_note`, or any `*_hidden` count above 0, holds more than it names: never report the named list as the whole scope, and never guess the rest.
