@@ -47,6 +47,120 @@ def _unwrap_error(
     return out
 
 
+_WAIT_STEP = {
+    'kind': 'wait_for_command',
+    'command': '5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60',
+    'status_path': '/api/events/commands/5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60/',
+}
+
+
+@pytest.mark.parametrize(
+    ('status_code', 'fields', 'expected'),
+    [
+        (
+            403,
+            {'code': 'work_session_not_active'},
+            {
+                'status': 'pending_approval',
+                'category': 'WORK_SESSION_PENDING',
+                'requires_human_approval': True,
+                'approvable_by_agent': False,
+            },
+        ),
+        (
+            403,
+            {'code': 'work_session_expired'},
+            {
+                'status': 'error',
+                'code': 'work_session_expired',
+                'requires_human_approval': False,
+            },
+        ),
+        (
+            402,
+            {'code': 'server_limit_exceeded', 'gate': 'plan', 'axis': 'server'},
+            {
+                'status': 'error',
+                'error_code': 'server_limit_exceeded',
+                'gate': 'plan',
+                'axis': 'server',
+                'requires_human_approval': False,
+            },
+        ),
+        (
+            405,
+            {'code': 'auth_session_principal_required'},
+            {'status': 'error', 'error_code': 'auth_session_principal_required'},
+        ),
+    ],
+)
+def test_typed_outcome_preserves_specialized_envelopes(
+    status_code: int, fields: dict[str, str], expected: dict[str, object]
+) -> None:
+    hint = 'Read the earlier command.'
+    next_path = '/api/work-sessions/sessions/1/'
+    envelope = {
+        'error': 'HTTP Error',
+        'status_code': status_code,
+        'response': json.dumps(
+            {
+                **fields,
+                'next': next_path,
+                'hint': hint,
+                'reason_class': 'execution_order',
+                'next_step': _WAIT_STEP,
+            }
+        ),
+    }
+
+    with patch('server.tool_accepts_arguments', return_value=True):
+        result = _unwrap_error(
+            envelope, default_message='Refused', workspace='demo', region='ap1'
+        )
+
+    assert {key: result[key] for key in expected} == expected
+    assert result['next'] == next_path
+    assert result['hint'] == hint
+    if status_code == 402:
+        assert 'Do not retry.' in result['message']
+        assert 'remove one no longer used or upgrade' in result['message']
+        assert result['message'].endswith(hint)
+    else:
+        assert result['message'].endswith(hint)
+        assert 'retry' not in result['message']
+    assert 'next_action' not in result
+    assert result['next_tool_call'] == {
+        'tool': 'check_command_status',
+        'arguments': {
+            'command_id': _WAIT_STEP['command'],
+            'workspace': 'demo',
+            'region': 'ap1',
+        },
+    }
+
+
+@pytest.mark.parametrize('region', ['', None])
+def test_refusal_without_resolved_region_retains_only_metadata(region: object) -> None:
+    result = _unwrap_error(
+        {
+            'error': 'HTTP Error',
+            'status_code': 403,
+            'response': json.dumps(
+                {
+                    'code': 'permission_denied',
+                    'reason_class': 'execution_order',
+                    'next_step': _WAIT_STEP,
+                }
+            ),
+        },
+        default_message='Refused',
+        workspace='demo',
+        region=region,
+    )
+    assert result['next_step'] == _WAIT_STEP
+    assert 'next_tool_call' not in result
+
+
 def test_server_reach_error_names_admin_without_obsolete_owner():
     envelope = {
         'error': 'HTTP Error',

@@ -3922,16 +3922,27 @@ class TestExecuteFileReadFromServer:
         ]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('typed', [False, True])
     async def test_a_token_that_cannot_read_the_command_reads_after_the_transfer(
-        self, mock_http_client, mock_token_manager
+        self, typed: bool, mock_http_client, mock_token_manager
     ):
         mock_http_client.post.return_value = _DOWNLOAD_ROW
         calls: list[str] = []
+        body: dict[str, object] = {'code': 'api_token_scope_missing'}
+        if typed:
+            body.update(
+                reason_class='execution_order',
+                next_step={
+                    'kind': 'wait_for_command',
+                    'command': '0b9d2f4e-6c1a-4e8b-8f3d-7a2c5e9b1d04',
+                    'status_path': '/api/events/commands/0b9d2f4e-6c1a-4e8b-8f3d-7a2c5e9b1d04/',
+                },
+            )
         mock_http_client.get.side_effect = _route_download_status(
             command={
                 'error': 'HTTP Error',
                 'status_code': HTTPStatus.FORBIDDEN,
-                'response': '{"code":"api_token_scope_missing"}',
+                'response': json.dumps(body),
             },
             log=calls,
         )
@@ -3956,6 +3967,7 @@ class TestExecuteFileReadFromServer:
             )
 
         assert result['error_code'] == 'file_exec_empty_content'  # the submit's answer
+        assert 'next_tool_call' not in result
         assert mock_submit.call_args.kwargs['content'] == 'echo hi\n'
         assert calls == [
             '/api/events/commands/cmd-d1/',

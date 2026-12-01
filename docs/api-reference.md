@@ -453,6 +453,16 @@ or expires (`completed`, `revoked`, `expired`, `rejected` or `cancelled`).
 A terminal session's historical approval-pending command returns a read-success envelope
 with its original command state in `data`, rather than claiming approval is still pending.
 
+**Typed refusals.** A server that issues a reason may include `reason_class` and
+`next_step` in a refused command operation. When the reason and `wait_for_command`
+step are valid and the status tool accepts the original target, `next_tool_call`
+gives `check_command_status` and its `command_id`, `workspace`, and `region`
+arguments. The ID identifies the earlier command named by the refusal.
+The read uses your existing access. It makes no changes and does not imply that
+the refused submission will run. An incomplete or unsupported step keeps the
+existing hint-based guidance. Batch results report the step on the affected server
+entry. Servers that omit these fields return the existing response shapes.
+
 ### `execute_command`
 Execute a command on a server and wait for the result, or with `wait: false` return its `command_id` at once.
 

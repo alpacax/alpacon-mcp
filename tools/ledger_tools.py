@@ -11,6 +11,7 @@ from pydantic import Field
 
 from utils import request_signal
 from utils.common import (
+    LEGACY_REFUSAL_RENDERING,
     build_list_params,
     error_response,
     is_auth_enabled,
@@ -296,7 +297,12 @@ async def _ledger_request(
         if isinstance(restarted, dict):
             return {**restarted, 'detail': detail, **context}
 
-    err = unwrap_http_result(result, default_message=default_message, **context)
+    err = unwrap_http_result(
+        result,
+        LEGACY_REFUSAL_RENDERING,
+        default_message=default_message,
+        **context,
+    )
     if err:
         detail = _error_detail(result)
         if detail is not None:
