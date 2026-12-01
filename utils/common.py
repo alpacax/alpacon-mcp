@@ -933,6 +933,10 @@ def unwrap_http_result(
                 next_value=next_value if isinstance(next_value, str) else None,
                 **error_kwargs,
             )
+            if has_call:
+                response['message'] = _with_refusal_hint(
+                    response['next_action'], refusal.get('hint')
+                )
             return _apply_refusal_outcome(response, outcome)
 
     message = result.get('message', default_message)
@@ -1088,7 +1092,11 @@ def legacy_command_poll_details(result: dict[str, JsonValue]) -> dict[str, JsonV
     """Keep the poll's legacy envelope while excluding unrecognized refusal fields."""
     status_code = result.get('status_code')
     raw = result.get('response')
-    if status_code not in _OUTCOME_STATUS_CODES or not isinstance(raw, str):
+    if (
+        not isinstance(status_code, int)
+        or not 400 <= status_code < 600
+        or not isinstance(raw, str)
+    ):
         return result
 
     has_duplicate_keys = False

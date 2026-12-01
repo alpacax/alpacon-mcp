@@ -786,9 +786,41 @@ class TestCommandRefusalResults:
         )
         assert requests == [('POST', post), ('GET', detail)]
 
+    async def test_partial_poll_refusal_points_only_to_the_accepted_command(
+        self, patched_http_client, mock_token_for_integration
+    ) -> None:
+        requests: list[tuple[str, str]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append((request.method, request.url.path))
+            if request.method == 'POST':
+                return httpx.Response(200, json={'id': _PREDECESSOR})
+            return httpx.Response(
+                429, json={'code': 'rate_limited', 'reason_class': 'execution_order'}
+            )
+
+        patched_http_client.set_handler(handler)
+        result = _structured(await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS))
+
+        assert result['status_code'] == 429
+        assert result['command_id'] == _PREDECESSOR
+        assert result['reason_class'] == 'execution_order'
+        assert 'next_tool_call' not in result
+        assert result['recovery_hints'] == [
+            (
+                'Use check_command_status with this command_id to read the accepted command. '
+                'Do not resubmit the command.'
+            ),
+        ]
+        assert requests == [
+            ('POST', '/api/events/commands/'),
+            ('GET', _PREDECESSOR_PATH),
+        ]
+
+    @pytest.mark.parametrize('status', [403, 404])
     @pytest.mark.parametrize('variant', ['legacy', 'unknown', 'duplicate'])
     async def test_legacy_poll_refusal_keeps_its_documented_fields(
-        self, variant: str, patched_http_client, mock_token_for_integration
+        self, status: int, variant: str, patched_http_client, mock_token_for_integration
     ) -> None:
         body = {**_ROLE_REFUSAL}
         if variant == 'unknown':
@@ -800,7 +832,7 @@ class TestCommandRefusalResults:
         def handler(request: httpx.Request) -> httpx.Response:
             if request.method == 'POST':
                 return httpx.Response(200, json={'id': _PREDECESSOR})
-            return httpx.Response(403, content=wire_body)
+            return httpx.Response(status, content=wire_body)
 
         patched_http_client.set_handler(handler)
         result = await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS)

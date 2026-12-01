@@ -2286,6 +2286,13 @@ async def _poll_command_result(
                     **echo,
                 )
             ):
+                if refusal['status'] == 'error' and 'next_tool_call' not in refusal:
+                    refusal['recovery_hints'] = [
+                        (
+                            'Use check_command_status with this command_id to read the accepted command. '
+                            f'{DO_NOT_RESUBMIT}.'
+                        ),
+                    ]
                 return refusal
             return error_response(
                 message,

@@ -121,7 +121,11 @@ def test_typed_outcome_preserves_specialized_envelopes(
     assert {key: result[key] for key in expected} == expected
     assert result['next'] == next_path
     assert result['hint'] == hint
-    if 'message' in result:
+    if status_code == 402:
+        assert 'Do not retry.' in result['message']
+        assert 'remove one no longer used or upgrade' in result['message']
+        assert result['message'].endswith(hint)
+    else:
         assert result['message'].endswith(hint)
         assert 'retry' not in result['message']
     assert 'next_action' not in result
