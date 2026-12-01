@@ -61,10 +61,6 @@ DENIAL_TOOLS = frozenset(
         'upgrade_agent',
         'install_pam',
         'update_information',
-        'install_system_package',
-        'remove_system_package',
-        'install_python_package',
-        'remove_python_package',
     }
 )
 SUDO_PENDING_TOOLS = frozenset(
