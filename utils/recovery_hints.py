@@ -268,7 +268,7 @@ def enrich_error_response(
         return response
 
     # The 5xx hints say try again, and resending a write that may have acted can repeat it.
-    if response.get('outcome_unknown') is True:
+    if response.get('outcome_unknown') is True or 'next_tool_call' in response:
         return response
 
     # A server hint, or a gate or missing class known here, says more than a status guess.

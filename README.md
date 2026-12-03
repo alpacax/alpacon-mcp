@@ -252,7 +252,7 @@ argument wins when both are set. Default: `all` (register everything).
 
 Available toolsets (1:1 with tool modules): `servers`, `commands`, `webftp`,
 `metrics`, `alerts`, `events`, `system-info`, `iam`, `security`, `audit`,
-`approvals`, `webhooks`, `packages`, `certs`, `tokens`, `ledger` (stdio
+`approvals`, `webhooks`, `certs`, `tokens`, `ledger` (stdio
 only). Workspace, health,
 and Work Session tools are always registered regardless of selection, as are
 the MCP prompts; their names (`workspace`, `health`, `work-sessions`,
@@ -514,10 +514,6 @@ These are served in remote mode only; see `docs/api-reference.md`.
 
 Approving or rejecting a request is deliberately human-only and happens out of band (web console or Slack).
 
-### 📦 Package management
-- **list_system_package_entries** / **install_system_package** / **remove_system_package**: OS packages
-- **list_python_packages** / **install_python_package** / **remove_python_package**: Python packages
-
 ### 📜 Certificates
 - **list_certificate_authorities** / **create_certificate_authority** / **get_certificate_authority** / **update_certificate_authority** / **delete_certificate_authority**: CAs
 - **list_sign_requests** / **create_sign_request** / **get_sign_request** / **approve_sign_request** / **deny_sign_request** / **retry_sign_request** / **delete_sign_request**: Signing requests
@@ -553,7 +549,7 @@ These tools need a JWT/OAuth session (hosted server), a browser session, or a lo
 - **get_iam_user**: Get detailed user information
 - **create_iam_user**: Create a new IAM user
 - **update_iam_user**: Update a user's email, name, or active status
-- **delete_iam_user**: Remove users from workspace
+- **delete_iam_user**: Remove a user from the workspace. Alpacon 2.50.0 requires a signed-in session for deletion, with or without `archive_home`. MCP credentials and personal API tokens receive HTTP 403. Sign in to the Alpacon web console to delete the user. Alpacon 2.50.0 with Alpamon 2.9.2 or later keeps the home directory by default. An authorized deletion can request an archive on Debian- and RHEL-family Linux with `openat2`. Older servers or agents may archive homes by default.
 - **invite_workspace_user**: Send an email invitation to join the workspace
 
 **Group and membership management**:

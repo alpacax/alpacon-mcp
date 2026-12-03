@@ -355,19 +355,16 @@ The `security_audit` prompt helps pick between these lenses when the question is
 
 ## 📦 Keeping hosts current
 
-> *"Which servers still run the vulnerable openssl, and can we patch them?"*
+> *"Which servers have OpenSSL installed, and how do we upgrade their system packages?"*
 
 1. `list_system_packages(server_id, workspace, package_name="openssl")` per server—inventory, no command execution
-2. `install_system_package(server_id, package_name="openssl", workspace)` to patch that one package
-3. For a full package upgrade across the fleet, open a Work Session with `scopes` including `sudo`
+2. For a full package upgrade on APT-based hosts, open a Work Session with `scopes` including `sudo`
    (see "The shape of the flow" above) and run `sudo apt-get upgrade -y` through `execute_command`.
    A sudo invocation not already covered by a Work Session sudo policy is denied at once, and the
    command finishes with the denial in its result. With `sudo_denial`, surface its `category` to a
    human and follow its `next_action`, which says when to rerun the command; a `sudo_hint` with no `sudo_denial` is a hard denial
    that no one can approve; when the `sudo_denial` says another sudo call was denied outright, `sudo_hint` names that call, and a rerun hits it again
-4. `sudo reboot` through `execute_command` in that same session if the upgrade needs a restart
-
-Python packages have the same trio: `list_python_packages`, `install_python_package`, `remove_python_package`.
+3. `sudo reboot` through `execute_command` in that same session if the upgrade needs a restart
 
 ### Setting the agent auto-upgrade policy
 

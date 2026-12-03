@@ -4,7 +4,7 @@ import os
 import re
 import signal
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from types import FrameType
 from typing import Final, Literal, NoReturn
@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 from mcp.server import MCPServer
 from mcp.server.apps import Apps
 from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import ValidationError
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -80,7 +81,6 @@ TOOLSET_REGISTRY: dict[str, str] = {
     'audit': 'audit_tools',
     'approvals': 'approval_tools',
     'webhooks': 'webhook_tools',
-    'packages': 'package_tools',
     'certs': 'cert_tools',
     'tokens': 'token_tools',
     'ledger': 'ledger_tools',
@@ -325,6 +325,18 @@ def _create_mcp_server() -> MCPServer[None]:
 
 
 mcp = _create_mcp_server()
+
+
+def tool_accepts_arguments(name: str, arguments: Mapping[str, object]) -> bool:
+    # The published schema comes from the registered SDK argument model.
+    tool = mcp._tool_manager.get_tool(name)
+    if tool is None:
+        return False
+    try:
+        tool.fn_metadata.arg_model.model_validate(arguments)
+    except ValidationError:
+        return False
+    return True
 
 
 class ToolsetError(ValueError):

@@ -163,7 +163,6 @@ _LOGGED_VERBATIM_KEYS = frozenset(
         'status',
         'timezone',
         'transfer_type',
-        'version',
         # timestamps
         'end_date',
         'expires_at',

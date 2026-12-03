@@ -19,6 +19,9 @@ from pydantic import Field, TypeAdapter
 from server import TRANSPORT_STDIO
 from utils.api_call import http_call_response
 from utils.common import (
+    DEFAULT_REFUSAL_RENDERING,
+    LEGACY_REFUSAL_RENDERING,
+    RefusalRendering,
     build_list_params,
     empty_value_error,
     error_response,
@@ -230,12 +233,14 @@ def _download_stalled(
     workspace: str,
     region: str,
     remote: bool,
+    rendering: RefusalRendering = DEFAULT_REFUSAL_RENDERING,
 ) -> ToolErrorResponse:
     file_id = download.file_id
     match outcome:
         case Refused(response):
             refused = unwrap_http_result(
                 response,
+                rendering,
                 default_message=poll_message,
                 file_id=file_id,
                 region=region,
@@ -283,6 +288,7 @@ async def _download_ready(
             workspace=workspace,
             region=region,
             remote=remote,
+            rendering=LEGACY_REFUSAL_RENDERING,
         )
     if transfer := await await_transfer_success(
         _API_DOWNLOAD_STATUS.format(download.file_id),

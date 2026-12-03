@@ -204,7 +204,7 @@ async def list_system_groups(
 
 
 @mcp_tool_handler(
-    description='List installed software packages (rpm/deb) on a server. Searchable by package name and filterable by architecture. Returns package name, version, and architecture. Related: list_system_package_entries (package management entries), install_system_package.',
+    description='List installed software packages (rpm/deb) on a server. Searchable by package name and filterable by architecture. Returns package name, version, and architecture.',
     annotations=READ_ONLY,
     meta={'anthropic/searchHint': 'system packages installed software rpm deb'},
 )
