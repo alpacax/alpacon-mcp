@@ -19,27 +19,27 @@ export LC_ALL
 ur(){ eu reason=incomplete;}
 ENCODE_AWK='
 function encode(value, out, i, c){
-    for(i=1;i<=length(value);i++){
-        c=substr(value,i,1)
-        out=out ((c in escape)?escape[c]:c)
-    }
-    return out
+ for(i=1;i<=length(value);i++){
+  c=substr(value,i,1)
+  out=out ((c in escape)?escape[c]:c)
+ }
+ return out
 }
 BEGIN{
-    for(i=0;i<32;i++)escape[sprintf("%c",i)]=sprintf("%%%02X",i)
-    escape[sprintf("%c",127)]="%7F"
-    escape[" "]="%20";escape[","]="%2C";escape["%"]="%25"
+ for(i=0;i<32;i++)escape[sprintf("%c",i)]=sprintf("%%%02X",i)
+ escape[sprintf("%c",127)]="%7F"
+ escape[" "]="%20";escape[","]="%2C";escape["%"]="%25"
 }'
 enc(){
-    case $1 in
-        '') p '%s' '-';;
-        -) p '%s' '%2D';;
-        *[[:cntrl:][:space:],%]*)
-            p '%s.' "$1" | awk "$ENCODE_AWK"'
-            NR>1{value=value "\n"}{value=value $0}
-            END{printf "%s",encode(substr(value,1,length(value)-1))}';;
-        *) p '%s' "$1";;
-    esac
+ case $1 in
+  '') p '%s' '-';;
+  -) p '%s' '%2D';;
+  *[[:cntrl:][:space:],%]*)
+   p '%s.' "$1" | awk "$ENCODE_AWK"'
+   NR>1{value=value "\n"}{value=value $0}
+   END{printf "%s",encode(substr(value,1,length(value)-1))}';;
+  *) p '%s' "$1";;
+ esac
 }
 e(){
 p 'item id=%s verdict=%s' "$ITEM" "$1"
@@ -83,37 +83,37 @@ esac
 pe "$ps" "$pr"
 }
 active_state(){
-    case $1 in active|reloading|activating|deactivating) return 0;;*) return 1;;esac
+ case $1 in active|reloading|activating|deactivating) return 0;;*) return 1;;esac
 }
 sq(){
-    case $1 in *.socket|*.target) set -- "$1" "${1%.*}" "${1##*.}";;*) set -- "$1.service" "$1" service;;esac
-    us_rc=0
-    us=$(systemctl show -p LoadState -p ActiveState "$1" 2>&1)||us_rc=$?
-    load='';state=''
-    for property in $us;do
-        case $property in LoadState=*) load=${property#*=};;ActiveState=*) state=${property#*=};;esac
-    done
-    if [ "$us_rc" = 0 ]&&active_state "$state";then return 0;fi
-    found=0
-    for unit_state in $UNIT_ROWS;do
-        unit=${unit_state%:*}
-        case $unit in
-            "$2"@*."$3") :;;
-            "$2.socket"|"$2"@*.socket)
-                [ "$3" = service ]||continue
-                case " $UNIT_SELECTORS " in *" $2.socket "*) continue;;esac;;
-            *) continue;;
-        esac
-        active_state "${unit_state##*:}"&&return 0
-        found=1
-    done
-    [ "$us_rc" = 0 ]||{ pe "$us" "$us_rc";return $?;}
-    [ "$UNIT_RC" = 0 ]||{ pe "$UNIT_OUTPUT" "$UNIT_RC";return $?;}
-    case $load:$state in
-        loaded:inactive|loaded:failed|masked:inactive|masked:failed) return 3;;
-        not-found:inactive) [ "$found" = 0 ]&&return 1;return 3;;
-    esac
-    return 2
+ case $1 in *.socket|*.target) set -- "$1" "${1%.*}" "${1##*.}";;*) set -- "$1.service" "$1" service;;esac
+ us_rc=0
+ us=$(systemctl show -p LoadState -p ActiveState "$1" 2>&1)||us_rc=$?
+ load='';state=''
+ for property in $us;do
+  case $property in LoadState=*) load=${property#*=};;ActiveState=*) state=${property#*=};;esac
+ done
+ if [ "$us_rc" = 0 ]&&active_state "$state";then return 0;fi
+ found=0
+ for unit_state in $UNIT_ROWS;do
+  unit=${unit_state%:*}
+  case $unit in
+   "$2"@*."$3") :;;
+   "$2.socket"|"$2"@*.socket)
+    [ "$3" = service ]||continue
+    case " $UNIT_SELECTORS " in *" $2.socket "*) continue;;esac;;
+   *) continue;;
+  esac
+  active_state "${unit_state##*:}"&&return 0
+  found=1
+ done
+ [ "$us_rc" = 0 ]||{ pe "$us" "$us_rc";return $?;}
+ [ "$UNIT_RC" = 0 ]||{ pe "$UNIT_OUTPUT" "$UNIT_RC";return $?;}
+ case $load:$state in
+  loaded:inactive|loaded:failed|masked:inactive|masked:failed) return 3;;
+  not-found:inactive) [ "$found" = 0 ]&&return 1;return 3;;
+ esac
+ return 2
 }
 OE=unsupported-os
 if [ ! -r "$E/os-release" ];then OE=incomplete;[ ! -e "$E/os-release" ]||OE=access-denied;fi
@@ -142,7 +142,7 @@ rhel) PKG=rpm;SSH=openssh-server;TELNET='telnet-server';RSH='rsh-server';SB=''
 FINGER='finger-server';FTP='vsftpd proftpd';INET='xinetd';MAIL='postfix sendmail exim'
 DNS='bind';NFS='nfs-utils';AUTO='autofs';NIS='ypserv ypbind';TALK='talk-server';TFTP='tftp-server';QL='tftp.socket tftp'
 AD=yes;SNMP='net-snmp';TIME='chrony ntp';SAMBA='samba';RPC='rpcbind'
-PP=/etc/pam.d/system-auth;AA=/etc/pam.d/system-auth;AP=/etc/pam.d/system-auth
+PP=/etc/pam.d/system-auth;AA='/etc/pam.d/system-auth /etc/pam.d/password-auth';AP=''
 CRON='cronie at';DC=/etc/named.conf
 ;;
 esac
@@ -182,7 +182,8 @@ fi
 WALK=$(td find "$@" -xdev -printf '%y\t%m\t%u\t%g\t%U\t%G\t%p\n' 2>&1)
 WRC=$?
 [ "$WALK_U" = 0 ]||WRC=1
-if [ "$WRC" = 0 ];then WALK=$(p '%s\n' "$WALK" | awk '!sn[$0]++')||WRC=1;fi
+if [ "$WRC" = 0 ];then WALK=$(p '%s\n' "$WALK" | awk -F '\t' 'function o(){if(s!=""&&!sn[s]++)print s}
+NF>6&&$1~/^.$/&&$2~/^[0-7]+$/{o();s=$1;for(i=2;i<=NF;i++)s=s (i<8?"\t":"?") $i;next}{s=s "?" $0}END{o()}')||WRC=1;fi
 DEV=$(td find "$R/dev" -xdev -printf '%y\t%m\t%u\t%g\t%U\t%G\t%p\n' 2>&1)
 DRC=$?
 fi
@@ -208,10 +209,10 @@ p '%s' "$ca"
 UNIT_SELECTORS="sshd ssh $LSV $QF $QG $QI $QM $DS $QN $QH $QJ $QK $QL $QO $QT $QQ $QD $QP smb smbd nmbd"
 PC='';SC='';UNIT_OUTPUT='';UNIT_ROWS='';UNIT_RC=0
 if [ "$FAM" != unknown ];then
-    UNIT_OUTPUT=$(systemctl list-units --all --no-legend --plain --no-pager '*.service' '*.socket' '*.target' 2>&1)||UNIT_RC=$?
-    if [ "$UNIT_RC" = 0 ];then
-        UNIT_ROWS=$(p '%s\n' "$UNIT_OUTPUT" | awk 'NF>=4 && $2!="not-found"{print $1 ":" $3}')||UNIT_RC=$?
-    fi
+ UNIT_OUTPUT=$(systemctl list-units --all --no-legend --plain --no-pager '*.service' '*.socket' '*.target' 2>&1)||UNIT_RC=$?
+ if [ "$UNIT_RC" = 0 ];then
+  UNIT_ROWS=$(p '%s\n' "$UNIT_OUTPUT" | awk 'NF>=4 && $2!="not-found"{print $1 ":" $3}')||UNIT_RC=$?
+ fi
 fi
 if [ "$FAM" != unknown ]&&[ "$Z" = 0 ];then
 PC=$(cs "$SSH $TELNET $RSH $FINGER $FTP $INET $MAIL $DNS $NFS $AUTO $NIS \
@@ -252,9 +253,9 @@ legacy||{ unsure=1;ic=1;}
 ht "$UNIT_OUTPUT" "$UNIT_RC"
 [ "$UNIT_RC" = 0 ]||unsure=1
 for unit_state in $UNIT_ROWS;do
-    case $unit_state in
-        telnet@*|rsh@*|rlogin@*) active_state "${unit_state##*:}"&&{ unsure=1;ic=1;};;
-    esac
+ case $unit_state in
+  telnet@*|rsh@*|rlogin@*) active_state "${unit_state##*:}"&&{ unsure=1;ic=1;};;
+ esac
 done
 for unit in $LSV;do
 rc=0;service "$unit"||rc=$?
@@ -312,7 +313,7 @@ need(){ rd "$1"||{ ur;return 1;};}
 pw(){ need "$P"||return;awk -F: 'NF!=7||$1==""||$3!~/^[0-9]+$/{bad=1}END{exit bad||(NR==0)}' "$P"||{ ur;return 1;};}
 gp(){ need "$G"||return;awk -F: 'NF!=4||$1==""{bad=1}END{exit bad||(NR==0)}' "$G"||{ ur;return 1;};}
 fm(){
-q stat -L -c '%a %U %G' "$1" 
+q stat -L -c '%a %U %G' "$1"
 }
 vm(){ set -- $1;[ "$#" = 3 ]&&wn "$1" 7777;}
 om(){
@@ -356,6 +357,7 @@ set +f;set -- "$E"/security/pwquality.conf.d/*.conf;set -f
 for pf in "$@" "$E/security/pwquality.conf" "$E/security/pwhistory.conf";do
 [ ! -e "$pf" ]||rd "$pf"||{ ur;return;}
 [ ! -r "$pf" ]||c="$c
+!${pf##*/}
 $(awk '{sub(/#.*/,"")}NF{print}' "$pf")"||return 1
 done
 c="$c
@@ -363,26 +365,27 @@ c="$c
 $(awk '{sub(/#.*/,"")}NF{print}' "$R$PP")"||return 1
 facts=$(p '%s\n' "$c" | awk '
 $0=="!PAM"{pam=1;next}
+!pam&&/^!/{hs=$0=="!pwhistory.conf";next}
 pam{
-    if($1!="password")next
-    mod=""
-    for(aidx=3;aidx<=NF;aidx++)if($aidx~/[.]so$/){mod=$aidx;sub(/^.*\//,"",mod);break}
-    if(mod=="pam_pwquality.so"){i=1;if(!u)j=1}
-    else if(mod=="pam_pwhistory.so"){k=1;if(!u)l=1}
-    else if(mod=="pam_unix.so"){u=1;next}
-    else next
+ if($1!="password")next
+ mod=""
+ for(aidx=3;aidx<=NF;aidx++)if($aidx~/[.]so$/){mod=$aidx;sub(/^.*\//,"",mod);break}
+ if(mod=="pam_pwquality.so"){i=1;if(!u)j=1}
+ else if(mod=="pam_pwhistory.so"){k=1;if(!u)l=1}
+ else if(mod=="pam_unix.so"){u=1;next}
+ else next
 }
 function v(k,r){r=$0;sub(".*"k"[ \\t]*=[ \\t]*","",r);sub(/[ \t].*/,"",r);return r}
-(!pam||mod=="pam_pwquality.so"){
-    if(/minlen[ \t]*=/){x=v("minlen");a=(x~/^[0-9]+$/&&x>=8)}
-    if(/dcredit[ \t]*=/)b=(v("dcredit")=="-1")
-    if(/ucredit[ \t]*=/)d=(v("ucredit")=="-1")
-    if(/lcredit[ \t]*=/)e=(v("lcredit")=="-1")
-    if(/ocredit[ \t]*=/)f=(v("ocredit")=="-1")
+(!pam&&!hs||mod=="pam_pwquality.so"){
+ if(/minlen[ \t]*=/){x=v("minlen");a=(x~/^[0-9]+$/&&x>=8)}
+ if(/dcredit[ \t]*=/)b=(v("dcredit")=="-1")
+ if(/ucredit[ \t]*=/)d=(v("ucredit")=="-1")
+ if(/lcredit[ \t]*=/)e=(v("lcredit")=="-1")
+ if(/ocredit[ \t]*=/)f=(v("ocredit")=="-1")
 }
-(!pam||mod=="pam_pwhistory.so")&&/remember[ \t]*=/{x=v("remember");g=(x~/^[0-9]+$/&&x>=4)}
-(!pam||mod=="pam_pwquality.so")&&/enforce_for_root/{h=1}
-(!pam||mod=="pam_pwquality.so")&&/(^|[ \t])enforcing[ \t]*=/{w=(v("enforcing")~/^0+$/)}
+(!pam&&hs||mod=="pam_pwhistory.so")&&/remember[ \t]*=/{x=v("remember");g=(x~/^[0-9]+$/&&x>=4)}
+(!pam&&!hs||mod=="pam_pwquality.so")&&/enforce_for_root/{h=1}
+(!pam&&!hs||mod=="pam_pwquality.so")&&/(^|[ \t])enforcing[ \t]*=/{w=(v("enforcing")~/^0+$/)}
 END{printf "%d%d%d%d%d%d%d%d%d%d%d%d%d",a,b,d,e,f,g,h,i,k,j,l,u,!w}
 ')||return 1
 vd=fail
@@ -390,31 +393,33 @@ vd=fail
 e "$vd" "min_days=$md" "max_days=$xd" "policy=$facts"
 }
 U03(){
-af="$R$AA";cf="$R$AP";need "$af"||return 0
 c=''
 if [ -e "$F" ];then
 need "$F"||return 0
 c=$(awk '{sub(/#.*/,"")}NF{print}' "$F")||return 1
 fi
-c="$c
-!PAM
-$(awk '{sub(/#.*/,"")}NF{print}' "$af")"||{ ur;return;}
-stt=$(p '%s\n' "$c" | awk '
+m=1;t=1;a=1
+for af in $AA;do
+cf=$R${AP:-$af};af=$R$af;need "$af"||return 0
+x=$(awk '{sub(/#.*/,"")}NF{print}' "$af")||{ ur;return;}
+stt=$(p '%s\n' "$c" '!PAM' "$x" | awk '
 $0=="!PAM"{pam=1;next}
 pam{
-    if($1!="auth"||$0!~/(^|[ \t\/])pam_(faillock|tally2?)[.]so([ \t]|$)/)next
-    module+=$0!~/faillock/||/(^|[ \t])authfail([ \t]|$)/;cn+=/(^|[ \t])conf=/;as+=/(^|[ \t])authsucc([ \t]|$)/
-    c=/(^|[ \t])deny[ \t]*=/?dv():/faillock/?(cs?cd:3):0  # a line argument overrides faillock.conf
-    if(c>deny)deny=c;else if(c==0&&!/(^|[ \t])authsucc([ \t]|$)/)off=1
+ if($1!="auth"||$0!~/(^|[ \t\/])pam_(faillock|tally2?)[.]so([ \t]|$)/)next
+ module+=$0!~/faillock/||/(^|[ \t])authfail([ \t]|$)/;cn+=/(^|[ \t])conf=/;as+=/(^|[ \t])authsucc([ \t]|$)/
+ c=/(^|[ \t])deny[ \t]*=/?dv():/faillock/?(cs?cd:3):0  # a line argument overrides faillock.conf
+ if(c>deny)deny=c;else if(c==0&&!/(^|[ \t])authsucc([ \t]|$)/)off=1
 }
 function dv(c){match($0,/(^|[ \t])deny[ \t]*=[ \t]*/);c=substr($0,RSTART+RLENGTH);sub(/[ \t].*/,"",c);return c~/^[0-9]+$/?c+0:0}
 !pam&&/(^|[ \t])deny[ \t]*=/{cd=dv();cs=1}
 END{print (module>0),(!off&&deny>=1&&deny<=10),cn+0,as+0}
 ')||return 1
 set -- $stt;[ "$3" = 0 ]||{ ur;return;}
-a=0;[ "$4" = 0 ]||a=1;need "$cf"||return 0
-awk '{sub(/#.*/,"")}$1=="account"&&/(^|[ \t\/])pam_(faillock|tally2?)[.]so([ \t]|$)/{ok=1}END{exit!ok}' "$cf"&&a=1
-if [ "$1$2$a" = 111 ];then ep "module=$1" "threshold=$2";else ef "module=$1" "threshold=$2";fi
+m=$((m&$1));t=$((t&$2));x=$4;need "$cf"||return 0
+awk '{sub(/#.*/,"")}$1=="account"&&/(^|[ \t\/])pam_(faillock|tally2?)[.]so([ \t]|$)/{ok=1}END{exit!ok}' "$cf"&&x=1
+[ "$x" != 0 ]||a=0
+done
+if [ "$m$t$a" = 111 ];then ep "module=$m" "threshold=$t";else ef "module=$m" "threshold=$t";fi
 }
 U04(){
 pw||return 0
@@ -499,13 +504,13 @@ if [ "$du" = 0 ];then ep duplicate_uids=0;else ef "duplicate_uids=$du";fi
 shells_ok=0
 if [ "$FAM" != unknown ]&&[ -f "$E/shells" ]&&[ -r "$E/shells" ]&&
    login_shells=$(awk '{sub(/#.*/, "");if (NF)print $1}' "$E/shells" 2>/dev/null);then
-    shells_ok=1
+ shells_ok=1
 fi
 login_shell(){
 set -- "${1:-/bin/sh}"
 if [ "$shells_ok" = 0 ];then
-    case ${1##*/} in nologin|false) return 1;;esac
-    return 0
+ case ${1##*/} in nologin|false) return 1;;esac
+ return 0
 fi
 [ -n "$1" ]||return 1
 case "
@@ -538,14 +543,14 @@ p=$2;gsub(/^"|"$/, "", p)
 if(!index(p,"$")&&!index(p,"`")&&p~/^\//)print p
 }')||{ p '!INCOMPLETE\n';return;}
 while IFS= read -r inc;do
-    if [ -n "$inc" ];then lc "$inc";fi
+ if [ -n "$inc" ];then lc "$inc";fi
 done <<EOF
 $incs
 EOF
 }
 login_configs(){
 LS='';set +f
-set -- "$E/profile" "$E/profile.d/"* "$E/bashrc" "$E/bash.bashrc" "$E/environment" "$E/csh.cshrc" "$E/csh.login" "$E/cshrc"
+set -- "$E/profile" "$E/profile.d/"*.sh "$E/profile.d/sh.local" "$E/profile.d/"*.csh "$E/bashrc" "$E/bash.bashrc" "$E/environment" "$E/csh.cshrc" "$E/csh.login" "$E/cshrc"
 set -f
 for lf;do if exists "$lf";then lc "${lf#"$R"}";fi;done
 return 0
@@ -583,21 +588,21 @@ command -v su >/dev/null 2>&1||{ eu reason=tool-missing;return;}
 set -- su -l root -c 'printf "\n__HC_PATH_BEGIN__%s__HC_PATH_END__\n" "$PATH"'
 if command -v timeout >/dev/null 2>&1;then set -- timeout 10 "$@";fi
 login_output=$("$@" </dev/null 2>/dev/null)||{
-    case $1:$? in timeout:124) eu reason=timeout;;*) eu reason=check-error;;esac
-    return
+ case $1:$? in timeout:124) eu reason=timeout;;*) eu reason=check-error;;esac
+ return
 }
 case $login_output in *__HC_PATH_BEGIN__*__HC_PATH_END__*) :;;*) eu reason=check-error;return;;esac
 login_path=${login_output#*__HC_PATH_BEGIN__};login_path=${login_path%%__HC_PATH_END__*}
 case $login_path in ''|.) ef entries=1 positions=1;return;;esac
 entries=1;bad=0;positions=''
 while [ "$login_path" != "${login_path#*:}" ];do
-    case ${login_path%%:*} in
-        ''|.)
-            bad=$((bad+1))
-            if [ "$bad" -le 20 ];then positions="${positions:+$positions,}$entries";fi;;
-    esac
-    entries=$((entries+1))
-    login_path=${login_path#*:}
+ case ${login_path%%:*} in
+  ''|.)
+   bad=$((bad+1))
+   if [ "$bad" -le 20 ];then positions="${positions:+$positions,}$entries";fi;;
+ esac
+ entries=$((entries+1))
+ login_path=${login_path#*:}
 done
 if [ "$bad" = 0 ];then ep "entries=$entries"
 elif [ "$bad" -le 20 ];then ef "entries=$entries" "positions=$positions"
@@ -620,15 +625,15 @@ enabled_rc=0
 enabled=$(systemctl list-unit-files --state=enabled,enabled-runtime --no-legend --no-pager 2>&1)||enabled_rc=$?
 ht "$enabled" "$enabled_rc"
 if [ "$enabled_rc" = 0 ];then
-    while read -r unit state _;do
-        case $state in enabled|enabled-runtime) :;;*) continue;;esac
-        case $unit in ''|*/*) ic=1;continue;;esac
-        for dir in "$B/lib/systemd/system" "$R/lib/systemd/system";do
-            sf=$dir/$unit
-            if exists "$sf"&&[ ! -d "$sf" ];then sp="$sp
+ while read -r unit state _;do
+  case $state in enabled|enabled-runtime) :;;*) continue;;esac
+  case $unit in ''|*/*) ic=1;continue;;esac
+  for dir in "$B/lib/systemd/system" "$R/lib/systemd/system";do
+   sf=$dir/$unit
+   if exists "$sf"&&[ ! -d "$sf" ];then sp="$sp
 $sf";fi
-        done
-    done <<EOF
+  done
+ done <<EOF
 $enabled
 EOF
 else ic=1;fi
@@ -683,7 +688,7 @@ U24(){
 pw||return 0
 b=0;u=0;n=0
 set +f
-while IFS=: read -r account _ _ _ _ h _;do
+while IFS=: read -r account _ _ _ _ h _||[ -n "$account" ];do
 for ef in "$R$h"/.profile "$R$h"/.kshrc "$R$h"/.cshrc "$R$h"/.bashrc \
 "$R$h"/.bash_profile "$R$h"/.bash_login "$R$h"/.login "$R$h"/.exrc "$R$h"/.netrc;do
 exists "$ef"||continue;n=$((n+1))
@@ -715,14 +720,14 @@ else u=1;fi
 p '%s\n' "$login_text" | awk '/^!INCOMPLETE$/{exit 1}'||u=1
 vs=$(p '%s\n' "$login_text" | awk '
 {
-    n=split($0,commands,";")
-    for(i=1;i<=n;i++){
-        $0=commands[i]
-        if(tolower($1)!="umask")continue
-        v=$2;sub(/^=/,"",v)
-        q=substr(v,1,1);if((q=="\""||q==sprintf("%c",39))&&substr(v,length(v),1)==q)v=substr(v,2,length(v)-2)
-        print (v==""?"!":v)
-    }
+ n=split($0,commands,";")
+ for(i=1;i<=n;i++){
+  $0=commands[i]
+  if(tolower($1)!="umask")continue
+  v=$2;sub(/^=/,"",v)
+  q=substr(v,1,1);if((q=="\""||q==sprintf("%c",39))&&substr(v,length(v),1)==q)v=substr(v,2,length(v)-2)
+  print (v==""?"!":v)
+ }
 }
 ')||u=1
 for mask in $vs;do
@@ -740,18 +745,18 @@ b=0;u=0;n=0;skipped=0;bad_homes=''
 nl='
 '
 while IFS=: read -r account _ _ _ _ h shell||[ -n "$account" ];do
-    login_shell "$shell"||{ skipped=$((skipped+1));continue;}
-    if [ -z "$h" ]||{ [ ! -d "$R$h" ]&&[ ! -L "$R$h" ]; };then continue;fi
-    n=$((n+1))
-    m=$(fm "$R$h")||{ u=1;continue;}
-    vm "$m"||{ u=1;continue;}
-    set -- $m
-    if [ "$2" != "$account" ]||! wn "$1" 2755;then
-        case $bad_homes in
-            *"$nl$h$nl"*) ;;
-            *) b=$((b+1));bad_homes="$bad_homes$nl$h$nl";;
-        esac
-    fi
+ login_shell "$shell"||{ skipped=$((skipped+1));continue;}
+ if [ -z "$h" ]||{ [ ! -d "$R$h" ]&&[ ! -L "$R$h" ]; };then continue;fi
+ n=$((n+1))
+ m=$(fm "$R$h")||{ u=1;continue;}
+ vm "$m"||{ u=1;continue;}
+ set -- $m
+ if [ "$2" != "$account" ]||! wn "$1" 2755;then
+  case $bad_homes in
+   *"$nl$h$nl"*) ;;
+   *) b=$((b+1));bad_homes="$bad_homes$nl$h$nl";;
+  esac
+ fi
 done < "$P"
 if [ "$b" -gt 0 ];then ef "bad_homes=$b" "skipped=$skipped"
 elif [ "$u" = 1 ]||[ "$shells_ok" = 0 ];then eu "skipped=$skipped" reason=incomplete
@@ -761,10 +766,10 @@ U32(){
 pw||return 0
 x=0;n=0;skipped=0;u=0
 while IFS=: read -r account _ _ _ _ h shell||[ -n "$account" ];do
-    login_shell "$shell"||{ skipped=$((skipped+1));continue;}
-    n=$((n+1))
-    if [ -n "$h" ]&&[ -d "$R$h" ];then continue;fi
-    if [ -n "$h" ]&&[ -L "$R$h" ]&&[ ! -e "$R$h" ];then u=1;else x=$((x+1));fi
+ login_shell "$shell"||{ skipped=$((skipped+1));continue;}
+ n=$((n+1))
+ if [ -n "$h" ]&&[ -d "$R$h" ];then continue;fi
+ if [ -n "$h" ]&&[ -L "$R$h" ]&&[ ! -e "$R$h" ];then u=1;else x=$((x+1));fi
 done < "$P"
 if [ "$x" -gt 0 ];then ef "missing=$x" "skipped=$skipped"
 elif [ "$shells_ok" = 0 ]||[ "$u" = 1 ];then eu "skipped=$skipped" reason=incomplete
@@ -772,33 +777,33 @@ else ep "homes=$n" "skipped=$skipped";fi
 }
 U33(){ wr hidden hidden_paths paths;}
 walk_modes(){
-    max_mode=$2
-    files=$(p '%s\n' "$WALK" | awk -F '\t' -v r="$R" -v pattern="$1" '
-    NF==0{next}
-    NF!=7{print "!";next}
-    {path=$7;if(r!="" && index(path,r)==1)path=substr(path,length(r)+1)}
-    path~pattern && $1=="f"{print $2,$3}
-    path~pattern && $1=="l"{print "link " $7}
-    ')||return 1
-    bad=0;incomplete=0;count=0
-    while IFS= read -r record;do
-        case $record in
-            '') continue;;
-            '!') incomplete=1;continue;;
-            'link '*)
-                link=${record#link }
-                [ ! -d "$link" ]||continue
-                if ! meta=$(fm "$link")||! vm "$meta";then incomplete=1;continue;fi
-                record=${meta% *};;
-        esac
-        set -- $record
-        if [ "$#" != 2 ]||! wn "$1" 7777;then incomplete=1;continue;fi
-        count=$((count+1))
-        [ "$2" = root ]&&wn "$1" "$max_mode"||bad=$((bad+1))
-    done <<EOF
+ max_mode=$2
+ files=$(p '%s\n' "$WALK" | awk -F '\t' -v r="$R" -v pattern="$1" '
+ NF==0{next}
+ NF!=7{print "!";next}
+ {path=$7;if(r!="" && index(path,r)==1)path=substr(path,length(r)+1)}
+ path~pattern && $1=="f"{print $2,$3}
+ path~pattern && $1=="l"{print "link " $7}
+ ')||return 1
+ bad=0;incomplete=0;count=0
+ while IFS= read -r record;do
+  case $record in
+   '') continue;;
+   '!') incomplete=1;continue;;
+   'link '*)
+    link=${record#link }
+    [ ! -d "$link" ]||continue
+    if ! meta=$(fm "$link")||! vm "$meta";then incomplete=1;continue;fi
+    record=${meta% *};;
+  esac
+  set -- $record
+  if [ "$#" != 2 ]||! wn "$1" 7777;then incomplete=1;continue;fi
+  count=$((count+1))
+  [ "$2" = root ]&&wn "$1" "$max_mode"||bad=$((bad+1))
+ done <<EOF
 $files
 EOF
-    p '%s %s %s\n' "$bad" "$incomplete" "$count"
+ p '%s %s %s\n' "$bad" "$incomplete" "$count"
 }
 nomembers(){ awk -F: -v g="$1" 'FILENAME==ARGV[1]{if($1==g){id=$3;m=$4!=""};next}id!=""&&$4==id{m=1}END{exit id==""||m}' "$G" "$P";}
 U37(){
@@ -872,13 +877,13 @@ case $ep in *'`'*|*'$'*|*'{'*|*'}'*|*'%'*|*' '*|*'	'*) p '!INCOMPLETE\n';return;
 case $ep in "$R"/*) pattern=$ep;;/*) pattern=$R$ep;;*) pattern=$ep;;esac
 parent=${pattern%/*}
 case $parent in
-    *'*'*|*'?'*|*'['*) :;;
-    *)
-        if [ -d "$parent" ]&&{ [ ! -x "$parent" ]||[ ! -r "$parent" ]; };then
-            p '!access-denied\n' >&2
-            p '!INCOMPLETE\n'
-            return
-        fi;;
+ *'*'*|*'?'*|*'['*) :;;
+ *)
+  if [ -d "$parent" ]&&{ [ ! -x "$parent" ]||[ ! -r "$parent" ]; };then
+   p '!access-denied\n' >&2
+   p '!INCOMPLETE\n'
+   return
+  fi;;
 esac
 set +f;set -- $pattern;set -f
 [ "$#" -gt 1 ]||exists "$1"||{
@@ -971,12 +976,12 @@ ov(o,"mynetworks",networks),ov(o,"smtpd_banner",banner))
 }
 function ref(v){return index(v,"$")||index(v,sprintf("%c",96))}
 function policy(r,l,d,net,greeting,g){
-    if(mode=="mail")return d=="yes"?0:ref(d)?2:1
-    if(mode=="banner"){if(greeting==""||greeting~/[$]([{(]mail_name[})]|mail_name([^a-z0-9_]|$))/)return 1
-        g=greeting;gsub(/[$]([{(]my(hostname|domain)[})]|my(hostname|domain)([^a-z0-9_]|$))/,"",g);if(ref(g))return 2;gsub(/[^a-z0-9 \t]/,"",g);return g~/^[ \t]*(e?smtp)?[ \t]*(postfix)?[ \t]*$/}
-    if(net~/(^|[, \t])(\/|[a-z]+:)/||ref(net)||ref(l)||ref(r))return 2
-    if(net~/(^|[, \t])([^!, \t]+\/0+|[*])([, \t]|$)/)return 1
-    return !safe(l)&&!safe(r)
+ if(mode=="mail")return d=="yes"?0:ref(d)?2:1
+ if(mode=="banner"){if(greeting==""||greeting~/[$]([{(]mail_name[})]|mail_name([^a-z0-9_]|$))/)return 1
+  g=greeting;gsub(/[$]([{(]my(hostname|domain)[})]|my(hostname|domain)([^a-z0-9_]|$))/,"",g);if(ref(g))return 2;gsub(/[^a-z0-9 \t]/,"",g);return g~/^[ \t]*(e?smtp)?[ \t]*(postfix)?[ \t]*$/}
+ if(net~/(^|[, \t])(\/|[a-z]+:)/||ref(net)||ref(l)||ref(r))return 2
+ if(net~/(^|[, \t])([^!, \t]+\/0+|[*])([, \t]|$)/)return 1
+ return !safe(l)&&!safe(r)
 }
 BEGIN{relay="defer_unauth_destination";svc="smtpd"}
 $0=="!POSTFIX_MASTER"{master=1;next}
@@ -996,13 +1001,13 @@ next
 END{
 for(i=1;i<=count;i++){split(rec[order[i]],f,/[ \t]+/);if(f[8]!~/(^|\/)postscreen$/)continue
 if(opts(rec[order[i]],o)){unknown=1;continue}x=ov(o,"smtpd_service_name",svc);unknown+=ref(x)>0;sv[x]=1
-y="postscreen_greet_banner" in o;x=y?o["postscreen_greet_banner"]:pgs?pg:ov(o,"smtpd_banner",banner);if(x~/^[$][{(]?smtpd_banner[})]?$/)x=ov(o,"smtpd_banner",banner)
-if(mode=="banner"&&(x!=""||!y&&!pgs)){y=policy("","","","",x);bad+=y==1;unknown+=y==2}}
+y="postscreen_greet_banner" in o;x=y?o["postscreen_greet_banner"]:pgs?pg:ov(o,"smtpd_banner",banner);z=x~/^[$][{(]?smtpd_banner[})]?$/;if(z)x=ov(o,"smtpd_banner",banner)
+if(mode=="banner"&&(x!=""||z||!y&&!pgs)){y=policy("","","","",x);bad+=y==1;unknown+=y==2}}
 for(i=1;i<=count;i++){
-    result=judge(rec[order[i]])
-    if(result==3)continue
-    observed=1
-    if(result==1)bad=1;else if(result==2)unknown=1
+ result=judge(rec[order[i]])
+ if(result==3)continue
+ observed=1
+ if(result==1)bad=1;else if(result==2)unknown=1
 }
 if(!observed&&!unknown){result=policy(recipient,relay,vrfy,networks,banner);bad=result==1;unknown=result==2}
 if(bad)exit 1;if(unknown)exit 2
@@ -1010,7 +1015,7 @@ if(bad)exit 1;if(unknown)exit 2
 }
 va(){
 mode=$1;path=$2;text=$3
-case $mode:$path in relay:*postfix*|relay:*exim*|mail:*postfix*|mail:*exim*) text=$(p '%s\n' "$text"|records)||return 2;;esac
+case $mode:$path in relay:*postfix*|relay:*exim*|mail:*postfix*) text=$(p '%s\n' "$text"|records)||return 2;;esac
 case $mode:$path in
 anon:*/exports) p '%s\n' "$text" | awk '{sub(/#.*/,"")}/anon(uid|gid)[ \t]*=/{exit 1}';;
 anon:*vsftpd*) p '%s\n' "$text" | awk -F= -v d="$AD" 'tolower($1)~/^[ \t]*anonymous_enable[ \t]*$/{v=tolower($2);sub(/[ \t]*#.*/,"",v);gsub(/[ \t]/,"",v)
@@ -1052,37 +1057,37 @@ elif [ "$2" -gt 0 ]||[ "${SU-0}" -gt 0 ];then ur
 else ep "targets=$3" "violations=$1";fi
 }
 inetd(){
-    IA=0;IU=0;IS=0
-    [ "$INETD_RC" = 0 ]||{ ht "$INETD_CONF" "$INETD_RC";IU=1;}
-    case $XINETD_CONF in *'!INCOMPLETE'*) IU=1;;esac
-    case $XINETD_CONF in *'!access-denied'*) p '!access-denied\n' >&2;IU=1;;esac
-    case $XINETD_CONF in *'!tool-missing'*) p '!tool-missing\n' >&2;IU=1;;esac
-    if [ "$INETD_RC" = 0 ];then
-        c=$(p '%s\n' "$INETD_CONF" | awk -v p="$1" '{sub(/#.*/,"");if(NF&&tolower($0)~p)n++}END{print n+0}')||{ IU=1;c=0;}
-        IA=$c;IS=$c
-    fi
-    c=$(p '%s\n' "$XINETD_CONF" | awk -v p="$1" '
-    {sub(/#.*/,"");s=s " " tolower($0)}
-    END{
-        disabled="disable[ \t]*=[ \t]*yes([ \t;}]|$)"
-        enabled="disable[ \t]*=[ \t]*no([ \t;}]|$)"
-        if(match(s,/defaults[ \t]*[{][^}]*[}]/))off=substr(s,RSTART,RLENGTH)~disabled
-        while(match(s,/service[ \t]+[^{}]*[{][^}]*[}]/)){
-            block=substr(s,RSTART,RLENGTH)
-            if(block~p){seen++;if(block!~disabled&&(!off||block~enabled))active++}
-            s=substr(s,RSTART+RLENGTH)
-        }
-        if(s~/service[ \t]+/ && s~p)unknown=1
-        print active+0,seen+0,unknown+0
-    }')||{ IU=1;return;}
-    set -- $c
-    IA=$((IA+$1));IS=$((IS+$2));IU=$((IU+$3))
+ IA=0;IU=0;IS=0
+ [ "$INETD_RC" = 0 ]||{ ht "$INETD_CONF" "$INETD_RC";IU=1;}
+ case $XINETD_CONF in *'!INCOMPLETE'*) IU=1;;esac
+ case $XINETD_CONF in *'!access-denied'*) p '!access-denied\n' >&2;IU=1;;esac
+ case $XINETD_CONF in *'!tool-missing'*) p '!tool-missing\n' >&2;IU=1;;esac
+ if [ "$INETD_RC" = 0 ];then
+  c=$(p '%s\n' "$INETD_CONF" | awk -v p="$1" '{sub(/#.*/,"");if(NF&&tolower($0)~p)n++}END{print n+0}')||{ IU=1;c=0;}
+  IA=$c;IS=$c
+ fi
+ c=$(p '%s\n' "$XINETD_CONF" | awk -v p="$1" '
+ {sub(/#.*/,"");s=s " " tolower($0)}
+ END{
+  disabled="disable[ \t]*=[ \t]*yes([ \t;}]|$)"
+  enabled="disable[ \t]*=[ \t]*no([ \t;}]|$)"
+  if(match(s,/defaults[ \t]*[{][^}]*[}]/))off=substr(s,RSTART,RLENGTH)~disabled
+  while(match(s,/service[ \t]+[^{}]*[{][^}]*[}]/)){
+   block=substr(s,RSTART,RLENGTH)
+   if(block~p){seen++;if(block!~disabled&&(!off||block~enabled))active++}
+   s=substr(s,RSTART+RLENGTH)
+  }
+  if(s~/service[ \t]+/ && s~p)unknown=1
+  print active+0,seen+0,unknown+0
+ }')||{ IU=1;return;}
+ set -- $c
+ IA=$((IA+$1));IS=$((IS+$2));IU=$((IU+$3))
 }
 inetd_installation(){
-    inetd "$1"
-    if [ "$IA" -gt 0 ];then SO=i
-    elif [ "$IU" -gt 0 ]&&[ "$SO" = a ];then SO=u;fi
-    [ "$IU" = 0 ]||SU=1
+ inetd "$1"
+ if [ "$IA" -gt 0 ];then SO=i
+ elif [ "$IU" -gt 0 ]&&[ "$SO" = a ];then SO=u;fi
+ [ "$IU" = 0 ]||SU=1
 }
 disabled(){
 so "$1" "$2";inetd "$3"
@@ -1136,34 +1141,34 @@ U40(){
 so "$NFS" "$QN";ready||return 0
 ct=0;broad=0;bad=0;incomplete=$SU;metadata=''
 if exists "$E/exports.d";then
-    if [ ! -d "$E/exports.d" ];then incomplete=1
-    elif [ ! -r "$E/exports.d" ]||[ ! -x "$E/exports.d" ];then
-        p '!access-denied\n' >&2
-        incomplete=1
-    fi
+ if [ ! -d "$E/exports.d" ];then incomplete=1
+ elif [ ! -r "$E/exports.d" ]||[ ! -x "$E/exports.d" ];then
+  p '!access-denied\n' >&2
+  incomplete=1
+ fi
 fi
 set +f
 set -- "$X" "$E"/exports.d/*.exports
 set -f
 for conf do
-    [ "$conf" = "$X" ]||exists "$conf"||continue
-    rd "$conf"||{ incomplete=1;continue;}
-    if meta=$(fm "$conf")&&vm "$meta";then
-        set -- $meta
-        [ -n "$metadata" ]||metadata=$meta
-        if ! wn "$1" 644||[ "$2" != root ];then bad=1;metadata=$meta;fi
-    else
-        incomplete=1
-    fi
-    counts=$(awk '
-    {q=0;for(i=1;i<=length($0);i++){ch=substr($0,i,1);if(ch=="\"")q=!q;else if(ch=="#"&&!q){$0=substr($0,1,i-1);break}}
-     if(sub(/\\[ \t]*$/, "")){record=record $0 " ";next}
-     $0=record $0;record="";sub(/^[ \t]*"[^"]*"/,"P");gsub(/"/,"")}
-    NF{n++;c=0;for(i=2;i<=NF;i++){c+=$i!~/^-/;if($i~/^(\(|(\*|[0-9a-f:.]+\/(0|0[.]0[.]0[.]0|::))($|\())/)b++}b+=!c}
-    END{if(record!="")exit 1;print n+0,b+0}
-    ' "$conf")||{ incomplete=1;continue;}
-    set -- $counts
-    ct=$((ct+$1));broad=$((broad+$2))
+ [ "$conf" = "$X" ]||exists "$conf"||continue
+ rd "$conf"||{ incomplete=1;continue;}
+ if meta=$(fm "$conf")&&vm "$meta";then
+  set -- $meta
+  [ -n "$metadata" ]||metadata=$meta
+  if ! wn "$1" 644||[ "$2" != root ];then bad=1;metadata=$meta;fi
+ else
+  incomplete=1
+ fi
+ counts=$(awk '
+ {q=0;for(i=1;i<=length($0);i++){ch=substr($0,i,1);if(ch=="\"")q=!q;else if(ch=="#"&&!q){$0=substr($0,1,i-1);break}}
+  if(sub(/\\[ \t]*$/, "")){record=record $0 " ";next}
+  $0=record $0;record="";sub(/^[ \t]*"[^"]*"/,"P");gsub(/"/,"")}
+ NF{n++;c=0;for(i=2;i<=NF;i++){c+=$i!~/^-/;if($i~/^(\(|(\*|[0-9a-f:.]+\/(0|0[.]0[.]0[.]0|::))($|\())/)b++}b+=!c}
+ END{if(record!="")exit 1;print n+0,b+0}
+ ' "$conf")||{ incomplete=1;continue;}
+ set -- $counts
+ ct=$((ct+$1));broad=$((broad+$2))
 done
 if [ "$bad" = 1 ]||[ "$broad" -gt 0 ];then ef "exports=$ct" "unrestricted=$broad" "metadata=$metadata"
 elif [ "$incomplete" -gt 0 ];then ur
@@ -1251,13 +1256,13 @@ if rd "$pf";then for x in $(awk '{sub(/#.*/,"")}$1=="auth"&&/pam_listfile[.]so/&
 root_list "$R$x";[ "$RL" = 0 ]||pl=1;done;else ur=1;fi
 set -- $stt;if [ "$1" = no ];then [ "$pl" = 1 ]||bad=1
 elif [ "$1" = yes ];then
-    selected=$userlist
-    case $ul in
-        '') :;;
-        /*) if rd "$R$ul";then root_list "$R$ul";selected=$RL;else ur=1;continue;fi;;
-        *) ur=1;continue;;
-    esac
-    case $2:$selected in yes:1|no:0) :;;*) [ "$pl" = 1 ]||bad=1;;esac
+ selected=$userlist
+ case $ul in
+  '') :;;
+  /*) if rd "$R$ul";then root_list "$R$ul";selected=$RL;else ur=1;continue;fi;;
+  *) ur=1;continue;;
+ esac
+ case $2:$selected in yes:1|no:0) :;;*) [ "$pl" = 1 ]||bad=1;;esac
 else bad=1;fi
 done;fi
 if want 2;then for conf in "$E/proftpd.conf" "$D";do [ -e "$conf" ]||continue;fd=$((fd+1));text=$(expand_config proftpd "$conf")||{ ur=1;continue;};mark 2
@@ -1315,39 +1320,39 @@ set -- "$E/systemd/timesyncd.conf" "$E"/systemd/timesyncd.conf.d/*.conf
 set -f
 incomplete=$SU;config=''
 for conf do
-    [ -e "$conf" ]||continue
-    if ! rd "$conf";then incomplete=1;continue;fi
-    if ! text=$(awk '{print}' "$conf");then incomplete=1;continue;fi
-    config="$config
+ [ -e "$conf" ]||continue
+ if ! rd "$conf";then incomplete=1;continue;fi
+ if ! text=$(awk '{print}' "$conf");then incomplete=1;continue;fi
+ config="$config
 []
 $text"
 done
 sv=$(p '%s\n' "$config" | awk '
-    /^[ \t]*\[/ {in_time=($0~/^[ \t]*\[Time\][ \t]*$/)}
-    in_time && /^[ \t]*(NTP|FallbackNTP)[ \t]*=/ {
-        key=$0;sub(/=.*/, "", key);gsub(/[ \t]/, "", key)
-        sub(/^[^=]*=[ \t]*/, "");sub(/[ \t]+$/, "")
-        if ($0=="") count[key]=0;else count[key]+=NF
-    }
-    END {print count["NTP"]+count["FallbackNTP"]}
+ /^[ \t]*\[/ {in_time=($0~/^[ \t]*\[Time\][ \t]*$/)}
+ in_time && /^[ \t]*(NTP|FallbackNTP)[ \t]*=/ {
+  key=$0;sub(/=.*/, "", key);gsub(/[ \t]/, "", key)
+  sub(/^[^=]*=[ \t]*/, "");sub(/[ \t]+$/, "")
+  if ($0=="") count[key]=0;else count[key]+=NF
+ }
+ END {print count["NTP"]+count["FallbackNTP"]}
 ')||{ ur;return;}
 timedata=$(td timedatectl show-timesync 2>&1)||{ eu "reason=$(ce "$timedata" "$?")";return; }
 clock=$(td timedatectl show 2>&1)||{ eu "reason=$(ce "$clock" "$?")";return; }
 if [ "$sv" = 0 ];then
-    sv=$(p '%s\n' "$timedata" | awk '
-        /^(Link|System|Runtime|Fallback)NTPServers=/ {sub(/^[^=]*=/, "");n+=NF}
-        END {print n+0}
-    ')||{ ur;return;}
+ sv=$(p '%s\n' "$timedata" | awk '
+  /^(Link|System|Runtime|Fallback)NTPServers=/ {sub(/^[^=]*=/, "");n+=NF}
+  END {print n+0}
+ ')||{ ur;return;}
 fi
 sync=$(p '%s\n' "$clock" | awk -F= '$1=="NTPSynchronized"{print $2}')||{ ur;return;}
 sy=$(p '%s\n' "$timedata" | awk '
-    /^ServerName=./ && $0 !~ /^ServerName=(n\/a|\(null\))$/ {selected=1}
-    END {print selected+0}
+ /^ServerName=./ && $0 !~ /^ServerName=(n\/a|\(null\))$/ {selected=1}
+ END {print selected+0}
 ')||{ ur;return;}
 case $sync in
-    no) sy=0;verdict=fail;;
-    yes) if [ "$sv" = 0 ]||[ "$sy" = 0 ];then verdict=fail;else verdict=pass;fi;;
-    *) ur;return;;
+ no) sy=0;verdict=fail;;
+ yes) if [ "$sv" = 0 ]||[ "$sy" = 0 ];then verdict=fail;else verdict=pass;fi;;
+ *) ur;return;;
 esac
 if [ "$incomplete" -gt 0 ]&&[ "$sync" != no ];then ur;return;fi
 e "$verdict" "servers=$sv" "selected=$sy" "active=$UA"
@@ -1402,8 +1407,8 @@ custom_list=$(cfg "$vs_conf" | awk -F= 'tolower($1)~/^[ \t]*userlist_file[ \t]*$
 case $custom_list in
 '') :;;
 /*)
-    if ! exists "$R$custom_list";then unreadable=1
-    else case " $rule_files " in *" $R$custom_list "*) :;;*) rule_files="$rule_files $R$custom_list";;esac;fi;;
+ if ! exists "$R$custom_list";then unreadable=1
+ else case " $rule_files " in *" $R$custom_list "*) :;;*) rule_files="$rule_files $R$custom_list";;esac;fi;;
 *) unreadable=1;;
 esac
 done
@@ -1466,16 +1471,16 @@ else
 for candidate in $1;do [ ! -e "$R$candidate" ]||{ conf="$R$candidate";break;};done
 if [ -z "$conf" ]||! rd "$conf";then ur=1;return;fi
 case $2 in
-    smtpd_banner)
-        text=$(effective_cfg "$conf")||{ ur=1;return;}
-        text=$(p '%s\n' "$text" | records)||{ ur=1;return;}
-        rc=0;postfix_va banner "$text"||rc=$?
-        case $rc in 0) :;;1) mi=1;;*) ur=1;;esac
-        case $text in *'!INCOMPLETE'*) ur=1;;esac
-        return;;
-    smtp_banner) text=$(expand_config exim "$conf")||{ ur=1;return;};;
-    displaylogin) text=$(expand_config proftpd "$conf")||{ ur=1;return;};;
-    *) text=$(cfg "$conf")||{ ur=1;return;};;
+ smtpd_banner)
+  text=$(effective_cfg "$conf")||{ ur=1;return;}
+  text=$(p '%s\n' "$text" | records)||{ ur=1;return;}
+  rc=0;postfix_va banner "$text"||rc=$?
+  case $rc in 0) :;;1) mi=1;;*) ur=1;;esac
+  case $text in *'!INCOMPLETE'*) ur=1;;esac
+  return;;
+ smtp_banner) text=$(expand_config exim "$conf")||{ ur=1;return;};;
+ displaylogin) text=$(expand_config proftpd "$conf")||{ ur=1;return;};;
+ *) text=$(cfg "$conf")||{ ur=1;return;};;
 esac
 fi
 partial=0
@@ -1532,8 +1537,8 @@ finish "$mi" "$ur" "$ck"
 }
 INETD_CONF='';INETD_RC=0;XINETD_CONF=''
 if [ "$FAM" != unknown ];then
-    if exists "$E/inetd.conf";then INETD_CONF=$(cfg "$E/inetd.conf" 2>&1)||INETD_RC=$?;fi
-    if exists "$E/xinetd.conf";then XINETD_CONF=$(expand_config xinetd "$E/xinetd.conf" 2>&1);fi
+ if exists "$E/inetd.conf";then INETD_CONF=$(cfg "$E/inetd.conf" 2>&1)||INETD_RC=$?;fi
+ if exists "$E/xinetd.conf";then XINETD_CONF=$(expand_config xinetd "$E/xinetd.conf" 2>&1);fi
 fi
 ITEMS='U-01 U-02 U-03 U-04 U-05 U-06 U-07 U-08 U-09 U-10 U-11 U-12 U-13 U-14 U-15 U-16 U-17 U-18 U-19 U-20
 U-21 U-22 U-23 U-24 U-25 U-26 U-27 U-28 U-29 U-30 U-31 U-32 U-33 U-34 U-35 U-36 U-37 U-38 U-39 U-40

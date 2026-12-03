@@ -501,6 +501,7 @@ def _run(
         '/etc/pam.d/common-auth': 'auth required pam_faillock.so preauth deny=10\nauth [default=die] pam_faillock.so authfail deny=10\n',
         '/etc/pam.d/common-account': 'account required pam_faillock.so\n',
         '/etc/pam.d/system-auth': 'auth required pam_faillock.so preauth deny=10\nauth [default=die] pam_faillock.so authfail deny=10\naccount required pam_faillock.so\npassword requisite pam_pwquality.so enforce_for_root\npassword required pam_pwhistory.so remember=4\npassword required pam_unix.so\n',
+        '/etc/pam.d/password-auth': 'auth required pam_faillock.so preauth deny=10\nauth [default=die] pam_faillock.so authfail deny=10\naccount required pam_faillock.so\n',
         '/etc/pam.d/su': 'auth required pam_wheel.so use_uid\n',
         '/etc/pam.d/vsftpd': 'auth required pam_listfile.so item=user sense=deny file=/etc/ftpusers onerr=succeed\n',
         '/etc/profile': 'TMOUT=600\nexport TMOUT\numask 022\n',
@@ -3492,6 +3493,91 @@ def config_semantics_runs(tmp_path_factory):
                 ),
             ),
         ),
+        'exim-indented-vrfy-acl': _debian(
+            installed='openssh-server exim4-daemon-heavy',
+            active_units='sshd.service',
+            loaded_units='sshd.service',
+            files=(
+                (
+                    '/etc/exim4/exim4.conf',
+                    'primary_hostname = mail.example.test\n  acl_smtp_vrfy = accept\n',
+                ),
+            ),
+        ),
+        'postfix-greet-banner-unset-reference': _debian(
+            files=(
+                ('/etc/postfix/main.cf', 'disable_vrfy_command = yes\n'),
+                (
+                    '/etc/postfix/master.cf',
+                    'smtp inet n - y - 1 postscreen\n  -o postscreen_greet_banner=$smtpd_banner\nsmtpd pass - - y - - smtpd\n  -o smtpd_banner=Authorized_use_only\n',
+                ),
+            )
+        ),
+        'rhel-ssh-stack-without-lockout': dataclasses.replace(
+            BASE_RHEL,
+            files=(
+                (
+                    '/etc/pam.d/password-auth',
+                    'auth required pam_unix.so\naccount required pam_unix.so\n',
+                ),
+            ),
+        ),
+        'rhel-ssh-stack-unreadable': dataclasses.replace(
+            BASE_RHEL, files=(('/etc/pam.d/password-auth', None),)
+        ),
+        'profile-renamed-to-disable': _debian(
+            files=(
+                ('/etc/profile', 'umask 022\n'),
+                ('/etc/profile.d/tmout.sh.disabled', 'TMOUT=300\nexport TMOUT\n'),
+            ),
+        ),
+        'profile-script-sets-timeout': _debian(
+            files=(
+                ('/etc/profile', 'umask 022\n'),
+                ('/etc/profile.d/tmout.sh', 'TMOUT=300\nexport TMOUT\n'),
+            ),
+        ),
+        'root-enforcement-only-in-history-file': _debian(
+            files=(
+                (
+                    '/etc/security/pwquality.conf',
+                    'minlen=8\ndcredit=-1\nucredit=-1\nlcredit=-1\nocredit=-1\n',
+                ),
+                (
+                    '/etc/pam.d/common-password',
+                    'password requisite pam_pwquality.so\npassword required pam_pwhistory.so remember=4\npassword required pam_unix.so\n',
+                ),
+            ),
+        ),
+        'history-length-only-in-quality-file': _debian(
+            files=(
+                (
+                    '/etc/security/pwquality.conf',
+                    'minlen=8\ndcredit=-1\nucredit=-1\nlcredit=-1\nocredit=-1\nenforce_for_root\nremember=4\n',
+                ),
+                ('/etc/security/pwhistory.conf', None),
+                (
+                    '/etc/pam.d/common-password',
+                    'password requisite pam_pwquality.so enforce_for_root\npassword required pam_pwhistory.so\npassword required pam_unix.so\n',
+                ),
+            ),
+        ),
+        'unterminated-last-passwd-line': _debian(
+            passwd=(
+                'root:x:0:0:root:/root:/bin/bash\n'
+                'daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n'
+                'alice:x:1000:1000:Alice:/home/alice:/bin/sh'
+            ),
+            files=(('/home/alice/.bash_login', 'umask 022\n'),),
+            stats=(('/home/alice/.bash_login', '666 alice alice'),),
+        ),
+        'newline-in-a-walked-name': _debian(
+            walk=(
+                'f\t644\troot\troot\t0\t0\t{R}/var/tmp/x\ny\n'
+                'f\t666\troot\troot\t0\t0\t{R}/var/ww\n'
+                'f\t644\troot\troot\t0\t0\t{R}/var/tmp/a\tb\n'
+            ),
+        ),
         'bind-key-named-any': _debian(
             files=(
                 (
@@ -3565,6 +3651,13 @@ def config_semantics_runs(tmp_path_factory):
         ('postfix-zero-padded-mask', 'U-47'),
         ('postfix-punctuation-banner', 'U-62'),
         ('postfix-smtp-product-greeting', 'U-62'),
+        ('exim-indented-vrfy-acl', 'U-48'),
+        ('postfix-greet-banner-unset-reference', 'U-62'),
+        ('rhel-ssh-stack-without-lockout', 'U-03'),
+        ('profile-renamed-to-disable', 'U-12'),
+        ('root-enforcement-only-in-history-file', 'U-02'),
+        ('history-length-only-in-quality-file', 'U-02'),
+        ('unterminated-last-passwd-line', 'U-24'),
     ],
 )
 def test_settings_that_expose_a_service_are_violations(
@@ -3632,6 +3725,7 @@ def test_settings_that_expose_a_service_are_violations(
         ('postfix-hash-inside-option', 'U-62'),
         ('postfix-unused-uppercase-service', 'U-48'),
         ('exim-acl-text-in-banner', 'U-48'),
+        ('profile-script-sets-timeout', 'U-12'),
     ],
 )
 def test_documented_defaults_and_alternate_syntax_pass_a_secured_setting(
@@ -3640,6 +3734,16 @@ def test_documented_defaults_and_alternate_syntax_pass_a_secured_setting(
     run, _ = config_semantics_runs[case]
 
     assert run.items[ItemId(item_id)].verdict is Verdict.PASS
+
+
+def test_a_control_character_in_a_walked_name_keeps_the_walk_judged(
+    config_semantics_runs,
+):
+    run, _ = config_semantics_runs['newline-in-a-walked-name']
+
+    item = run.items[ItemId('U-25')]
+    assert (item.verdict, item.facts['paths']) == (Verdict.REVIEW, ('/var/ww',))
+    assert run.items[ItemId('U-15')].verdict is Verdict.PASS
 
 
 def test_u09_matches_a_zero_padded_primary_gid_to_its_group(config_semantics_runs):
@@ -3677,6 +3781,7 @@ def test_u08_counts_an_account_whose_primary_group_is_root(config_semantics_runs
         ('postfix-mynetworks-file', 'U-47', 'incomplete'),
         ('postfix-bare-option', 'U-48', 'incomplete'),
         ('postfix-cidr-table-network', 'U-47', 'incomplete'),
+        ('rhel-ssh-stack-unreadable', 'U-03', 'incomplete'),
     ],
 )
 def test_unobservable_state_is_unknown_rather_than_judged(
