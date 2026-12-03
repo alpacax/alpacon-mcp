@@ -2,8 +2,8 @@
 
 Run this fixed script with `execute_file`, as the application's own service account. Fill only `files` and `units` in its first lines as data; leave the rest unchanged. Check every value against its pattern below before filling, and refuse the run rather than fill one that does not match: a value outside the pattern, such as one with a quote, would run as shell code before the script's own checks. Never put values in these inputs or run with shell tracing.
 
-- `files`: absolute paths, one per line, matching `^/[A-Za-z0-9._/-]+$`. Read dotenv or systemd EnvironmentFile syntax only; other formats need their owner, not another command.
-- `units`: systemd unit names, one per line, matching `^[A-Za-z0-9@._-]+$`. Read only `LoadState`, `User`, `EnvironmentFiles`, and `MainPID`. Zero or more EnvironmentFiles lines are allowed, each with one path; an empty one means no file. Strip the trailing ` (ignore_errors=...)` and any leading `-` from each path and apply the file path rule. systemd reports optional files without a `-` prefix, with `ignore_errors=yes`. An optional missing file still makes the scan incomplete.
+- `files`: absolute paths, one per line, matching `^/[A-Za-z0-9._/-]+$`. Each is read twice, by python-dotenv rules and by systemd EnvironmentFile rules, and a line one reads as part of a value while the other reads it as an assignment makes the source `ambiguous`. Other formats need their owner, not another command.
+- `units`: systemd unit names, one per line, matching `^[A-Za-z0-9@._-]+$`. Read only `LoadState`, `User`, `EnvironmentFiles`, and `MainPID`. Zero or more EnvironmentFiles lines are allowed, each with one path; an empty one means no file. These files are read by systemd rules only. Strip the trailing ` (ignore_errors=...)` and any leading `-` from each path and apply the file path rule. systemd reports optional files without a `-` prefix, with `ignore_errors=yes`. An optional missing file still makes the scan incomplete.
 
 ## The scan
 
@@ -17,50 +17,82 @@ valid_path() {
 }
 keys() {
   source=$1 mode=$2 awk '
-    function value(s, fresh,    i,c) {
-      escaped = 0
-      for (i = 1; i <= length(s); i++) {
-        c = substr(s, i, 1)
-        if (escaped) { escaped = 0; continue }
-        if (fresh) {
-          if (c ~ /[ \t]/) continue
-          fresh = 0
-          if (c == "\042" || c == "\047") { quote = c; continue }
-        }
-        if (c == "\\" && quote != "\047") { escaped = 1; continue }
-        if (quote != "" && c == quote) quote = ""
-      }
-      continued = escaped
+    function name(k) {
+      if (k !~ /^[A-Za-z_][A-Za-z0-9_]*$/ || length(k) > 64) return 0
+      if (!(k in seen)) { seen[k] = 1; names[++n] = k }
+      return 1
     }
-    function record(s,    p,k,v) {
-      if (ENVIRON["mode"] == "file") {
-        if (quote != "" || continued) { value(s, 0); return }
-        if (s ~ /^[ \t]*(#|$)/) return
-        sub(/^[ \t]*(export[ \t]+)?/, "", s)
+    function systemd(line,    i,c) {
+      sk = ss == "PK" || ss == "C" ? "other" : "value"; sn = ""
+      for (i = 1; i <= length(line) + 1; i++) {
+        c = i <= length(line) ? substr(line, i, 1) : "\n"; eaten = 0
+        if (ss == "PK") { if (c == "#" || c == ";") ss = "C"; else if (c !~ /[ \t\n]/) { ss = "K"; sn = c } }
+        else if (ss == "K") { if (c == "\n") { ss = "PK"; sk = "junk" } else if (c == "=") { ss = "PV"; sub(/[ \t]+$/, "", sn); sk = "key" } else sn = sn c }
+        else if (ss == "PV") { if (c == "\n") ss = "PK"; else if (c == "\047") ss = "SQ"; else if (c == "\042") ss = "DQ"; else if (c == "\\") ss = "VE"; else if (c !~ /[ \t]/) ss = "V" }
+        else if (ss == "V") { if (c == "\n") ss = "PK"; else if (c == "\\") ss = "VE" }
+        else if (ss == "VE") { ss = "V"; eaten = c == "\n" }
+        else if (ss == "SQ") { if (c == "\047") ss = "PV" }
+        else if (ss == "DQ") { if (c == "\042") ss = "PV"; else if (c == "\\") ss = "DQE" }
+        else if (ss == "DQE") ss = "DQ"
+        else if (ss == "C") { if (c == "\\") ss = "CE"; else if (c == "\n") ss = "PK" }
+        else ss = "C"
       }
-      p = index(s, "=")
-      k = p ? substr(s, 1, p-1) : ""
-      if (ENVIRON["mode"] == "file") sub(/[ \t]+$/, "", k)
-      if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && length(k) <= 64) {
-        if (!(k in seen)) { seen[k] = 1; names[++n] = k }
-      } else skipped++
-      if (ENVIRON["mode"] == "file" && p) { v = substr(s, p+1); value(v, 1) }
+    }
+    function closes(s, start,    i,c) {
+      for (i = start; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == dquote && dprev != "\\") { dquote = ""; return }
+        dprev = c
+      }
+      dprev = "\n"
+    }
+    function dotenv(line,    s,c,i) {
+      dk = "other"; dn = ""
+      if (dquote != "") { dk = "value"; closes(line, 1); return }
+      s = line; sub(/^[ \t]+/, "", s)
+      if (s == "" || s ~ /^#/) return
+      sub(/^export[ \t]+/, "", s)
+      dk = "junk"
+      if (s ~ /^\047/) {
+        i = index(substr(s, 2), "\047"); if (!i) return
+        dn = substr(s, 2, i - 1); s = substr(s, i + 2)
+      } else {
+        if (!match(s, /^[^=# \t]+/)) return
+        dn = substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1)
+      }
+      sub(/^[ \t]+/, "", s)
+      if (s !~ /^=/) return
+      dk = "key"; s = substr(s, 2); sub(/^[ \t]+/, "", s); c = substr(s, 1, 1)
+      if (c == "\047" || c == "\042") { dquote = c; dprev = ""; closes(s, 2) }
+    }
+    function record(line,    found) {
+      systemd(line)
+      if (ENVIRON["mode"] == "file") dotenv(line); else { dk = sk; dn = sn }
+      if (sk == "value" || dk == "value") { if (sk == "key" || dk == "key") ambiguous = 1; return }
+      if (sk == "key") found += name(sn)
+      if (dk == "key") found += name(dn)
+      if (!found && (sk dk) ~ /key|junk/) skipped++
     }
     BEGIN {
       src = ENVIRON["source"]
-      if (ENVIRON["mode"] == "file") {
-        while ((rc = (getline line < src)) > 0) { sub(/\r$/, "", line); record(line) }
+      if (ENVIRON["mode"] == "process") ss = "process"
+      else {
+        ss = "PK"
+        while ((rc = (getline line < src)) > 0) {
+          parts = split(line, seg, "\r"); if (!parts) seg[parts = 1] = ""
+          for (j = 1; j <= parts; j++) record(seg[j])
+        }
         close(src)
-        status = rc < 0 ? "read_failed" : quote != "" || continued ? "unfinished_value" : "ok"
+        status = rc < 0 ? "read_failed" : ss ~ /^(SQ|DQ|DQE|VE)$/ || eaten || dquote != "" ? "unfinished_value" : ambiguous ? "ambiguous" : "ok"
         for (i = 1; i <= n; i++) print "key source=" src " name=" names[i]
         print "source kind=file path=" src " status=" status " keys=" n+0 " skipped=" skipped+0
         exit
       }
     }
     /^SCAN-READ-STATUS [0-9]+$/ { rc = $2; next }
-    NF { record($0) }
+    NF { p = index($0, "="); if (!name(p ? substr($0, 1, p-1) : "")) skipped++ }
     END {
-      if (ENVIRON["mode"] != "process") exit
+      if (ss != "process") exit
       for (i = 1; i <= n; i++) print "key source=" src " name=" names[i]
       print "source kind=process path=" src " status=" (rc == "0" ? "ok" : "read_failed") " keys=" n+0 " skipped=" skipped+0
     }'
@@ -70,7 +102,7 @@ file_source() {
   if [ ! -e "$1" ] && [ ! -L "$1" ]; then status=missing
   elif [ ! -f "$1" ]; then status=not_regular
   elif [ ! -r "$1" ]; then status=unreadable
-  else keys "$1" file || echo 'problem reason=parser-failed'; return; fi
+  else keys "$1" "${2:-file}" || echo 'problem reason=parser-failed'; return; fi
   echo "source kind=file path=$1 status=$status keys=0 skipped=0"
 }
 unit_source() {
@@ -112,7 +144,7 @@ unit_source() {
             { tr '\n\000' '\001\n' < "/proc/$b/environ"; printf '\nSCAN-READ-STATUS %s\n' "$?"; } | keys "pid:$b" process || echo 'problem reason=parser-failed'
           fi
         else echo 'problem reason=no-main-pid'; fi ;;
-      (file) file_source "$a" ;;
+      (file) file_source "$a" systemd ;;
       (not_found) echo "unit name=$unit status=not_found user=unknown main_pid=unknown" ;;
       (*) echo "unit name=$unit status=failed user=unknown main_pid=unknown" ;;
     esac
@@ -134,8 +166,8 @@ report | awk '
 
 Print only these structured lines. No file contents, environment values, command diagnostics, unit definitions, or endpoints leave the host. Key names are unique per source, in first-seen order, case-sensitive, and at most 64 ASCII characters.
 
-- `key source=<path|pid:N> name=<NAME>`: a valid assignment name before the first `=`. Process records are NUL-separated; embedded newlines become a placeholder before extracting names. File parsing trims whitespace around a name and after `=`, opens a quoted value only at its first character, treats `#` inside a value as text, and tracks quotes and backslash continuation across lines, including rejected assignments and CRLF line endings, so a value's body never becomes a key.
-- `source kind=<file|process> path=<path|pid:N> status=<status> keys=N skipped=N`: a source summary. `ok` means fully read; other statuses are `missing`, `not_regular`, `unreadable`, `read_failed`, and `unfinished_value`. `skipped` counts unrecognized records outside tracked values; blank and comment lines in files do not count. An unfinished value makes the scan incomplete even when some keys were found.
+- `key source=<path|pid:N> name=<NAME>`: a valid assignment name before the first `=`. Process records are NUL-separated; embedded newlines become a placeholder before extracting names. File parsing follows the quoting, escape, comment, continuation and line-ending rules of python-dotenv and of systemd EnvironmentFile, including rejected assignments; a line either reads as part of a value is never reported, so a value's body never becomes a key.
+- `source kind=<file|process> path=<path|pid:N> status=<status> keys=N skipped=N`: a source summary. `ok` means fully read; other statuses are `missing`, `not_regular`, `unreadable`, `read_failed`, `unfinished_value`, and `ambiguous` (the two syntaxes disagree on where an assignment starts, so a key may be missing). `skipped` counts unrecognized records outside tracked values; blank and comment lines in files do not count. An unfinished value makes the scan incomplete even when some keys were found.
 - `unit name=<unit> status=<ok|not_found|failed> user=<account|unknown> main_pid=<N|unknown>`: a summary of the requested properties, with a missing or empty systemd User reported as `root`. A zero-exit query with `LoadState=not-found` is `not_found`; any other LoadState except `loaded`, a nonzero exit code, or unparseable properties are `failed`. MainPID is required; property order does not matter. Zero or more EnvironmentFiles lines are allowed, each containing one path. MainPID 0 adds `problem reason=no-main-pid`, since no running environment was read. Never elevate or switch accounts to read it.
 - `problem reason=<unsafe-path|unsafe-unit|parser-failed|no-main-pid|empty-input>`: no rejected input is echoed. An unsafe EnvironmentFiles entry makes its unit `failed` without echoing that entry.
 - `scan=complete` or `scan=incomplete reason=source-errors`: any source or unit not fully read makes the scan incomplete. A lost or truncated output, missing final line, failed command, or unrecognized line is `unknown` in the report regardless of this marker. Completeness covers only these sources, never all credentials or sessions on the server.

@@ -71,17 +71,17 @@ def test_scan_returns_only_names_from_dotenv_values(shell: str, tmp_path: Path):
 
 def test_scan_keeps_multiline_value_bodies_out_of_keys(shell: str, tmp_path: Path):
     config = tmp_path / 'app.env'
-    secrets = ['U0VDUkVU=', 'BODY=private-fragment', 'TAIL=continued-secret']
+    secrets = ['U0VDUkVU=', 'BODY=private-fragment', 'hidden-value']
     config.write_text(
         'PEM="-----BEGIN PRIVATE KEY-----\nU0VDUkVU=\n'
         '-----END PRIVATE KEY-----"\n'
         "SINGLE='first\nBODY=private-fragment\nlast'\n"
-        'CONT=first\\\nTAIL=continued-secret\nAFTER=hidden-value\n'
+        'AFTER=hidden-value\n'
     )
 
-    out = scan(shell, tmp_path, [config], secrets + ['hidden-value'])
+    out = scan(shell, tmp_path, [config], secrets)
 
-    assert key_names(out) == ['PEM', 'SINGLE', 'CONT', 'AFTER']
+    assert key_names(out) == ['PEM', 'SINGLE', 'AFTER']
     assert out[-1] == 'scan=complete'
 
 
@@ -130,14 +130,42 @@ def test_scan_opens_quotes_only_at_the_start_of_a_value(shell: str, tmp_path: Pa
     assert out[-1] == 'scan=complete'
 
 
-def test_scan_keeps_text_after_a_hash_inside_the_value(shell: str, tmp_path: Path):
+@pytest.mark.parametrize(
+    'content',
+    [
+        'A=foo # note\\\nMB_DB_PASS=continued-secret\n',
+        'CONT=first\\\nTAIL=continued-secret\n',
+        "A='it\\'s\n  U0VDUkVU=continued-secret'\n",
+    ],
+)
+def test_scan_hides_lines_the_two_syntaxes_read_differently(
+    shell: str, tmp_path: Path, content: str
+):
     config = tmp_path / 'app.env'
-    config.write_text('A=foo #note\\\nU0VDUkVU=\nB=x\nC=foo\\\n#x\\\nTAIL=y\nD=1\n')
+    config.write_text(content + 'LAST=1\n')
 
-    out = scan(shell, tmp_path, [config], ['U0VDUkVU', 'TAIL'])
+    out = scan(shell, tmp_path, [config], ['continued-secret', 'U0VDUkVU'])
+
+    assert key_names(out)[-1] == 'LAST'
+    assert len(key_names(out)) == 2
+    assert 'status=ambiguous' in out[-2]
+    assert out[-1] == 'scan=incomplete reason=source-errors'
+
+
+def test_scan_reads_unit_environment_files_by_systemd_rules(shell: str, tmp_path: Path):
+    config = tmp_path / 'unit.env'
+    config.write_text(
+        "A=foo #note\\\nU0VDUkVU=\nB=x\nC='it\\'\nD=1\n# comment\\\nNOT_A_KEY=1\n"
+    )
+    fake_systemctl(
+        tmp_path,
+        f'MainPID=0\nEnvironmentFiles={config} (ignore_errors=no)\nLoadState=loaded',
+    )
+
+    out = scan(shell, tmp_path, [], ['U0VDUkVU'], 'metabase.service')
 
     assert key_names(out) == ['A', 'B', 'C', 'D']
-    assert out[-1] == 'scan=complete'
+    assert f'source kind=file path={config} status=ok keys=4 skipped=0' in out
 
 
 @pytest.mark.parametrize('content', ['KEY="unclosed-secret\n', 'KEY=value-secret\\'])
@@ -381,7 +409,7 @@ def test_scan_reports_failed_systemctl_queries_as_incomplete(
     ]
 
 
-def test_scan_tracks_crlf_backslash_continuations(shell: str, tmp_path: Path):
+def test_scan_ends_a_crlf_backslash_line_at_the_line_feed(shell: str, tmp_path: Path):
     config = tmp_path / 'windows-lines.env'
     config.write_bytes(
         b'CONT=first-secret\\\r\nBODY_KEY=body-secret\r\nAFTER=last-secret\r\n'
@@ -391,10 +419,10 @@ def test_scan_tracks_crlf_backslash_continuations(shell: str, tmp_path: Path):
         shell,
         tmp_path,
         [config],
-        ['first-secret', 'BODY_KEY=body-secret', 'last-secret'],
+        ['first-secret', 'body-secret', 'last-secret'],
     )
 
-    assert key_names(out) == ['CONT', 'AFTER']
+    assert key_names(out) == ['CONT', 'BODY_KEY', 'AFTER']
     assert out[-1] == 'scan=complete'
 
 
