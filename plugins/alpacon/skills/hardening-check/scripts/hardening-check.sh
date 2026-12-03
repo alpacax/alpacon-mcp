@@ -211,7 +211,7 @@ PC='';SC='';UNIT_OUTPUT='';UNIT_ROWS='';UNIT_RC=0
 if [ "$FAM" != unknown ];then
  UNIT_OUTPUT=$(systemctl list-units --all --no-legend --plain --no-pager '*.service' '*.socket' '*.target' 2>&1)||UNIT_RC=$?
  if [ "$UNIT_RC" = 0 ];then
-  UNIT_ROWS=$(p '%s\n' "$UNIT_OUTPUT" | awk 'NF>=4 && $2!="not-found"{print $1 ":" $3}')||UNIT_RC=$?
+  UNIT_ROWS=$(p '%s\n' "$UNIT_OUTPUT" | awk 'NF>=4&&$2!="not-found"{print $1 ":" $3}')||UNIT_RC=$?
  fi
 fi
 if [ "$FAM" != unknown ]&&[ "$Z" = 0 ];then
@@ -352,14 +352,19 @@ $1=="PASS_MAX_DAYS"{b=$2}
 END{print a+0,b+0}
 ' "$L")||{ ur;return;}
 set -- $policy;md=$1;xd=$2
-c=''
-set +f;set -- "$E"/security/pwquality.conf.d/*.conf "$E"/security/pwquality.conf.d/.*.conf;set -f
-for pf in "$@" "$E/security/pwquality.conf" "$E/security/pwhistory.conf";do
+c='';d=$E/security/pwquality.conf.d
+set +f;fl=$(cd "$d" 2>/dev/null&&for x in *.conf .*conf;do
+case $x in (*.conf)[ ! -e "$x" ]||p '%s\n' "$d/$x";;esac;done|awk '{a[NR]=$0}END{for(i=2;i<=NR;i++)for(j=i;j>1&&a[j-1]>a[j];j--){t=a[j];a[j]=a[j-1];a[j-1]=t}for(i=1;i<=NR;i++)print a[i]}')||:;set -f
+while IFS= read -r pf;do
 [ ! -e "$pf" ]||rd "$pf"||{ ur;return;}
 [ ! -r "$pf" ]||c="$c
 !$pf
 $(awk '{sub(/#.*/,"")}NF{print}' "$pf")"||return 1
-done
+done<<EOF
+$fl
+$E/security/pwquality.conf
+$E/security/pwhistory.conf
+EOF
 c="$c
 !PAM
 $(awk '{sub(/#.*/,"")}NF{print}' "$R$PP")"||return 1
@@ -432,12 +437,12 @@ return
 fi
 need "$S"||return 0
 ps=$(awk -F: '
-FILENAME==ARGV[1]{if (NF!=9 || $1=="")bad=1;shadow_name[$1]=1;next}
-NF!=7 || $1==""{bad=1;next}
+FILENAME==ARGV[1]{if(NF!=9||$1=="")bad=1;shadow_name[$1]=1;next}
+NF!=7||$1==""{bad=1;next}
 $2=="x"{shadow++;if (!($1 in shadow_name))mi++;next}
-$2~/^[!*]$/ || $2~/^[!*]*[$][^$]+[$]/{protected++;next}
+$2~/^[!*]$/||$2~/^[!*]*[$][^$]+[$]/{protected++;next}
 {plain++}
-END{if (bad || NR==0)exit 1;print shadow+0,protected+0,plain+0,mi+0}
+END{if(bad||NR==0)exit 1;print shadow+0,protected+0,plain+0,mi+0}
 ' "$S" "$P")||{ ur;return;}
 set -- $ps
 if [ "$3" -gt 0 ]||[ "$4" -gt 0 ];then ef "plain=$3" "missing=$4"
@@ -480,8 +485,8 @@ else ef "mode=${1-}" "group=${3-}";fi
 U08(){
 pw&&gp||return 0
 names=$(awk -F: '
-FILENAME==ARGV[1]{if($4!~/^[0-9]+$/)bad=1;else if ($4==0 && $1!="root")out[$1]=1;next}
-NF!=4||$3!~/^[0-9]+$/{bad=1}$3==0{n=split($4,a,",");for (i=1;i<=n;i++)if (a[i]!="" && a[i]!="root")out[a[i]]=1}
+FILENAME==ARGV[1]{if($4!~/^[0-9]+$/)bad=1;else if($4==0&&$1!="root")out[$1]=1;next}
+NF!=4||$3!~/^[0-9]+$/{bad=1}$3==0{n=split($4,a,",");for(i=1;i<=n;i++)if(a[i]!=""&&a[i]!="root")out[a[i]]=1}
 END{if(bad||FNR==0)exit 1;for (name in out)print name}
 ' "$P" "$G")||{ ur;return;}
 rl admin_accounts names "$names"
@@ -539,7 +544,7 @@ if [ ! -e "$lp" ]||! rd "$lp";then p '!INCOMPLETE\n';return;fi
 text=$(awk '{sub(/#.*/,"");print}' "$lp")||{ p '!INCOMPLETE\n';return;}
 p '%s\n' "$text"
 incs=$(p '%s\n' "$text" | awk '{n=split($0,s,/;|&&|[|][|]/);for(i=1;i<=n;i++){$0=s[i]
-if($1=="for"&&$3=="in"||$1=="foreach"){o=/\/etc\/profile[.]d/;for(j=3;j<=NF;j++)if($j!~/^(in|[()]|[$][(]run-parts|-.*|\047.*|"?\/etc\/profile[.]d.*)$/)o=0;fv[$2]=o}
+if($1=="for"&&$3=="in"||$1=="foreach"){o=/\/etc\/profile[.]d/;for(j=3;j<=NF;j++)if($j!~/^(in|[()]|[$][(]([^ ]*\/)?run-parts|-.*|\047[^\/]*|["\047]?\/etc\/profile[.]d.*)$/)o=0;fv[$2]=o}
 while($1~/^(then|do|else|[{!])$/){$1="";$0=$0}
 if($1=="."||$1=="source"){p=$2;gsub(/["{}]/,"",p)
 if(p~/^\//&&!index(p,"$")&&!index(p,"`"))print p;else if(!(p~/^[$][A-Za-z_][A-Za-z0-9_]*$/&&fv[substr(p,2)]))print "!V"}}}')||{ p '!INCOMPLETE\n';return;}
@@ -551,8 +556,9 @@ EOF
 }
 login_configs(){
 LS='';LV=;LX=;set +f
-for lf in "$E/profile.d/"*.sh;do case ${lf##*/} in [!a-zA-Z0-9_]*|*[!a-zA-Z0-9._-]*)[ ! -e "$lf" ]||LX=1;;esac;done
-set -- "$E/profile" "$E/profile.d/"*.sh "$E/profile.d/sh.local" "$E/profile.d/"*.csh "$E/profile.d/csh.local" "$E/bashrc" "$E/bash.bashrc" "$E/environment" "$E/csh.cshrc" "$E/csh.login" "$E/cshrc"
+set -- "$E/profile"
+for lf in "$E/profile.d/"*.sh;do case ${lf##*/} in [!a-zA-Z0-9_]*|*[!a-zA-Z0-9._-]*)[ ! -e "$lf" ]||LX=1;;*)set -- "$@" "$lf";;esac;done
+set -- "$@" "$E/profile.d/sh.local" "$E/profile.d/"*.csh "$E/profile.d/csh.local" "$E/bashrc" "$E/bash.bashrc" "$E/environment" "$E/csh.cshrc" "$E/csh.login" "$E/cshrc"
 set -f
 for lf;do if exists "$lf";then lc "${lf#"$R"}";fi;done
 [ -z "$LV$LX" ]||p '!INCOMPLETE\n'
@@ -612,15 +618,15 @@ elif [ "$bad" -le 20 ];then ef "entries=$entries" "positions=$positions"
 else ef "entries=$entries" "positions=$positions" "more=$((bad-20))";fi
 }
 U15(){
-stt=$(p '%s\n' "$WALK" | awk -F '\t' 'NF==0{next}NF!=7{bk=1;next}$3==$5 || $4==$6{bad++}END{print bad+0,bk+0}')||return 1
+stt=$(p '%s\n' "$WALK" | awk -F '\t' 'NF==0{next}NF!=7{bk=1;next}$3==$5||$4==$6{bad++}END{print bad+0,bk+0}')||return 1
 set -- $stt
 wv "$1" "$2" 0 unowned unowned
 }
 U16(){ om "$P" root 644;}
 U17(){
 sp=$(p '%s\n' "$WALK" | awk -F '\t' -v r="$R" '
-NF==0{next}NF!=7{bk=1;next}{p=$7;q=p;if (r!="" && index(q,r)==1)q=substr(q,length(r)+1)}
-(q~"^/etc/systemd/system/" || q~"^/etc/rc[0-9S]*[.]d/" || q~"^/etc/rc[.]d/[^/]+/")&&($1=="f" || $1=="l"){print p}
+NF==0{next}NF!=7{bk=1;next}{p=$7;q=p;if(r!=""&&index(q,r)==1)q=substr(q,length(r)+1)}
+(q~"^/etc/systemd/system/"||q~"^/etc/rc[0-9S]*[.]d/"||q~"^/etc/rc[.]d/[^/]+/")&&($1=="f"||$1=="l"){print p}
 END{if (bk)print "!INCOMPLETE"}
 ')||return 1
 b=0;u=0;ic=0
@@ -677,11 +683,11 @@ src=$WALK;sr=$WRC
 case $sr in 0) :;;124) timed_out;return;;*) part;return;;esac
 paths=$(p '%s\n' "$src" | awk -F '\t' -v r="$R" -v kind="$1" '
 NF==0{next}NF!=7{bk=1;next}
-{p=$7;if (r!="" && index(p,r)==1)p=substr(p,length(r)+1);n=split(p,a,"/")}
-kind=="privileged" && $1=="f" && $2~/^[1-7][0-7][0-7][0-7]$/{print p}
-kind=="world" && $1=="f" && substr($2,length($2),1)~/[2367]/{print p}
-kind=="device" && $1=="f" && p!~"^/dev/(mqueue|shm)(/|$)"{print p}
-kind=="hidden" && a[n]~/^[.]/ && a[n]!="." && a[n]!=".."{print p}
+{p=$7;if(r!=""&&index(p,r)==1)p=substr(p,length(r)+1);n=split(p,a,"/")}
+kind=="privileged"&&$1=="f"&&$2~/^[1-7][0-7][0-7][0-7]$/{print p}
+kind=="world"&&$1=="f"&&substr($2,length($2),1)~/[2367]/{print p}
+kind=="device"&&$1=="f"&&p!~"^/dev/(mqueue|shm)(/|$)"{print p}
+kind=="hidden"&&a[n]~/^[.]/&&a[n]!="."&&a[n]!=".."{print p}
 END{if (bk)exit 2}
 ')||{ part;return;}
 rl "$2" "$3" "$paths"
@@ -784,9 +790,9 @@ walk_modes(){
  files=$(p '%s\n' "$WALK" | awk -F '\t' -v r="$R" -v pattern="$1" '
  NF==0{next}
  NF!=7{print "!";next}
- {path=$7;if(r!="" && index(path,r)==1)path=substr(path,length(r)+1)}
- path~pattern && $1=="f"{print $2,$3}
- path~pattern && $1=="l"{print "link " $7}
+ {path=$7;if(r!=""&&index(path,r)==1)path=substr(path,length(r)+1)}
+ path~pattern&&$1=="f"{print $2,$3}
+ path~pattern&&$1=="l"{print ($7~/[?]/?"!":"link " $7)}
  ')||return 1
  bad=0;incomplete=0;count=0
  while IFS= read -r record;do
@@ -1080,7 +1086,7 @@ inetd(){
    if(block~p){seen++;if(block!~disabled&&(!off||block~enabled))active++}
    s=substr(s,RSTART+RLENGTH)
   }
-  if(s~/service[ \t]+/ && s~p)unknown=1
+  if(s~/service[ \t]+/&&s~p)unknown=1
   print active+0,seen+0,unknown+0
  }')||{ IU=1;return;}
  set -- $c
@@ -1332,7 +1338,7 @@ $text"
 done
 sv=$(p '%s\n' "$config" | awk '
  /^[ \t]*\[/ {in_time=($0~/^[ \t]*\[Time\][ \t]*$/)}
- in_time && /^[ \t]*(NTP|FallbackNTP)[ \t]*=/ {
+ in_time&&/^[ \t]*(NTP|FallbackNTP)[ \t]*=/ {
   key=$0;sub(/=.*/, "", key);gsub(/[ \t]/, "", key)
   sub(/^[^=]*=[ \t]*/, "");sub(/[ \t]+$/, "")
   if ($0=="") count[key]=0;else count[key]+=NF
@@ -1349,7 +1355,7 @@ if [ "$sv" = 0 ];then
 fi
 sync=$(p '%s\n' "$clock" | awk -F= '$1=="NTPSynchronized"{print $2}')||{ ur;return;}
 sy=$(p '%s\n' "$timedata" | awk '
- /^ServerName=./ && $0 !~ /^ServerName=(n\/a|\(null\))$/ {selected=1}
+ /^ServerName=./&&$0 !~ /^ServerName=(n\/a|\(null\))$/ {selected=1}
  END {print selected+0}
 ')||{ ur;return;}
 case $sync in

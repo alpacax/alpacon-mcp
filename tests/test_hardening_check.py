@@ -3682,6 +3682,46 @@ def config_semantics_runs(tmp_path_factory):
                 ('/etc/site.profile', 'umask 000\n'),
             ),
         ),
+        'profile-loop-also-sources-a-quoted-site-file': _debian(
+            files=(
+                (
+                    '/etc/profile',
+                    'TMOUT=600\nexport TMOUT\numask 022\nfor i in /etc/profile.d/*.sh \'/etc/site.profile\'; do . "$i"; done\n',
+                ),
+                ('/etc/site.profile', 'TMOUT=0\numask 000\n'),
+            ),
+        ),
+        'profile-run-parts-called-by-path': _debian(
+            files=(
+                (
+                    '/etc/profile',
+                    "umask 022\nfor i in $(/bin/run-parts --list --regex '^[a-zA-Z0-9_][a-zA-Z0-9._-]*\\.sh$' /etc/profile.d); do\n  . $i\ndone\n",
+                ),
+                ('/etc/profile.d/tmout.sh', 'TMOUT=600\nexport TMOUT\n'),
+            ),
+        ),
+        'profile-script-the-login-loop-skips-sets-weak-umask': _debian(
+            files=(('/etc/profile.d/site umask.sh', 'umask 000\n'),),
+        ),
+        'pwquality-hidden-drop-in-read-first': _debian(
+            files=(
+                (
+                    '/etc/security/pwquality.conf',
+                    'dcredit=-1\nucredit=-1\nlcredit=-1\nocredit=-1\nenforce_for_root\n',
+                ),
+                ('/etc/security/pwquality.conf.d/.10-strong.conf', 'minlen=8\n'),
+                ('/etc/security/pwquality.conf.d/50-weak.conf', 'minlen=6\n'),
+            ),
+        ),
+        'log-links-whose-names-differ-by-a-tab': _debian(
+            files=(('/real/weak', 'log\n'), ('/real/safe', 'log\n')),
+            links=(('/var/log/a\tb', '/real/weak'), ('/var/log/a?b', '/real/safe')),
+            stats=(('/real/weak', '666 root root'), ('/real/safe', '644 root root')),
+            walk=(
+                'l\t777\troot\troot\t0\t0\t{R}/var/log/a\tb\n'
+                'l\t777\troot\troot\t0\t0\t{R}/var/log/a?b\n'
+            ),
+        ),
         'profile-renamed-to-disable': _debian(
             files=(
                 ('/etc/profile', 'umask 022\n'),
@@ -3812,6 +3852,7 @@ def config_semantics_runs(tmp_path_factory):
         ('postfix-greet-banner-unset-reference', 'U-62'),
         ('rhel-ssh-stack-without-lockout', 'U-03'),
         ('rhel-ssh-stack-records-failures-only', 'U-03'),
+        ('pwquality-hidden-drop-in-read-first', 'U-02'),
         ('csh-login-sources-csh-local', 'U-30'),
         ('faillock-preauth-with-conf-and-no-authfail', 'U-03'),
         ('pwquality-hidden-drop-in-disables-enforcing', 'U-02'),
@@ -3891,6 +3932,8 @@ def test_settings_that_expose_a_service_are_violations(
         ('exim-acl-text-in-banner', 'U-48'),
         ('profile-script-sets-timeout', 'U-12'),
         ('profile-run-parts-loop-sets-timeout', 'U-12'),
+        ('profile-run-parts-called-by-path', 'U-12'),
+        ('profile-run-parts-called-by-path', 'U-30'),
         ('faillock-preauth-by-default-action', 'U-03'),
         ('profile-run-parts-loop-sets-timeout', 'U-30'),
         ('pwquality-drop-in-named-pwhistory', 'U-02'),
@@ -3957,6 +4000,10 @@ def test_u08_counts_an_account_whose_primary_group_is_root(config_semantics_runs
         ('profile-sources-a-file-outside-profile-d', 'U-30', 'incomplete'),
         ('profile-sources-by-variable-on-one-line', 'U-30', 'incomplete'),
         ('profile-loop-also-sources-a-site-file', 'U-30', 'incomplete'),
+        ('profile-loop-also-sources-a-quoted-site-file', 'U-12', 'incomplete'),
+        ('profile-loop-also-sources-a-quoted-site-file', 'U-30', 'incomplete'),
+        ('profile-script-the-login-loop-skips-sets-weak-umask', 'U-30', 'incomplete'),
+        ('log-links-whose-names-differ-by-a-tab', 'U-67', 'incomplete'),
         ('profile-loop-also-sources-a-variable-path', 'U-30', 'incomplete'),
         ('profile-script-name-the-login-loop-skips', 'U-12', 'incomplete'),
         ('pwhistory-reads-another-conf', 'U-02', 'incomplete'),
