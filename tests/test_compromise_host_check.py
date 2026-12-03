@@ -187,11 +187,12 @@ def _skip_unless_reads_set_atime(tmp_path: Path) -> None:
         pytest.skip('this filesystem does not record reads in atime')
 
 
-def _tree_state(*roots: Path) -> dict[Path, tuple[int, int]]:
+def _tree_state(*roots: Path) -> dict[Path, tuple[int, ...]]:
     return {
-        path: (path.lstat().st_mtime_ns, path.lstat().st_size)
+        path: (stat.st_mtime_ns, stat.st_size, stat.st_mode, stat.st_uid, stat.st_gid)
         for root in roots
         for path in [root, *root.rglob('*')]
+        for stat in [path.lstat()]
     }
 
 
@@ -526,6 +527,15 @@ def test_a_run_leaves_the_host_and_temp_directory_unchanged(
     assert result.lines[-1].startswith('end status=complete records=')
     assert len(result.lines) > 3
     assert _tree_state(root, temp) == before
+
+
+def test_tree_state_sees_a_permission_change(tmp_path: Path, shell: str):
+    path = _write(tmp_path, 'file', 'x')
+    before = _tree_state(tmp_path)
+
+    path.chmod(0o600 if path.stat().st_mode & 0o777 != 0o600 else 0o644)
+
+    assert _tree_state(tmp_path) != before
 
 
 def test_only_one_file_holds_the_check_script(shell: str):
