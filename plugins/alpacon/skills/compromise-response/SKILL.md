@@ -11,7 +11,7 @@ Build the vendor advisory's response list for each server, with an owner for eve
 
 - The servers from `compromise-log-check` verdicts, including `unknown` servers the person wants to pursue, or servers the person names. Do not require another host-check skill.
 - The software and vendor advisory. A blog post quoting it is not a source. Read the advisory itself; with no vendor advisory, ask for it and stop. Never substitute a generic checklist.
-- The application's own named non-root service account, its config file paths and systemd units, and whether it runs in a container. The account must be able to read its own config and process environment; never elevate to reach another account's data.
+- The application's own named non-root service account, its config file paths and systemd units, the format of each file where its owner has confirmed it (python-dotenv or systemd EnvironmentFile), and whether it runs in a container. The account must be able to read its own config and process environment; never elevate to reach another account's data.
 - The directory for `<directory>/alpacon-credential-locations-<CVE>.sh`, using the directory and advisory-id rules in `compromise-log-check`'s [inputs](../compromise-log-check/SKILL.md#inputs). Use its advisory id when there is no CVE. Files and units follow the data rules in [locations.md](references/locations.md).
 
 ## Steps

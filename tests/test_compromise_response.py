@@ -152,6 +152,49 @@ def test_scan_hides_lines_the_two_syntaxes_read_differently(
     assert out[-1] == 'scan=incomplete reason=source-errors'
 
 
+@pytest.mark.parametrize(
+    'gap', [' \f', '\v', '\x1c', '\u00a0', '\u2003', '\u2028', '\u3000']
+)
+def test_scan_tracks_dotenv_values_after_any_whitespace_before_the_equals_sign(
+    shell: str, tmp_path: Path, gap: str
+):
+    config = tmp_path / 'app.env'
+    config.write_text(
+        f"# note \\\nPEM{gap}= 'line\nU0VDUkVU=body-secret'\nLAST=1\n", encoding='utf-8'
+    )
+
+    out = scan(shell, tmp_path, [config], ['U0VDUkVU', 'body-secret'])
+
+    assert key_names(out) == ['PEM', 'LAST']
+    assert 'status=ambiguous' in out[-2]
+    assert out[-1] == 'scan=incomplete reason=source-errors'
+
+
+@pytest.mark.parametrize(
+    ('syntax', 'names'), [('dotenv', ['A', 'MB_DB_PASS', 'LAST']), ('systemd', ['A', 'LAST'])]
+)
+def test_scan_reads_a_file_of_confirmed_format_by_its_rules_alone(
+    shell: str, tmp_path: Path, syntax: str, names: list[str]
+):
+    config = tmp_path / 'app.env'
+    config.write_text('A=foo # note\\\nMB_DB_PASS=continued-secret\nLAST=1\n')
+
+    out = scan(shell, tmp_path, [Path(f'{syntax}:{config}')], ['continued-secret'])
+
+    assert key_names(out) == names
+    assert f'source kind=file path={config} status=ok keys={len(names)} skipped=0' in out
+    assert out[-1] == 'scan=complete'
+
+
+@pytest.mark.parametrize('entry', ['yaml:/etc/app.env', 'dotenv:etc/app.env'])
+def test_scan_refuses_an_unknown_format_prefix_without_echoing_it(
+    shell: str, tmp_path: Path, entry: str
+):
+    out = scan(shell, tmp_path, [Path(entry)], [])
+
+    assert out == ['problem reason=unsafe-path', 'scan=incomplete reason=source-errors']
+
+
 def test_scan_reads_unit_environment_files_by_systemd_rules(shell: str, tmp_path: Path):
     config = tmp_path / 'unit.env'
     config.write_text(
