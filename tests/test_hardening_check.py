@@ -2383,7 +2383,7 @@ def test_login_policy_handles_repeated_and_dynamic_sources_and_weak_umask(tmp_pa
     run, _ = _parsed(tmp_path, host)
 
     assert (run.items[ItemId('U-12')].verdict, run.items[ItemId('U-30')].verdict) == (
-        Verdict.PASS,
+        Verdict.UNKNOWN,
         Verdict.FAIL,
     )
 
@@ -3525,6 +3525,154 @@ def config_semantics_runs(tmp_path_factory):
         'rhel-ssh-stack-unreadable': dataclasses.replace(
             BASE_RHEL, files=(('/etc/pam.d/password-auth', None),)
         ),
+        'rhel-unlocked-stack-with-ssh-stack-unreadable': dataclasses.replace(
+            BASE_RHEL,
+            files=(
+                (
+                    '/etc/pam.d/system-auth',
+                    'auth required pam_unix.so\naccount required pam_faillock.so\npassword requisite pam_pwquality.so enforce_for_root\npassword required pam_pwhistory.so remember=4\n',
+                ),
+                ('/etc/pam.d/password-auth', None),
+            ),
+        ),
+        'rhel-system-stack-unreadable-with-ssh-stack-unlocked': dataclasses.replace(
+            BASE_RHEL,
+            files=(
+                ('/etc/pam.d/system-auth', None),
+                (
+                    '/etc/pam.d/password-auth',
+                    'auth required pam_unix.so\naccount required pam_unix.so\n',
+                ),
+            ),
+        ),
+        'pwquality-drop-in-named-pwhistory': _debian(
+            files=(
+                (
+                    '/etc/security/pwquality.conf',
+                    'minlen=8\nucredit=-1\nlcredit=-1\nocredit=-1\nenforce_for_root\n',
+                ),
+                ('/etc/security/pwquality.conf.d/pwhistory.conf', 'dcredit=-1\n'),
+            ),
+        ),
+        'profile-sources-a-custom-file-by-variable': _debian(
+            files=(
+                (
+                    '/etc/profile',
+                    'TMOUT=600\nexport TMOUT\numask 022\nSITE=/etc/profile.d/site.local\n. "$SITE"\n',
+                ),
+                ('/etc/profile.d/site.local', 'umask 000\n'),
+            ),
+        ),
+        'profile-loops-over-its-scripts': _debian(
+            files=(
+                (
+                    '/etc/profile',
+                    'umask 022\nfor i in /etc/profile.d/*.sh; do . "$i"; done\n',
+                ),
+                ('/etc/profile.d/tmout.sh', 'TMOUT=600\nexport TMOUT\n'),
+                ('/etc/profile.d/csh.local', 'set autologout=10\n'),
+            ),
+        ),
+        'profile-sources-a-file-outside-profile-d': _debian(
+            files=(
+                (
+                    '/etc/profile',
+                    'TMOUT=600\nexport TMOUT\numask 022\nSITE=/etc/site.profile\n. "$SITE"\n',
+                ),
+                ('/etc/site.profile', 'TMOUT=0\numask 000\n'),
+            ),
+        ),
+        'profile-sources-by-variable-on-one-line': _debian(
+            files=(
+                (
+                    '/etc/profile',
+                    'TMOUT=600\nexport TMOUT\numask 022\nSITE=/etc/site.profile; . "$SITE"\n',
+                ),
+                ('/etc/site.profile', 'umask 000\n'),
+            ),
+        ),
+        'profile-script-name-the-login-loop-skips': _debian(
+            files=(
+                (
+                    '/etc/profile',
+                    "umask 022\nfor i in $(run-parts --list --regex '^[a-zA-Z0-9_][a-zA-Z0-9._-]*\\.sh$' /etc/profile.d); do\n  if [ -r $i ]; then\n    . $i\n  fi\ndone\n",
+                ),
+                ('/etc/profile.d/session timeout.sh', 'TMOUT=600\nexport TMOUT\n'),
+            ),
+        ),
+        'profile-run-parts-loop-sets-timeout': _debian(
+            files=(
+                (
+                    '/etc/profile',
+                    "umask 022\nfor i in $(run-parts --list --regex '^[a-zA-Z0-9_][a-zA-Z0-9._-]*\\.sh$' /etc/profile.d); do\n  if [ -r $i ]; then\n    . $i\n  fi\ndone\n",
+                ),
+                ('/etc/profile.d/tmout.sh', 'TMOUT=600\nexport TMOUT\n'),
+            ),
+        ),
+        'profile-loop-beside-a-renamed-script': _debian(
+            files=(
+                (
+                    '/etc/profile',
+                    'umask 022\nfor i in /etc/profile.d/*.sh; do . "$i"; done\n',
+                ),
+                ('/etc/profile.d/tmout.sh.disabled', 'TMOUT=600\nexport TMOUT\n'),
+            ),
+        ),
+        'rhel-ssh-stack-records-failures-only': dataclasses.replace(
+            BASE_RHEL,
+            files=(
+                (
+                    '/etc/pam.d/password-auth',
+                    'auth sufficient pam_unix.so\nauth [default=die] pam_faillock.so authfail deny=10\naccount required pam_faillock.so\n',
+                ),
+            ),
+        ),
+        'faillock-preauth-with-conf-and-no-authfail': _debian(
+            files=(
+                (
+                    '/etc/pam.d/common-auth',
+                    'auth required pam_faillock.so preauth conf=/etc/security/site.conf\nauth sufficient pam_unix.so\n',
+                ),
+            ),
+        ),
+        'pwquality-hidden-drop-in-disables-enforcing': _debian(
+            files=(('/etc/security/pwquality.conf.d/.override.conf', 'enforcing=0\n'),),
+        ),
+        'pwhistory-reads-another-conf': _debian(
+            files=(
+                (
+                    '/etc/pam.d/common-password',
+                    'password requisite pam_pwquality.so enforce_for_root\npassword required pam_pwhistory.so conf=/etc/security/site-history.conf\npassword required pam_unix.so\n',
+                ),
+                ('/etc/security/site-history.conf', 'remember=0\n'),
+            ),
+        ),
+        'csh-login-sources-csh-local': _debian(
+            files=(
+                (
+                    '/etc/csh.login',
+                    'foreach i ( /etc/profile.d/*.csh /etc/profile.d/csh.local )\n source "$i"\nend\n',
+                ),
+                ('/etc/profile.d/csh.local', 'umask 000\n'),
+            ),
+        ),
+        'profile-loop-also-sources-a-site-file': _debian(
+            files=(
+                (
+                    '/etc/profile',
+                    'TMOUT=600\nexport TMOUT\numask 022\nfor i in /etc/profile.d/*.sh /etc/site.profile; do . "$i"; done\n',
+                ),
+                ('/etc/site.profile', 'umask 000\n'),
+            ),
+        ),
+        'faillock-preauth-by-default-action': _debian(
+            files=(
+                (
+                    '/etc/pam.d/common-auth',
+                    'auth required pam_faillock.so silent deny=5\nauth [success=1 default=ignore] pam_unix.so\nauth [default=die] pam_faillock.so authfail deny=5\nauth requisite pam_deny.so\nauth required pam_permit.so\n',
+                ),
+            ),
+        ),
         'profile-renamed-to-disable': _debian(
             files=(
                 ('/etc/profile', 'umask 022\n'),
@@ -3654,6 +3802,13 @@ def config_semantics_runs(tmp_path_factory):
         ('exim-indented-vrfy-acl', 'U-48'),
         ('postfix-greet-banner-unset-reference', 'U-62'),
         ('rhel-ssh-stack-without-lockout', 'U-03'),
+        ('rhel-ssh-stack-records-failures-only', 'U-03'),
+        ('csh-login-sources-csh-local', 'U-30'),
+        ('faillock-preauth-with-conf-and-no-authfail', 'U-03'),
+        ('pwquality-hidden-drop-in-disables-enforcing', 'U-02'),
+        ('profile-loop-beside-a-renamed-script', 'U-12'),
+        ('rhel-unlocked-stack-with-ssh-stack-unreadable', 'U-03'),
+        ('rhel-system-stack-unreadable-with-ssh-stack-unlocked', 'U-03'),
         ('profile-renamed-to-disable', 'U-12'),
         ('root-enforcement-only-in-history-file', 'U-02'),
         ('history-length-only-in-quality-file', 'U-02'),
@@ -3726,6 +3881,12 @@ def test_settings_that_expose_a_service_are_violations(
         ('postfix-unused-uppercase-service', 'U-48'),
         ('exim-acl-text-in-banner', 'U-48'),
         ('profile-script-sets-timeout', 'U-12'),
+        ('profile-run-parts-loop-sets-timeout', 'U-12'),
+        ('faillock-preauth-by-default-action', 'U-03'),
+        ('profile-run-parts-loop-sets-timeout', 'U-30'),
+        ('pwquality-drop-in-named-pwhistory', 'U-02'),
+        ('profile-loops-over-its-scripts', 'U-12'),
+        ('profile-loops-over-its-scripts', 'U-30'),
     ],
 )
 def test_documented_defaults_and_alternate_syntax_pass_a_secured_setting(
@@ -3782,6 +3943,13 @@ def test_u08_counts_an_account_whose_primary_group_is_root(config_semantics_runs
         ('postfix-bare-option', 'U-48', 'incomplete'),
         ('postfix-cidr-table-network', 'U-47', 'incomplete'),
         ('rhel-ssh-stack-unreadable', 'U-03', 'incomplete'),
+        ('profile-sources-a-custom-file-by-variable', 'U-30', 'incomplete'),
+        ('profile-sources-a-file-outside-profile-d', 'U-12', 'incomplete'),
+        ('profile-sources-a-file-outside-profile-d', 'U-30', 'incomplete'),
+        ('profile-sources-by-variable-on-one-line', 'U-30', 'incomplete'),
+        ('profile-loop-also-sources-a-site-file', 'U-30', 'incomplete'),
+        ('profile-script-name-the-login-loop-skips', 'U-12', 'incomplete'),
+        ('pwhistory-reads-another-conf', 'U-02', 'incomplete'),
     ],
 )
 def test_unobservable_state_is_unknown_rather_than_judged(

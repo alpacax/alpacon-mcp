@@ -353,25 +353,25 @@ END{print a+0,b+0}
 ' "$L")||{ ur;return;}
 set -- $policy;md=$1;xd=$2
 c=''
-set +f;set -- "$E"/security/pwquality.conf.d/*.conf;set -f
+set +f;set -- "$E"/security/pwquality.conf.d/*.conf "$E"/security/pwquality.conf.d/.*.conf;set -f
 for pf in "$@" "$E/security/pwquality.conf" "$E/security/pwhistory.conf";do
 [ ! -e "$pf" ]||rd "$pf"||{ ur;return;}
 [ ! -r "$pf" ]||c="$c
-!${pf##*/}
+!$pf
 $(awk '{sub(/#.*/,"")}NF{print}' "$pf")"||return 1
 done
 c="$c
 !PAM
 $(awk '{sub(/#.*/,"")}NF{print}' "$R$PP")"||return 1
-facts=$(p '%s\n' "$c" | awk '
+facts=$(p '%s\n' "$c" | awk -v H="!$E/security/pwhistory.conf" '
 $0=="!PAM"{pam=1;next}
-!pam&&/^!/{hs=$0=="!pwhistory.conf";next}
+!pam&&/^!/{hs=$0==H;next}
 pam{
  if($1!="password")next
  mod=""
  for(aidx=3;aidx<=NF;aidx++)if($aidx~/[.]so$/){mod=$aidx;sub(/^.*\//,"",mod);break}
  if(mod=="pam_pwquality.so"){i=1;if(!u)j=1}
- else if(mod=="pam_pwhistory.so"){k=1;if(!u)l=1}
+ else if(mod=="pam_pwhistory.so"){k=1;if(!u)l=1;if(/(^|[ \t])conf=/)z=1}
  else if(mod=="pam_unix.so"){u=1;next}
  else next
 }
@@ -386,8 +386,9 @@ function v(k,r){r=$0;sub(".*"k"[ \\t]*=[ \\t]*","",r);sub(/[ \t].*/,"",r);return
 (!pam&&hs||mod=="pam_pwhistory.so")&&/remember[ \t]*=/{x=v("remember");g=(x~/^[0-9]+$/&&x>=4)}
 (!pam&&!hs||mod=="pam_pwquality.so")&&/enforce_for_root/{h=1}
 (!pam&&!hs||mod=="pam_pwquality.so")&&/(^|[ \t])enforcing[ \t]*=/{w=(v("enforcing")~/^0+$/)}
-END{printf "%d%d%d%d%d%d%d%d%d%d%d%d%d",a,b,d,e,f,g,h,i,k,j,l,u,!w}
+END{if(z)print "U";else printf "%d%d%d%d%d%d%d%d%d%d%d%d%d",a,b,d,e,f,g,h,i,k,j,l,u,!w}
 ')||return 1
+[ "$facts" != U ]||{ ur;return;}
 vd=fail
 [ "$md" -ge 1 ]&&[ "$xd" -ge 1 ]&&[ "$xd" -le 90 ]&&[ "$facts" = 1111111111111 ]&&vd=pass
 e "$vd" "min_days=$md" "max_days=$xd" "policy=$facts"
@@ -398,28 +399,28 @@ if [ -e "$F" ];then
 need "$F"||return 0
 c=$(awk '{sub(/#.*/,"")}NF{print}' "$F")||return 1
 fi
-m=1;t=1;a=1
+m=1;t=1;a=1;un=
 for af in $AA;do
-cf=$R${AP:-$af};af=$R$af;need "$af"||return 0
-x=$(awk '{sub(/#.*/,"")}NF{print}' "$af")||{ ur;return;}
+cf=$R${AP:-$af};af=$R$af;rd "$af"||{ un=1;continue;}
+x=$(awk '{sub(/#.*/,"")}NF{print}' "$af")||{ un=1;continue;}
 stt=$(p '%s\n' "$c" '!PAM' "$x" | awk '
 $0=="!PAM"{pam=1;next}
 pam{
  if($1!="auth"||$0!~/(^|[ \t\/])pam_(faillock|tally2?)[.]so([ \t]|$)/)next
- module+=$0!~/faillock/||/(^|[ \t])authfail([ \t]|$)/;cn+=/(^|[ \t])conf=/;as+=/(^|[ \t])authsucc([ \t]|$)/
+ tl+=$0!~/faillock/;af+=/(^|[ \t])authfail([ \t]|$)/;pc+=!/(^|[ \t])authfail([ \t]|$)/;cn+=/(^|[ \t])conf=/;as+=/(^|[ \t])authsucc([ \t]|$)/
  c=/(^|[ \t])deny[ \t]*=/?dv():/faillock/?(cs?cd:3):0  # a line argument overrides faillock.conf
  if(c>deny)deny=c;else if(c==0&&!/(^|[ \t])authsucc([ \t]|$)/)off=1
 }
 function dv(c){match($0,/(^|[ \t])deny[ \t]*=[ \t]*/);c=substr($0,RSTART+RLENGTH);sub(/[ \t].*/,"",c);return c~/^[0-9]+$/?c+0:0}
 !pam&&/(^|[ \t])deny[ \t]*=/{cd=dv();cs=1}
-END{print (module>0),(!off&&deny>=1&&deny<=10),cn+0,as+0}
+END{print (tl||af&&pc),(!off&&deny>=1&&deny<=10),cn+0,as+0}
 ')||return 1
-set -- $stt;[ "$3" = 0 ]||{ ur;return;}
-m=$((m&$1));t=$((t&$2));x=$4;need "$cf"||return 0
+set -- $stt;m=$((m&$1));[ "$3" = 0 ]||{ un=1;continue;}
+t=$((t&$2));x=$4;rd "$cf"||{ un=1;continue;}
 awk '{sub(/#.*/,"")}$1=="account"&&/(^|[ \t\/])pam_(faillock|tally2?)[.]so([ \t]|$)/{ok=1}END{exit!ok}' "$cf"&&x=1
 [ "$x" != 0 ]||a=0
 done
-if [ "$m$t$a" = 111 ];then ep "module=$m" "threshold=$t";else ef "module=$m" "threshold=$t";fi
+if [ "$m$t$a" != 111 ];then ef "module=$m" "threshold=$t";elif [ -n "$un" ];then ur;else ep "module=$m" "threshold=$t";fi
 }
 U04(){
 pw||return 0
@@ -537,22 +538,24 @@ LS="$LS $1";lp=$R$1
 if [ ! -e "$lp" ]||! rd "$lp";then p '!INCOMPLETE\n';return;fi
 text=$(awk '{sub(/#.*/,"");print}' "$lp")||{ p '!INCOMPLETE\n';return;}
 p '%s\n' "$text"
-incs=$(p '%s\n' "$text" | awk '
-$1=="."||$1=="source"{
-p=$2;gsub(/^"|"$/, "", p)
-if(!index(p,"$")&&!index(p,"`")&&p~/^\//)print p
-}')||{ p '!INCOMPLETE\n';return;}
+incs=$(p '%s\n' "$text" | awk '{n=split($0,s,/;|&&|[|][|]/);for(i=1;i<=n;i++){$0=s[i]
+if($1=="for"&&$3=="in"||$1=="foreach"){o=/\/etc\/profile[.]d/;for(j=3;j<=NF;j++)if($j~/^\//&&$j!~/^\/etc\/profile[.]d/)o=0;fv[$2]=o}
+while($1~/^(then|do|else|[{!])$/){$1="";$0=$0}
+if($1=="."||$1=="source"){p=$2;gsub(/["{}]/,"",p)
+if(p~/^\//&&!index(p,"$")&&!index(p,"`"))print p;else if(!(p~/^[$][A-Za-z_][A-Za-z0-9_]*$/&&fv[substr(p,2)]))print "!V"}}}')||{ p '!INCOMPLETE\n';return;}
 while IFS= read -r inc;do
- if [ -n "$inc" ];then lc "$inc";fi
+ case $inc in !V)LV=1;;?*)lc "$inc";;esac
 done <<EOF
 $incs
 EOF
 }
 login_configs(){
-LS='';set +f
-set -- "$E/profile" "$E/profile.d/"*.sh "$E/profile.d/sh.local" "$E/profile.d/"*.csh "$E/bashrc" "$E/bash.bashrc" "$E/environment" "$E/csh.cshrc" "$E/csh.login" "$E/cshrc"
+LS='';LV=;LX=;set +f
+for lf in "$E/profile.d/"*.sh;do case ${lf##*/} in [!a-zA-Z0-9_]*|*[!a-zA-Z0-9._-]*)[ ! -e "$lf" ]||LX=1;;esac;done
+set -- "$E/profile" "$E/profile.d/"*.sh "$E/profile.d/sh.local" "$E/profile.d/"*.csh "$E/profile.d/csh.local" "$E/bashrc" "$E/bash.bashrc" "$E/environment" "$E/csh.cshrc" "$E/csh.login" "$E/cshrc"
 set -f
 for lf;do if exists "$lf";then lc "${lf#"$R"}";fi;done
+[ -z "$LV$LX" ]||p '!INCOMPLETE\n'
 return 0
 }
 U12(){

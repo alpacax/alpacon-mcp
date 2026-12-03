@@ -21,7 +21,7 @@ The check is read-only. Fixing a failed item is out of scope: a change to SSH, P
 Pass [hardening-check.sh](scripts/hardening-check.sh) as it is, byte for byte: read the file and send its full text as `content`, with no trailing newline stripped or line ending changed. Never edit, shorten or rebuild it; one changed byte is a different file to review, and its output no longer proves what ran. Its sha256 is:
 
 <!-- BEGIN GENERATED SCRIPT SHA256 -->
-32d3af91d23dacaff8e237fd6e470a4508084c21badbdcb142865cf0de86d08c
+16f860b775877879b9df9ca4d3545b50c574737ca0c1d81aa1f43551c2f47219
 <!-- END GENERATED SCRIPT SHA256 -->
 
 The script prints its own sha256 in its first line. A run whose header `sha256` differs from the one above, or reads `unknown`, is `unknown` for every item. The script computes that value itself, so a matching header shows the run is consistent with this script but does not prove its bytes: Alpacon's hash check of the reviewed bytes against the file on disk does.
