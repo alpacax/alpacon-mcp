@@ -3673,6 +3673,15 @@ def config_semantics_runs(tmp_path_factory):
                 ),
             ),
         ),
+        'profile-loop-also-sources-a-variable-path': _debian(
+            files=(
+                (
+                    '/etc/profile',
+                    'TMOUT=600\nexport TMOUT\numask 022\nsite_profile=/etc/site.profile\nfor profile in /etc/profile.d/*.sh "$site_profile"; do\n  . "$profile"\ndone\n',
+                ),
+                ('/etc/site.profile', 'umask 000\n'),
+            ),
+        ),
         'profile-renamed-to-disable': _debian(
             files=(
                 ('/etc/profile', 'umask 022\n'),
@@ -3948,6 +3957,7 @@ def test_u08_counts_an_account_whose_primary_group_is_root(config_semantics_runs
         ('profile-sources-a-file-outside-profile-d', 'U-30', 'incomplete'),
         ('profile-sources-by-variable-on-one-line', 'U-30', 'incomplete'),
         ('profile-loop-also-sources-a-site-file', 'U-30', 'incomplete'),
+        ('profile-loop-also-sources-a-variable-path', 'U-30', 'incomplete'),
         ('profile-script-name-the-login-loop-skips', 'U-12', 'incomplete'),
         ('pwhistory-reads-another-conf', 'U-02', 'incomplete'),
     ],

@@ -539,7 +539,7 @@ if [ ! -e "$lp" ]||! rd "$lp";then p '!INCOMPLETE\n';return;fi
 text=$(awk '{sub(/#.*/,"");print}' "$lp")||{ p '!INCOMPLETE\n';return;}
 p '%s\n' "$text"
 incs=$(p '%s\n' "$text" | awk '{n=split($0,s,/;|&&|[|][|]/);for(i=1;i<=n;i++){$0=s[i]
-if($1=="for"&&$3=="in"||$1=="foreach"){o=/\/etc\/profile[.]d/;for(j=3;j<=NF;j++)if($j~/^\//&&$j!~/^\/etc\/profile[.]d/)o=0;fv[$2]=o}
+if($1=="for"&&$3=="in"||$1=="foreach"){o=/\/etc\/profile[.]d/;for(j=3;j<=NF;j++)if($j!~/^(in|[()]|[$][(]run-parts|-.*|\047.*|"?\/etc\/profile[.]d.*)$/)o=0;fv[$2]=o}
 while($1~/^(then|do|else|[{!])$/){$1="";$0=$0}
 if($1=="."||$1=="source"){p=$2;gsub(/["{}]/,"",p)
 if(p~/^\//&&!index(p,"$")&&!index(p,"`"))print p;else if(!(p~/^[$][A-Za-z_][A-Za-z0-9_]*$/&&fv[substr(p,2)]))print "!V"}}}')||{ p '!INCOMPLETE\n';return;}
