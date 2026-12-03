@@ -171,7 +171,8 @@ def test_scan_tracks_dotenv_values_after_any_whitespace_before_the_equals_sign(
 
 
 @pytest.mark.parametrize(
-    ('syntax', 'names'), [('dotenv', ['A', 'MB_DB_PASS', 'LAST']), ('systemd', ['A', 'LAST'])]
+    ('syntax', 'names'),
+    [('dotenv', ['A', 'MB_DB_PASS', 'LAST']), ('systemd', ['A', 'LAST'])],
 )
 def test_scan_reads_a_file_of_confirmed_format_by_its_rules_alone(
     shell: str, tmp_path: Path, syntax: str, names: list[str]
@@ -182,7 +183,9 @@ def test_scan_reads_a_file_of_confirmed_format_by_its_rules_alone(
     out = scan(shell, tmp_path, [Path(f'{syntax}:{config}')], ['continued-secret'])
 
     assert key_names(out) == names
-    assert f'source kind=file path={config} status=ok keys={len(names)} skipped=0' in out
+    assert (
+        f'source kind=file path={config} status=ok keys={len(names)} skipped=0' in out
+    )
     assert out[-1] == 'scan=complete'
 
 
