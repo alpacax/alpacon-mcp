@@ -106,6 +106,40 @@ def test_scan_skips_invalid_names_and_tracks_their_values(shell: str, tmp_path: 
     assert out[-1] == 'scan=complete'
 
 
+def test_scan_reads_names_with_surrounding_whitespace(shell: str, tmp_path: Path):
+    config = tmp_path / 'app.env'
+    config.write_text('  MB_DB_PASS=space-secret\nMB_DB_USER = spaced-user\nOK=1\n')
+
+    out = scan(shell, tmp_path, [config], ['space-secret', 'spaced-user'])
+
+    assert key_names(out) == ['MB_DB_PASS', 'MB_DB_USER', 'OK']
+    assert f'source kind=file path={config} status=ok keys=3 skipped=0' in out
+    assert out[-1] == 'scan=complete'
+
+
+def test_scan_opens_quotes_only_at_the_start_of_a_value(shell: str, tmp_path: Path):
+    config = tmp_path / 'app.env'
+    config.write_text(
+        "NOTE=it's\nMB_DB_PASS=quote-secret\nOTHER=don't\nLEAD= 'a\nBODY=lead-secret'\n"
+    )
+
+    out = scan(shell, tmp_path, [config], ['quote-secret', 'lead-secret'])
+
+    assert key_names(out) == ['NOTE', 'MB_DB_PASS', 'OTHER', 'LEAD']
+    assert f'source kind=file path={config} status=ok keys=4 skipped=0' in out
+    assert out[-1] == 'scan=complete'
+
+
+def test_scan_keeps_text_after_a_hash_inside_the_value(shell: str, tmp_path: Path):
+    config = tmp_path / 'app.env'
+    config.write_text('A=foo #note\\\nU0VDUkVU=\nB=x\nC=foo\\\n#x\\\nTAIL=y\nD=1\n')
+
+    out = scan(shell, tmp_path, [config], ['U0VDUkVU', 'TAIL'])
+
+    assert key_names(out) == ['A', 'B', 'C', 'D']
+    assert out[-1] == 'scan=complete'
+
+
 @pytest.mark.parametrize('content', ['KEY="unclosed-secret\n', 'KEY=value-secret\\'])
 def test_scan_reports_unfinished_values_as_incomplete(
     shell: str, tmp_path: Path, content: str
@@ -118,6 +152,12 @@ def test_scan_reports_unfinished_values_as_incomplete(
     assert key_names(out) == ['KEY']
     assert 'status=unfinished_value' in out[-2]
     assert out[-1] == 'scan=incomplete reason=source-errors'
+
+
+def test_scan_reports_blank_input_as_incomplete(shell: str, tmp_path: Path):
+    out = scan(shell, tmp_path, [Path('\n')], [])
+
+    assert out == ['problem reason=empty-input', 'scan=incomplete reason=source-errors']
 
 
 def test_scan_reports_missing_files_as_incomplete(shell: str, tmp_path: Path):
@@ -180,6 +220,17 @@ def test_scan_reads_optional_systemd_environment_files(shell: str, tmp_path: Pat
     assert f'source kind=file path={config} status=ok keys=1 skipped=0' in out
     assert 'unit name=metabase.service status=ok user=metabase main_pid=0' in out
     assert out[-1] == 'scan=incomplete reason=source-errors'
+
+
+def test_scan_reads_a_unit_with_an_empty_environment_files_property(
+    shell: str, tmp_path: Path
+):
+    fake_systemctl(tmp_path, 'MainPID=0\nEnvironmentFiles=\nUser=app\nLoadState=loaded')
+
+    out = scan(shell, tmp_path, [], [], 'metabase.service')
+
+    assert 'unit name=metabase.service status=ok user=app main_pid=0' in out
+    assert 'problem reason=no-main-pid' in out
 
 
 def test_scan_reports_a_missing_unit_as_incomplete(shell: str, tmp_path: Path):

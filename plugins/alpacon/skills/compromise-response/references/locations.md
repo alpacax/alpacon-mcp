@@ -1,9 +1,9 @@
 # Credential locations
 
-Run this fixed script with `execute_file`, as the application's own service account. Fill only `files` and `units` in its first lines as data; leave the rest unchanged. Never put values in these inputs or run with shell tracing.
+Run this fixed script with `execute_file`, as the application's own service account. Fill only `files` and `units` in its first lines as data; leave the rest unchanged. Check every value against its pattern below before filling, and refuse the run rather than fill one that does not match: a value outside the pattern, such as one with a quote, would run as shell code before the script's own checks. Never put values in these inputs or run with shell tracing.
 
 - `files`: absolute paths, one per line, matching `^/[A-Za-z0-9._/-]+$`. Read dotenv or systemd EnvironmentFile syntax only; other formats need their owner, not another command.
-- `units`: systemd unit names, one per line, matching `^[A-Za-z0-9@._-]+$`. Read only `LoadState`, `User`, `EnvironmentFiles`, and `MainPID`. Zero or more EnvironmentFiles lines are allowed, each with one path. Strip the trailing ` (ignore_errors=...)` and any leading `-` from each path and apply the file path rule. systemd reports optional files without a `-` prefix, with `ignore_errors=yes`. An optional missing file still makes the scan incomplete.
+- `units`: systemd unit names, one per line, matching `^[A-Za-z0-9@._-]+$`. Read only `LoadState`, `User`, `EnvironmentFiles`, and `MainPID`. Zero or more EnvironmentFiles lines are allowed, each with one path; an empty one means no file. Strip the trailing ` (ignore_errors=...)` and any leading `-` from each path and apply the file path rule. systemd reports optional files without a `-` prefix, with `ignore_errors=yes`. An optional missing file still makes the scan incomplete.
 
 ## The scan
 
@@ -17,30 +17,34 @@ valid_path() {
 }
 keys() {
   source=$1 mode=$2 awk '
-    function value(s,    i,c) {
+    function value(s, fresh,    i,c) {
       escaped = 0
       for (i = 1; i <= length(s); i++) {
         c = substr(s, i, 1)
         if (escaped) { escaped = 0; continue }
+        if (fresh) {
+          if (c ~ /[ \t]/) continue
+          fresh = 0
+          if (c == "\042" || c == "\047") { quote = c; continue }
+        }
         if (c == "\\" && quote != "\047") { escaped = 1; continue }
-        if (quote != "") { if (c == quote) quote = "" }
-        else if (c == "\042" || c == "\047") quote = c
-        else if (c == "#" && (i == 1 || substr(s, i-1, 1) ~ /[ \t]/)) break
+        if (quote != "" && c == quote) quote = ""
       }
       continued = escaped
     }
     function record(s,    p,k,v) {
       if (ENVIRON["mode"] == "file") {
-        if (quote != "" || continued) { value(s); return }
+        if (quote != "" || continued) { value(s, 0); return }
         if (s ~ /^[ \t]*(#|$)/) return
-        sub(/^[ \t]*export[ \t]+/, "", s)
+        sub(/^[ \t]*(export[ \t]+)?/, "", s)
       }
       p = index(s, "=")
       k = p ? substr(s, 1, p-1) : ""
+      if (ENVIRON["mode"] == "file") sub(/[ \t]+$/, "", k)
       if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && length(k) <= 64) {
         if (!(k in seen)) { seen[k] = 1; names[++n] = k }
       } else skipped++
-      if (ENVIRON["mode"] == "file" && p) { v = substr(s, p+1); value(v) }
+      if (ENVIRON["mode"] == "file" && p) { v = substr(s, p+1); value(v, 1) }
     }
     BEGIN {
       src = ENVIRON["source"]
@@ -81,6 +85,7 @@ unit_source() {
     /^LoadState=/ { state = substr($0, 11); have_state++; next }
     /^User=/ { u = substr($0, 6); have_u++ ; next }
     /^MainPID=/ { p = substr($0, 9); have_p++; next }
+    /^EnvironmentFiles=$/ { next }
     /^EnvironmentFiles=/ {
       s = substr($0, 18); sub(/ \(ignore_errors=(yes|no)\)$/, "", s)
       sub(/^-/, "", s)
@@ -114,7 +119,7 @@ unit_source() {
   done
 }
 report() {
-  [ -n "$files$units" ] || echo 'problem reason=empty-input'
+  [ -n "$(printf '%s' "$files$units" | tr -d ' \t\n')" ] || echo 'problem reason=empty-input'
   printf '%s\n' "$files" | while IFS= read -r path; do [ -z "$path" ] || file_source "$path"; done
   printf '%s\n' "$units" | while IFS= read -r name; do [ -z "$name" ] || unit_source "$name"; done
 }
@@ -129,7 +134,7 @@ report | awk '
 
 Print only these structured lines. No file contents, environment values, command diagnostics, unit definitions, or endpoints leave the host. Key names are unique per source, in first-seen order, case-sensitive, and at most 64 ASCII characters.
 
-- `key source=<path|pid:N> name=<NAME>`: a valid assignment name before the first `=`. Process records are NUL-separated; embedded newlines become a placeholder before extracting names. File parsing tracks quotes and backslash continuation across lines, including rejected assignments and CRLF line endings, so a value's body never becomes a key.
+- `key source=<path|pid:N> name=<NAME>`: a valid assignment name before the first `=`. Process records are NUL-separated; embedded newlines become a placeholder before extracting names. File parsing trims whitespace around a name and after `=`, opens a quoted value only at its first character, treats `#` inside a value as text, and tracks quotes and backslash continuation across lines, including rejected assignments and CRLF line endings, so a value's body never becomes a key.
 - `source kind=<file|process> path=<path|pid:N> status=<status> keys=N skipped=N`: a source summary. `ok` means fully read; other statuses are `missing`, `not_regular`, `unreadable`, `read_failed`, and `unfinished_value`. `skipped` counts unrecognized records outside tracked values; blank and comment lines in files do not count. An unfinished value makes the scan incomplete even when some keys were found.
 - `unit name=<unit> status=<ok|not_found|failed> user=<account|unknown> main_pid=<N|unknown>`: a summary of the requested properties, with a missing or empty systemd User reported as `root`. A zero-exit query with `LoadState=not-found` is `not_found`; any other LoadState except `loaded`, a nonzero exit code, or unparseable properties are `failed`. MainPID is required; property order does not matter. Zero or more EnvironmentFiles lines are allowed, each containing one path. MainPID 0 adds `problem reason=no-main-pid`, since no running environment was read. Never elevate or switch accounts to read it.
 - `problem reason=<unsafe-path|unsafe-unit|parser-failed|no-main-pid|empty-input>`: no rejected input is echoed. An unsafe EnvironmentFiles entry makes its unit `failed` without echoing that entry.
@@ -137,8 +142,8 @@ Print only these structured lines. No file contents, environment values, command
 
 ## Metabase example
 
-Re-read [Metabase's security update](https://www.metabase.com/blog/security-update) for CVE-2026-72898 before using its response guidance. Use its exact wording for items the host cannot enumerate: delete every row in `core_session`, rotate the Metabase application database credentials, and treat connected warehouse credentials as exposed. Take action order only from the advisory.
+Re-read [Metabase's security update](https://www.metabase.com/blog/security-update) for CVE-2026-72898 before using its response guidance. Use its exact wording for items the host cannot enumerate, with the condition it attaches: where `/api/session/reset_password` was publicly accessible, "revoke all active user sessions by accessing the Metabase Application Database and deleting all rows in the `core_session` table", and "rotate credentials for any of the connected databases". Take action order only from the advisory.
 
 With `/etc/metabase/metabase.env` as `files`, expected names may include `MB_DB_TYPE`, `MB_DB_HOST`, `MB_DB_PORT`, `MB_DB_DBNAME`, `MB_DB_USER`, `MB_DB_PASS`, `MB_DB_CONNECTION_URI`, and `MB_ENCRYPTION_SECRET_KEY`. Report the DB credential by path plus `MB_DB_PASS` or `MB_DB_CONNECTION_URI`, never by its value. The database and warehouse owners identify the reached systems from their records; do not read a hostname or URI value to fill the report. Keep an unknown destination `unknown` until the person identifies it.
 
-List `core_session` under the application owner at "Metabase application database, table `core_session`". List application DB credentials under the database owner and warehouse credentials under their database owners; name a cloud account owner only when the advisory or person identifies cloud credentials. A host-found `MB_ENCRYPTION_SECRET_KEY` is source `host`, for the application owner to decide, not something the agent declares exposed. Non-secret settings such as `MB_DB_PORT` can support a location; do not call every key a credential.
+List `core_session` under the application owner at "Metabase application database, table `core_session`". List connected database credentials under their database owners; the advisory does not ask to rotate the application database credential, so a host-found `MB_DB_PASS` or `MB_DB_CONNECTION_URI` is source `host`, for the database owner to decide; name a cloud account owner only when the advisory or person identifies cloud credentials. A host-found `MB_ENCRYPTION_SECRET_KEY` is source `host`, for the application owner to decide, not something the agent declares exposed. Non-secret settings such as `MB_DB_PORT` can support a location; do not call every key a credential.
