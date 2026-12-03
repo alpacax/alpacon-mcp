@@ -264,6 +264,7 @@ def _inspect_host(
     *targets: str,
     files: dict[str, str] | None = None,
     fakes: dict[str, str] | None = None,
+    links: dict[str, str] | None = None,
     **env: str,
 ) -> Run:
     root = _host_tree(tmp_path)
@@ -294,6 +295,9 @@ def _inspect_host(
     _write(root, 'proc/1/stat', '1 (systemd) S 0 1 1 0\n')
     for relative, content in (files or {}).items():
         _write(root, relative, content)
+    for link, existing in (links or {}).items():
+        (root / link).parent.mkdir(parents=True, exist_ok=True)
+        os.link(root / existing, root / link)
     return _collect(
         tmp_path,
         shell,
@@ -3606,7 +3610,7 @@ def test_inspect_never_reuses_the_previous_key_file_fingerprints(
         '/home/alice/.ssh/authorized_keys'
     ]
     assert (
-        'unknown kind=inspect path=/root/.ssh/authorized_keys reason=unparsed'
+        'unknown kind=inspect path=/root/.ssh/authorized_keys reason=unreadable'
     ) in result.lines
 
 
@@ -3621,6 +3625,27 @@ def test_inspect_of_a_key_file_with_no_keys_is_complete(tmp_path: Path, shell: s
 
     assert result.records('unknown') == []
     assert 'check kind=inspect status=complete' in result.lines
+
+
+def test_inspect_is_unknown_when_counting_the_key_lines_fails(
+    tmp_path: Path, shell: str
+):
+    real_awk = tmp_path / f'real-{shell}' / 'awk'
+    result = _inspect_host(
+        tmp_path,
+        shell,
+        'inspect=/home/alice/.ssh/authorized_keys',
+        fakes={
+            'awk': 'case "$1" in (*\'(#|$)/{n++}\'*) cat >/dev/null; echo 0; exit 2;; esac\n'
+            'exec "$REAL_AWK" "$@"'
+        },
+        REAL_AWK=str(real_awk),
+    )
+
+    assert (
+        'unknown kind=inspect path=/home/alice/.ssh/authorized_keys reason=unreadable'
+    ) in result.lines
+    assert 'check kind=inspect status=partial' in result.lines
 
 
 @pytest.mark.parametrize(
@@ -3673,6 +3698,66 @@ def test_inspect_never_opens_a_protected_file(tmp_path: Path, shell: str):
         'unknown kind=inspect path=/etc/cron.d/beacon reason=secret-overlap'
     ) in result.lines
     assert secret.stat().st_atime_ns == atime
+
+
+def test_inspect_never_reads_protected_process_metadata(tmp_path: Path, shell: str):
+    _skip_unless_reads_set_atime(tmp_path)
+    root = tmp_path / 'host'
+    result = _inspect_host(
+        tmp_path,
+        shell,
+        'inspect=/proc/4121',
+        'protect=/proc/4121/comm',
+        'protect=/proc/900/comm',
+        'protect=/proc/900/stat',
+    )
+
+    process = result.records('process')[0]
+    reasons = {(row['path'], row['reason']) for row in result.records('unknown')}
+
+    assert process['comm'] == '?'
+    assert process['chain'] == '900:%3F'
+    assert {
+        ('/proc/4121/comm', 'secret-overlap'),
+        ('/proc/900/comm', 'secret-overlap'),
+        ('/proc/900/stat', 'secret-overlap'),
+    } <= reasons
+    assert 'check kind=inspect status=partial' in result.lines
+    for relative in ('proc/4121/comm', 'proc/900/comm', 'proc/900/stat'):
+        assert (root / relative).stat().st_atime_ns == AFTER * 10**9
+
+
+@pytest.mark.parametrize(
+    'protected',
+    [
+        '/var/log/journal',
+        '/var/log/journal/0abc/system.journal',
+        '/srv/journal-link',
+    ],
+)
+@pytest.mark.parametrize(
+    'target', ['/etc/cron.d/beacon', '/home/alice/.ssh/authorized_keys']
+)
+def test_inspect_never_queries_a_protected_journal(
+    tmp_path: Path, shell: str, protected: str, target: str
+):
+    calls = tmp_path / 'journalctl.log'
+    result = _inspect_host(
+        tmp_path,
+        shell,
+        f'inspect={target}',
+        f'protect={protected}',
+        files={'var/log/journal/0abc/system.journal': 'journal\n'},
+        links={'srv/journal-link': 'var/log/journal/0abc/system.journal'},
+        fakes={'journalctl': 'printf x >> "$JOURNAL_LOG"\n' + JOURNALCTL},
+        JOURNAL_LOG=str(calls),
+    )
+
+    assert [row['path'] for row in result.records('file')] == [target]
+    assert result.records('journal') == []
+    assert result.records('key_login') == []
+    assert f'unknown kind=inspect path={target} reason=secret-overlap' in result.lines
+    assert not calls.exists()
 
 
 def test_a_directory_secret_is_never_listed_or_read(tmp_path: Path, shell: str):

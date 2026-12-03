@@ -53,7 +53,7 @@ Before package verification, the check script uses `dpkg --search` or `rpm -qf` 
 
 ## The script
 
-Run this exact block with `execute_file`, `/bin/sh`, and arguments from the table. The block holds no tab and no quoted line break, so it survives being copied into a tool argument. The block is 936 lines, 54,490 bytes, with sha256 `ccd58222bbd50b7e1c8c43ca66f39cef6531b0fab4d6b5296fc744304725b5cd`; the `run` record repeats the sha256 of the bytes that ran. Alpamon runs a verified file from a sealed copy at `/proc/self/fd/N`, so the check script hashes that path directly instead of putting it through the secret checks. The `R=` line is empty on a host; tests replace only that line to point at a fixture tree.
+Run this exact block with `execute_file`, `/bin/sh`, and arguments from the table. The block holds no tab and no quoted line break, so it survives being copied into a tool argument. The block is 963 lines, 56,114 bytes, with sha256 `42ca4b7779565bc6922a10de1bacbeae70d26e83095c2c4dc98a8a6f4f95d9fd`; the `run` record repeats the sha256 of the bytes that ran. Alpamon runs a verified file from a sealed copy at `/proc/self/fd/N`, so the check script hashes that path directly instead of putting it through the secret checks. The `R=` line is empty on a host; tests replace only that line to point at a fixture tree.
 
 ```sh
 # compromise-host-check check script v1
@@ -251,6 +251,21 @@ secret_overlap() {
       [ "$overlap_target" != "$secret_target" ] || return 0
       if [ -d "$secret_file" ]; then case "$overlap_target" in "${secret_target%/}"/*) return 0;; esac; fi
       [ -z "$overlap_id" ] || [ "$overlap_id" != "$(stat -L -c '%d:%i' -- "$secret_file" 2>/dev/null)" ] || return 0
+    done
+  done <<EOF
+$EXPANDED_SECRETS
+EOF
+  return 1
+}
+secret_within() {
+  within_logical=$1; within_dir=$(readlink -f -- "$R$1" 2>/dev/null) || within_dir=$R$1
+  [ -n "$EXPANDED_SECRETS" ] || return 1
+  while IFS=: read -r within_account within_spec; do
+    case "$within_spec" in "$within_logical"/*) return 0;; esac
+    saved_ifs=$IFS; IFS=$NL; set -- "$R"$within_spec; IFS=$saved_ifs
+    for within_file do
+      within_target=$(readlink -f -- "$within_file" 2>/dev/null) || continue
+      case "$within_target" in "${within_dir%/}"/*) return 0;; esac
     done
   done <<EOF
 $EXPANDED_SECRETS
@@ -836,6 +851,7 @@ EOF
 }
 
 inspect_journal() {
+  [ "$JOURNAL_SAFE" = yes ] || { unknown inspect "$1" secret-overlap; return; }
   command -v journalctl >/dev/null 2>&1 || { unknown inspect "$1" missing-tool:journalctl; return; }
   from=$(($2 - 300)) to=$(($2 + 300))
   entries=$(journalctl -q --since "@$from" --until "@$to" -o json --output-fields=_COMM,_SYSTEMD_UNIT 2>/dev/null) || { unknown inspect "$1" failed; return; }
@@ -850,13 +866,16 @@ EOF
 inspect_keys() {
   command -v ssh-keygen >/dev/null 2>&1 || { unknown inspect "$1" missing-tool:ssh-keygen; return; }
   command -v journalctl >/dev/null 2>&1 || { unknown inspect "$1" missing-tool:journalctl; return; }
-  listed=; RF_EXPECT=$fdev:$fino; keys=$(read_file "$R$1" awk '!/^[ \t\r]*(#|$)/{n++} END{print n+0}') && listed=$(read_file "$R$1" ssh-keygen -lf - 2>/dev/null); rc=$?; RF_EXPECT=
+  listed=; RF_EXPECT=$fdev:$fino; keys=$(read_file "$R$1" awk '!/^[ \t\r]*(#|$)/{n++} END{print n+0}'); counted=$?; rc=$counted
+  [ "$counted" -ne 0 ] || { listed=$(read_file "$R$1" ssh-keygen -lf - 2>/dev/null); rc=$?; }; RF_EXPECT=
   [ "$rc" -ne 125 ] || { unknown inspect "$1" changed-during-read; return; }
+  [ "$counted" -eq 0 ] || { unknown inspect "$1" unreadable; return; }
   case "$keys" in ''|*[!0-9]*) unknown inspect "$1" unparsed; return;; esac
   [ "$keys" -gt 0 ] || return
   fps=$(printf '%s\n' "$listed" | awk '$2~/^SHA256:[A-Za-z0-9+\/]+$/{print $2}')
   [ "$rc" -eq 0 ] && [ "$(printf '%s\n' "$fps" | awk 'NF{n++} END{print n+0}')" -eq "$keys" ] || unknown inspect "$1" unparsed
   fps=$(printf '%s\n' "$fps" | sort -u)
+  [ "$JOURNAL_SAFE" = yes ] || return  # inspect_journal reports the protected journal
   logins=$(journalctl -q _COMM=sshd --since "@$SINCE_EPOCH" -o short-unix 2>/dev/null) || { unknown inspect "$1" failed; return; }
   for fp in $fps; do
     rows=$(printf '%s\n' "$logins" | awk -v fp="$fp" 'index($0," " fp)&&/Accepted publickey for /{u=$0; sub(/.*Accepted publickey for /,"",u); split(u,a," "); printf "%.0f\t%s\t%s\n", int($1), a[1], a[3]}' | sort -u)
@@ -894,7 +913,7 @@ EOF
 inspect_process() {
   pid=$1 proc=$R/proc/$1
   [ -d "$proc" ] || { unknown inspect "/proc/$pid" exited; return; }
-  comm=?; IFS= read -r comm 2>/dev/null < "$proc/comm" || comm=?
+  comm=?; if secret_overlap "/proc/$pid/comm"; then unknown inspect "/proc/$pid/comm" secret-overlap; else IFS= read -r comm 2>/dev/null < "$proc/comm" || comm=?; fi
   exe=$(readlink -- "$proc/exe" 2>/dev/null) || exe=?
   deleted=no; case "$exe" in *' (deleted)') exe=${exe%' (deleted)'}; deleted=yes;; esac
   sha=?; if xsum=$(read_file "$proc/exe" sha256sum 2>/dev/null); then sha=${xsum%% *}; elif [ "$exe" != '?' ] && [ -d "$proc" ]; then unknown inspect "/proc/$pid" unreadable; fi
@@ -902,9 +921,10 @@ inspect_process() {
   start=$(stat -c %Y -- "$proc" 2>/dev/null) || start=?
   chain= parent=$pid hops=0
   while [ "$hops" -lt 16 ]; do
+    if secret_overlap "/proc/$parent/stat"; then unknown inspect "/proc/$parent/stat" secret-overlap; break; fi
     parent=$(awk '{sub(/^.*\) /,""); print $2}' "$R/proc/$parent/stat" 2>/dev/null)
     case "$parent" in ''|0|*[!0-9]*) break;; esac
-    name=?; IFS= read -r name 2>/dev/null < "$R/proc/$parent/comm" || name=?
+    name=?; if secret_overlap "/proc/$parent/comm"; then unknown inspect "/proc/$parent/comm" secret-overlap; else IFS= read -r name 2>/dev/null < "$R/proc/$parent/comm" || name=?; fi
     chain=${chain}${chain:+,}$parent:$name; hops=$((hops + 1))
     [ "$parent" != 1 ] || break
   done
@@ -914,7 +934,14 @@ inspect_process() {
 }
 
 inspect_all() {
-  begin_kind inspect; PATHS_SAFE=no manager=
+  begin_kind inspect; PATHS_SAFE=no manager= JOURNAL_SAFE=yes
+  for journal_dir in /run/log/journal /var/log/journal; do
+    if secret_overlap "$journal_dir" || secret_within "$journal_dir"; then JOURNAL_SAFE=no; continue; fi
+    [ -n "$EXPANDED_SECRETS" ] && [ -d "$R$journal_dir" ] || continue
+    for journal_file in "$R$journal_dir"/* "$R$journal_dir"/*/*; do
+      [ ! -f "$journal_file" ] || ! secret_overlap "${journal_file#"$R"}" || JOURNAL_SAFE=no  # a hard link to a secret
+    done
+  done
   if command -v dpkg >/dev/null 2>&1; then manager=dpkg; elif command -v rpm >/dev/null 2>&1; then manager=rpm; fi
   if [ -n "$manager" ]; then devs=; package_paths_safe && PATHS_SAFE=yes; fi
   while IFS= read -r target; do
@@ -998,6 +1025,6 @@ The check script requires Linux `/dev/fd` and `/proc/self/fd`, POSIX `sh`, `awk`
 
 Absolute secrets are stat’ed before account files or any other file is read. Home-relative secrets are stat’ed immediately after reading only passwd and login.defs. Secret overlap checks logical paths, targets resolved with `readlink -f`, and device and inode numbers, so a hard link is also an overlap, before opening, hashing, or grepping; an unresolved candidate is skipped conservatively. Account records include every passwd entry, classify numeric UID zero as `root`, and classify non-login system accounts as `system-nologin`. An empty passwd password field overrides shadow with `password=none`. When passwd is not read, the `secret` check for `~/` paths and the `authkey` and `systemd_unit` checks emit `unknown` for `/etc/passwd`. An `authorized_keys` line that is neither blank, a comment, nor parsed as a key emits `reason=unparsed`. A symlink is recorded even when its target is gone, so a dangling link is a record rather than `unreadable`; a regular-file target is hashed and searched through the link, and the record reports the later of the link's and the target's times. Runtime `.scope` and `.slice` units and their drop-in directories are skipped. When `/lib` is a symlink, the `/lib` unit directories are not walked a second time, and package ownership accepts either the `/lib` or the `/usr/lib` spelling. A secret pattern that passes through a directory the check script cannot search or list is `unknown` with `reason=unsearchable`, even when other matches exist. A read-only mount reports `atime_mode=readonly`, and the last mount on a mount point decides the mode. `pkg_modified` records carry the file's `mtime` and `ctime`. The alias check stats every package path in one batched `xargs` call and compares device and inode numbers with the secrets', including those recorded when the secrets were first stat’ed; the batch is bracketed by the root directory, so a `stat` that never ran skips verification. When a secret is a directory, a package path that resolves inside it skips verification too, while a package that owns the directory itself does not, since a verifier hashes no directory, and so does a regular package file on its filesystem with more hard links than the inventory lists for that inode, since the unlisted link may sit inside the secret. The verifier then opens package paths itself, so a path swapped between this check and the verifier is outside what the check script can guard.
 
-Socket records use the last `pid=N,fd=` occurrence in the `users:((...))` field and normalize IPv4-mapped addresses before encoding. A packaged unit directory lists a unit changed before `since` only when a requested pattern matches it or the search fails. Systemd discovery also includes `/run/systemd/transient`, both `system.control` directories, and every account’s `~/.local/share/systemd/user`. A secret whose nearest existing parent directory is unsearchable is `unknown` with `reason=unsearchable`. A failed pattern search prints `hits=?` and an `unknown` record for the file. A symlinked sudoers or `authorized_keys` file reports the later of the link’s and the target’s times. Only TCP listeners set `listening=yes` on a TCP connection. Sshd keywords written as `Keyword=value` are read like `Keyword value`, and `dpkg` diversion lines never count as package ownership. Every file, `wtmp` included, is read through a descriptor opened once and checked first: it must be a regular file, keep the inode it had when its metadata was read, resolve through `/proc/self/fd` to a path outside every secret, and match no secret's device and inode, then or at the first stat, nor be a hard-linked file while a secret is a directory. A directory secret whose ctime changed since its first stat refuses every read for the rest of the run, and the cron, systemd and web-root walks never list a directory inside a secret. A FIFO swapped in between the regular-file check and the open blocks that open; the run then ends without an `end` record. A refused or changed file is dropped as `reason=changed-during-read`, and a sudoers, sshd, `authorized_keys`, `/etc/shadow` or `wtmp` path that is not a regular file is `reason=not-a-file`. A missing `wtmp` is `reason=absent`. In inspect mode, a file, program or process executable whose hash fails is `unknown` with `reason=unreadable`, and a file or program larger than 16 MiB is not hashed and shows `sha256=?`. An `authorized_keys` file is `reason=unparsed` when `ssh-keygen` fails or yields a different number of fingerprints than it has key lines; the logins of the fingerprints it did yield are still listed, once per fingerprint. Its key lines, and the programs a unit or cron file names, are read from the inode that was hashed, so a file swapped in between is `reason=changed-during-read`. A process that exits while it is read is `reason=exited`. When `last` is wtmpdb, it reads `/var/log/wtmp.db` itself after the same path checks; util-linux `last` reads the checked descriptor, and its output counts only with a `begins` line. An sshd `Include` outside `/etc/ssh/sshd_config.d` is `reason=include-outside-default`. Sudoers files that sudo skips, those with a dot or a trailing `~`, are not read. An RPM `missing` line with an error is `unknown` with `reason=unreadable`. A login without a remote address has an empty `from`. Cron coverage includes `/etc/cron.yearly`; systemd coverage includes `/run/systemd/user` and the system and user generator directories. Package verification preserves spaced paths, accepts RPM attribute markers `c`, `d`, `g`, `l`, `r`, and ignores non-file diagnostics. Unknown digest evidence means position 3 for dpkg or position 3 (the `5` test) for RPM, rather than any `?` elsewhere.
+Socket records use the last `pid=N,fd=` occurrence in the `users:((...))` field and normalize IPv4-mapped addresses before encoding. A packaged unit directory lists a unit changed before `since` only when a requested pattern matches it or the search fails. Systemd discovery also includes `/run/systemd/transient`, both `system.control` directories, and every account’s `~/.local/share/systemd/user`. A secret whose nearest existing parent directory is unsearchable is `unknown` with `reason=unsearchable`. A failed pattern search prints `hits=?` and an `unknown` record for the file. A symlinked sudoers or `authorized_keys` file reports the later of the link’s and the target’s times. Only TCP listeners set `listening=yes` on a TCP connection. Sshd keywords written as `Keyword=value` are read like `Keyword value`, and `dpkg` diversion lines never count as package ownership. Every file, `wtmp` included, is read through a descriptor opened once and checked first: it must be a regular file, keep the inode it had when its metadata was read, resolve through `/proc/self/fd` to a path outside every secret, and match no secret's device and inode, then or at the first stat, nor be a hard-linked file while a secret is a directory. A directory secret whose ctime changed since its first stat refuses every read for the rest of the run, and the cron, systemd and web-root walks never list a directory inside a secret. A FIFO swapped in between the regular-file check and the open blocks that open; the run then ends without an `end` record. A refused or changed file is dropped as `reason=changed-during-read`, and a sudoers, sshd, `authorized_keys`, `/etc/shadow` or `wtmp` path that is not a regular file is `reason=not-a-file`. A missing `wtmp` is `reason=absent`. In inspect mode, a file, program or process executable whose hash fails is `unknown` with `reason=unreadable`, and a file or program larger than 16 MiB is not hashed and shows `sha256=?`. An `authorized_keys` file whose key lines cannot be counted is `reason=unreadable`, and one is `reason=unparsed` when `ssh-keygen` fails or yields a different number of fingerprints than it has key lines; the logins of the fingerprints it did yield are still listed, once per fingerprint. Its key lines, and the programs a unit or cron file names, are read from the inode that was hashed, so a file swapped in between is `reason=changed-during-read`. A process that exits while it is read is `reason=exited`. A process's or a parent's `comm` or `stat` that overlaps a secret is not read and is `reason=secret-overlap`; the parent chain stops at a protected `stat`. When a secret overlaps `/run/log/journal` or `/var/log/journal`, lies inside either, or shares a journal file's inode, `journalctl` never runs: each inspected file gets `reason=secret-overlap` in place of its journal summary and key logins. When `last` is wtmpdb, it reads `/var/log/wtmp.db` itself after the same path checks; util-linux `last` reads the checked descriptor, and its output counts only with a `begins` line. An sshd `Include` outside `/etc/ssh/sshd_config.d` is `reason=include-outside-default`. Sudoers files that sudo skips, those with a dot or a trailing `~`, are not read. An RPM `missing` line with an error is `unknown` with `reason=unreadable`. A login without a remote address has an empty `from`. Cron coverage includes `/etc/cron.yearly`; systemd coverage includes `/run/systemd/user` and the system and user generator directories. Package verification preserves spaced paths, accepts RPM attribute markers `c`, `d`, `g`, `l`, `r`, and ignores non-file diagnostics. Unknown digest evidence means position 3 for dpkg or position 3 (the `5` test) for RPM, rather than any `?` elsewhere.
 
 RPM verification passes [`--nodeps --noscripts`](https://rpm.org/docs/latest/man/rpm.8) so package verification scriptlets do not execute on the host.
