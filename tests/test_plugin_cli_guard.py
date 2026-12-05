@@ -26,6 +26,7 @@ def run_hook(command: str) -> subprocess.CompletedProcess[str]:
         'cat cmds.txt | alpacon exec my-server',
         '/usr/local/bin/alpacon login',
         'ALPACON_REGION=ap1 alpacon server ls',
+        'ALPACON_OUTPUT=json alpacon server ls',
         'sudo alpacon server ls',
         'echo $(alpacon token ls)',
         '(alpacon server ls)',
