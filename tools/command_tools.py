@@ -1942,7 +1942,7 @@ _COMMAND_IN_PROGRESS = frozenset(
 )
 #: Not 'stuck': the server shows it after 10 minutes without a report, yet the
 #: command may still finish, so reading it as a failure invites a rerun.
-_COMMAND_REFUSED = frozenset({'denied', 'rejected'})
+_COMMAND_REFUSED = frozenset({'denied', 'rejected', 'cancelled'})
 
 
 async def _current_work_session(
@@ -2225,6 +2225,21 @@ def _settled_row_response(
                 stdin_fed=stdin_fed,
             )
             return remember_console_link(response, result)
+
+        # A person cancelled it before delivery; the server keeps the row.
+        case 'cancelled':
+            return error_response(
+                'Command was cancelled and did not run.',
+                next_action=(
+                    'Tell the user. Do not resubmit it unless the user asks for '
+                    'the command again.'
+                ),
+                command_id=command_id,
+                region=region,
+                workspace=workspace,
+                details=result,
+                **echo,
+            )
 
         # Refused commands never run, so fail fast instead of polling.
         case str() if status in _COMMAND_REFUSED:

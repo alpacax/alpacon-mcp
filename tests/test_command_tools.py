@@ -864,6 +864,38 @@ class TestExecuteCommand:
             assert status in result['message']
 
     @pytest.mark.asyncio
+    async def test_a_cancelled_command_ends_the_wait_at_once(
+        self, mock_http_client, mock_token_manager
+    ):
+        # The server keeps a cancelled command's row, never handled; polling it
+        # until the deadline would report a command that will never run as stalled.
+        with (
+            patch('tools.command_tools._submit_command') as mock_submit,
+            patch('tools.command_tools._get_command_result') as mock_poll,
+        ):
+            mock_submit.return_value = {'id': 'cmd-403'}
+            mock_poll.return_value = {
+                'id': 'cmd-403',
+                'status': 'cancelled',
+                'denial_code': 'cancelled',
+                'handled_at': None,
+            }
+
+            result = await execute_command(
+                server_id=VALID_SERVER_ID,
+                command='ls',
+                workspace='testworkspace',
+                timeout=10,
+            )
+
+        assert result['status'] == 'error'
+        assert result['message'] == 'Command was cancelled and did not run.'
+        assert 'Do not resubmit' in result['next_action']
+        assert result['details']['status'] == 'cancelled'
+        assert 'denial_code' not in result
+        assert mock_poll.call_count == 1
+
+    @pytest.mark.asyncio
     async def test_awaiting_approval_returns_pending(
         self, mock_http_client, mock_token_manager
     ):
@@ -5436,6 +5468,20 @@ class TestCheckCommandStatus:
         assert result['status'] == 'error'
         assert result['message'] == 'Command failed with status: denied'
         assert result['command_id'] == 'cmd-s1'
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_command_is_an_error_that_says_it_never_ran(
+        self, mock_http_client, mock_token_manager
+    ):
+        row = {'id': 'cmd-s1', 'status': 'cancelled', 'handled_at': None}
+
+        result, mock_poll = await self._check(row)
+
+        assert result['status'] == 'error'
+        assert result['message'] == 'Command was cancelled and did not run.'
+        assert 'Do not resubmit' in result['next_action']
+        assert result['command_id'] == 'cmd-s1'
+        mock_poll.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_a_script_body_refusal_keeps_its_error_code(
