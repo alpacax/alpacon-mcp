@@ -2030,6 +2030,11 @@ async def _attach_work_session_pause(
         response['work_session_id'] = session_id
     status = _work_session_status(session)
     response['work_session_status'] = status
+    if status == 'paused' and isinstance(session, dict):
+        if isinstance(paused_at := session.get('paused_at'), str):
+            response['work_session_paused_at'] = paused_at
+    if result.get('status') == 'cancelled':
+        return
     if status != 'paused':
         if status in ('completed', 'revoked', 'expired', 'rejected', 'cancelled'):
             response['message'] = f'The Work Session is {status}; it cannot resume.'
@@ -2057,10 +2062,6 @@ async def _attach_work_session_pause(
                 )
         return
     response['requires_human_approval'] = True
-    if isinstance(session, dict) and isinstance(
-        paused_at := session.get('paused_at'), str
-    ):
-        response['work_session_paused_at'] = paused_at
     response['next_action'] = WORK_SESSION_PAUSED_NEXT_ACTION
     if response.get('status') == 'error':
         if isinstance(message := response.get('message'), str):

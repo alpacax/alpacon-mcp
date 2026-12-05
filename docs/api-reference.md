@@ -444,6 +444,7 @@ Only a currently paused session adds
 pause stop guidance and `requires_human_approval: true`; an unavailable status is `null` and
 asks the agent to verify with `work_session_get`, without claiming the session is paused.
 A paused result also carries `work_session_paused_at` when the server supplies `paused_at`.
+Cancelled commands keep their cancellation guidance and any available pause metadata.
 If a true trigger's current status cannot be verified, its desktop alert says the session
 was paused and asks the person to check its current status, without claiming it is still paused.
 Session reads are reused only within one batch or history call, never across calls.

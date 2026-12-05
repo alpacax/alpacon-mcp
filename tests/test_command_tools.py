@@ -6628,6 +6628,36 @@ class TestWorkSessionPause:
         assert 'paused' in result['message']
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('session_status', ['paused', 'expired', None])
+    async def test_cancelled_command_keeps_its_result(
+        self, session_status, mock_http_client, mock_token_manager
+    ):
+        paused_at = self.session['paused_at']
+        self.session = (
+            {'status': session_status, 'paused_at': paused_at}
+            if session_status
+            else {'error': 'Forbidden', 'status_code': 403}
+        )
+
+        result = await self._check(
+            status='cancelled', denial_code='cancelled', work_session_paused=True
+        )
+
+        assert result['status'] == 'error'
+        assert result['message'] == 'Command was cancelled and did not run.'
+        assert result['next_action'] == (
+            'Tell the user. Do not resubmit it unless the user asks for '
+            'the command again.'
+        )
+        assert result['details']['status'] == 'cancelled'
+        assert 'requires_human_approval' not in result
+        assert result['work_session_paused'] is True
+        assert result['work_session_id'] == 'ws-1'
+        assert result['work_session_status'] == session_status
+        if session_status == 'paused':
+            assert result['work_session_paused_at'] == paused_at
+
+    @pytest.mark.asyncio
     async def test_the_hold_that_paused_the_session_says_so(
         self, mock_http_client, mock_token_manager
     ):
