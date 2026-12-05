@@ -72,6 +72,32 @@ jobs:
       env:
         PYTHONPATH: .
 
+  check-script-old-mawk:
+    # Debian 12 and Ubuntu 22.04 ship mawk 1.3.4 20200120, which prints integers past 2^31 in
+    # scientific notation; ubuntu-latest has a newer mawk, so the check script runs here too.
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: Run the check script tests on Debian 12 as a non-root user
+      env:
+        PYTHON_IMAGE: python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+        # Same uv as the Dockerfile; the hashes are PyPI's manylinux wheels for x86_64 and aarch64
+        UV_REQUIREMENT: >-
+          uv==0.13.2
+          --hash=sha256:87a83767ed1f8f90b4d7b19201ec265b52ab6ddf2bf1f2f93443b0be927e66c6
+          --hash=sha256:c39faf2bb5c99b6c72d9e59ca12cea7224ef1c92833b9d14edd8fb52eecf1a5e
+          --hash=sha256:99e5bcc7db23e6a912eb424ca27e708acaea0eebd39991361fd563d83e0befbf
+      run: |
+        docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e UV_REQUIREMENT -v "$PWD:/src" -w /src \
+          "$PYTHON_IMAGE" sh -ec '
+            awk -W version 2>&1 | grep "^mawk 1\.3\.4 2020"
+            echo "$UV_REQUIREMENT" > /tmp/uv-requirements.txt
+            python -m venv /tmp/uv && /tmp/uv/bin/pip install --quiet --only-binary=:all: --require-hashes -r /tmp/uv-requirements.txt
+            UV_PROJECT_ENVIRONMENT=/tmp/venv /tmp/uv/bin/uv sync --extra dev --locked --no-install-project --quiet
+            PYTHONPATH=. /tmp/venv/bin/python -m pytest -p no:cacheprovider tests/test_compromise_host_check.py -q'
+
   docker-build:
     # docker.yml builds only after a merge to main, so a broken Dockerfile would land first
     runs-on: ubuntu-latest
