@@ -627,7 +627,7 @@ class TestWebFtpDownloadFile:
                     f'the transfer command ended as {status}',
                     id=status,
                 )
-                for status in ('denied', 'rejected', 'stuck')
+                for status in ('denied', 'rejected', 'stuck', 'cancelled')
             ),
         ],
     )
@@ -1922,7 +1922,7 @@ class TestRemoteModeDownload:
         assert 'download_url' not in result
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('outcome', ['denied', 'rejected', 'stuck'])
+    @pytest.mark.parametrize('outcome', ['denied', 'rejected', 'stuck', 'cancelled'])
     async def test_remote_download_reports_a_host_command_that_never_ran(
         self, mock_http_client, mock_token_manager, outcome
     ):

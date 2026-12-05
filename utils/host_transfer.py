@@ -19,7 +19,7 @@ from utils.types import JsonValue
 from utils.webftp_shapes import TRANSFER_STATE
 
 #: Command statuses that mean it never ran and never will.
-COMMAND_NEVER_RAN = frozenset({'denied', 'rejected', 'stuck'})
+COMMAND_NEVER_RAN = frozenset({'denied', 'rejected', 'stuck', 'cancelled'})
 
 # The file_download and file_transfer token presets carry no command:read.
 _SCOPE_MISSING = 'api_token_scope_missing'
