@@ -294,16 +294,6 @@ RESOURCES: list[tuple[str, str, str]] = [
         'alpacon://iam/applications/{region}/{workspace}/{app_id}',
     ),
     (
-        'packages_system',
-        'package_tools.list_system_package_entries',
-        'alpacon://packages/system/{region}/{workspace}/{server_id}',
-    ),
-    (
-        'packages_python',
-        'package_tools.list_python_packages',
-        'alpacon://packages/python/{region}/{workspace}/{server_id}',
-    ),
-    (
         'acls_command',
         'security_tools.list_command_acls',
         'alpacon://acls/command/{region}/{workspace}',

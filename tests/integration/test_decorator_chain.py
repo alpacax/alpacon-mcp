@@ -6,6 +6,7 @@ import ast
 import base64
 import importlib
 import inspect
+import json
 import logging
 from http import HTTPStatus
 from types import FunctionType, ModuleType
@@ -15,7 +16,7 @@ import httpx
 import pytest
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import CallToolResult, InputRequiredResult
+from mcp.types import CallToolResult, InputRequiredResult, TextContent
 
 import utils.decorators as decorators
 from server import ALL_TOOL_MODULES, ALWAYS_ON_MODULES, TOOLS_PACKAGE, mcp
@@ -399,6 +400,644 @@ def _structured(result: CallToolResult | InputRequiredResult) -> ToolPayload:
         f'tool returned no structured content object: {type(result.structured_content)}'
     )
     return result.structured_content
+
+
+_REFUSAL_SERVER_ID = '550e8400-e29b-41d4-a716-446655440000'
+_ROLE_HINT = 'Your roles do not allow this action; it needs a role that covers it.'
+_ROLE_REFUSAL = {
+    'code': 'rbac_permission_required',
+    'gate': 'role',
+    'missing': 'role',
+    'hint': _ROLE_HINT,
+}
+_COMMAND_ARGUMENTS = {
+    'server_id': _REFUSAL_SERVER_ID,
+    'command': 'id',
+    'workspace': 'my-workspace',
+    'region': 'us1',
+}
+_COMMAND_FAILURE = {
+    'status': 'error',
+    'message': 'Command execution failed',
+    'server_id': _REFUSAL_SERVER_ID,
+    'region': 'us1',
+    'workspace': 'my-workspace',
+}
+_ROLE_FAILURE = {
+    **_COMMAND_FAILURE,
+    'message': f'Command execution failed. {_ROLE_HINT}',
+    'status_code': 403,
+    'gate': 'role',
+    'missing': 'role',
+    'hint': _ROLE_HINT,
+    'error_code': 'rbac_permission_required',
+}
+_PREDECESSOR = '0b9d2f4e-6c1a-4e8b-8f3d-7a2c5e9b1d04'
+_PREDECESSOR_PATH = '/api/events/commands/0b9d2f4e-6c1a-4e8b-8f3d-7a2c5e9b1d04/'
+_WAIT_STEP = {
+    'kind': 'wait_for_command',
+    'command': _PREDECESSOR,
+    'status_path': _PREDECESSOR_PATH,
+}
+_TYPED_REFUSAL = {
+    **_ROLE_REFUSAL,
+    'reason_class': 'execution_order',
+    'next_step': _WAIT_STEP,
+}
+_NEXT_TOOL_CALL = {
+    'tool': 'check_command_status',
+    'arguments': {
+        'command_id': _PREDECESSOR,
+        'workspace': 'my-workspace',
+        'region': 'us1',
+    },
+}
+
+
+def _assert_wire_result(
+    result: CallToolResult | InputRequiredResult, expected: ToolPayload
+) -> None:
+    assert isinstance(result, CallToolResult)
+    assert result.structured_content == expected
+    assert result.is_error is False
+    (content,) = result.content
+    assert isinstance(content, TextContent)
+    assert json.loads(content.text) == expected
+
+
+class TestCommandRefusalResults:
+    @pytest.mark.parametrize(
+        ('status', 'body', 'expected'),
+        [
+            (403, _ROLE_REFUSAL, _ROLE_FAILURE),
+            (418, None, {**_COMMAND_FAILURE, 'status_code': 418}),
+            (
+                403,
+                None,
+                {
+                    **_COMMAND_FAILURE,
+                    'status_code': 403,
+                    'recovery_hints': [
+                        "Check if the API token has 'command_execute' ACL permission.",
+                        'Use list_command_acls to view current permissions.',
+                        'Ask a workspace admin to grant command ACL via create_command_acl.',
+                        (
+                            'If command ACLs live on the command pre-approval ledger, a '
+                            'Command ACL admin grants it under Pre-approved commands on the '
+                            "service token's page in the web console."
+                        ),
+                    ],
+                    'related_tools': ['list_command_acls', 'create_command_acl'],
+                },
+            ),
+        ],
+        ids=['legacy-role-refusal', 'missing-envelope', 'legacy-403-hints'],
+    )
+    async def test_legacy_wire_goldens(
+        self,
+        status: int,
+        body: dict[str, str] | None,
+        expected: ToolPayload,
+        patched_http_client,
+        mock_token_for_integration,
+    ) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.method == 'POST'
+            assert request.url.path == '/api/events/commands/'
+            return httpx.Response(status, json=body)
+
+        patched_http_client.set_handler(handler)
+
+        result = await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS)
+
+        _assert_wire_result(result, expected)
+
+    async def test_rate_stop_preserves_backoff(
+        self, patched_http_client, mock_token_for_integration
+    ) -> None:
+        outcome = {'reason_class': 'rate', 'next_step': {'kind': 'stop'}}
+        requests: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request.method)
+            return httpx.Response(
+                429, json={'code': 'rate_limited', 'gate': 'rate', **outcome}
+            )
+
+        patched_http_client.set_handler(handler)
+        result = await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS)
+
+        _assert_wire_result(
+            result,
+            {
+                **_COMMAND_FAILURE,
+                'status_code': 429,
+                'error_code': 'rate_limited',
+                'gate': 'rate',
+                'recovery_hints': [
+                    'Too many requests. Wait a few seconds before retrying.',
+                ],
+                **outcome,
+            },
+        )
+        assert requests == ['POST']
+
+    @pytest.mark.parametrize('kind', ['ask_human', 'stop'])
+    async def test_forbidden_step_keeps_role_guidance(
+        self, kind: str, patched_http_client, mock_token_for_integration
+    ) -> None:
+        outcome = {'reason_class': 'role', 'next_step': {'kind': kind}}
+        patched_http_client.set_handler(
+            lambda _: httpx.Response(403, json={**_ROLE_REFUSAL, **outcome})
+        )
+
+        result = await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS)
+
+        _assert_wire_result(result, {**_ROLE_FAILURE, **outcome})
+
+    @pytest.mark.parametrize(
+        ('reason_class', 'step', 'expected'),
+        [
+            ('execution_order', None, {'reason_class': 'execution_order'}),
+            (None, _WAIT_STEP, {'next_step': _WAIT_STEP}),
+            ('a' * 65, _WAIT_STEP, {'next_step': _WAIT_STEP}),
+            (
+                'execution_order',
+                {'kind': 'wrong-canary'},
+                {'reason_class': 'execution_order'},
+            ),
+            (
+                'future_order',
+                {'kind': 'use_file_exec', 'rule_body': 'nested-canary'},
+                {
+                    'reason_class': 'future_order',
+                    'next_step': {'kind': 'use_file_exec'},
+                },
+            ),
+            *[
+                (
+                    'execution_order',
+                    {**_WAIT_STEP, **replacement},
+                    {
+                        'reason_class': 'execution_order',
+                        'next_step': {'kind': 'wait_for_command'},
+                    },
+                )
+                for replacement in (
+                    {'command': _PREDECESSOR.upper()},
+                    {'command': _PREDECESSOR.replace('-', '')},
+                    {'command': ['nested-canary']},
+                    {'status_path': f'https://example.invalid{_PREDECESSOR_PATH}'},
+                    {'status_path': f'//example.invalid{_PREDECESSOR_PATH}'},
+                    {'status_path': f'{_PREDECESSOR_PATH}?secret=nested-canary'},
+                    {'status_path': f'{_PREDECESSOR_PATH}#nested-canary'},
+                    {'status_path': f'/api/events/commands/../{_PREDECESSOR}/'},
+                    {'status_path': _PREDECESSOR_PATH.replace('0b9', '%30b9')},
+                    {'status_path': _PREDECESSOR_PATH.removesuffix('/')},
+                    {
+                        'status_path': '/api/events/commands/5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60/'
+                    },
+                    {'status_path': None},
+                )
+            ],
+        ],
+    )
+    async def test_unknown_and_partial_outcomes_have_no_invented_call(
+        self,
+        reason_class: object,
+        step: object,
+        expected: ToolPayload,
+        patched_http_client,
+        mock_token_for_integration,
+    ) -> None:
+        body: ToolPayload = {**_ROLE_REFUSAL}
+        if reason_class is not None:
+            body['reason_class'] = reason_class
+        if step is not None:
+            body['next_step'] = step
+        patched_http_client.set_handler(lambda _: httpx.Response(403, json=body))
+
+        result = await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS)
+
+        _assert_wire_result(result, {**_ROLE_FAILURE, **expected})
+
+    @pytest.mark.parametrize('status', [400, 404, 418])
+    async def test_other_statuses_do_not_project_outcomes(
+        self, status: int, patched_http_client, mock_token_for_integration
+    ) -> None:
+        patched_http_client.set_handler(
+            lambda _: httpx.Response(status, json=_TYPED_REFUSAL)
+        )
+
+        result = await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS)
+
+        _assert_wire_result(result, {**_ROLE_FAILURE, 'status_code': status})
+
+    async def test_auth_refusal_keeps_the_existing_401_result(
+        self, patched_http_client, mock_token_for_integration
+    ) -> None:
+        patched_http_client.set_handler(
+            lambda _: httpx.Response(401, json={'code': 'auth_ip_not_allowed'})
+        )
+
+        result = await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS)
+
+        _assert_wire_result(
+            result,
+            {
+                **_COMMAND_FAILURE,
+                'status_code': 401,
+                'related_tools': ['list_workspaces'],
+                'recovery_hints': [
+                    'API token may be expired or invalid.',
+                    'Re-run setup to refresh your token: uvx alpacon-mcp setup',
+                ],
+            },
+        )
+
+    async def test_unavailable_tool_leaves_safe_metadata(
+        self, patched_http_client, mock_token_for_integration
+    ) -> None:
+        patched_http_client.set_handler(
+            lambda _: httpx.Response(403, json=_TYPED_REFUSAL)
+        )
+        get_tool = mcp._tool_manager.get_tool
+        with patch.object(
+            mcp._tool_manager,
+            'get_tool',
+            side_effect=lambda name: (
+                None if name == 'check_command_status' else get_tool(name)
+            ),
+        ):
+            result = await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS)
+
+        _assert_wire_result(
+            result,
+            {
+                **_ROLE_FAILURE,
+                'reason_class': 'execution_order',
+                'next_step': _WAIT_STEP,
+            },
+        )
+
+    async def test_resolved_region_must_fit_the_status_tool_schema(
+        self, patched_http_client, mock_token_for_integration, mock_region_auto_detect
+    ) -> None:
+        mock_region_auto_detect.find_region_for_workspace.return_value = 'dev'
+        patched_http_client.set_handler(
+            lambda _: httpx.Response(403, json=_TYPED_REFUSAL)
+        )
+        arguments = {k: v for k, v in _COMMAND_ARGUMENTS.items() if k != 'region'}
+
+        result = await mcp.call_tool('execute_command', arguments)
+
+        _assert_wire_result(
+            result,
+            {
+                **_ROLE_FAILURE,
+                'region': 'dev',
+                'reason_class': 'execution_order',
+                'next_step': _WAIT_STEP,
+            },
+        )
+
+    async def test_explicit_call_tool_result_keeps_its_typed_action(self) -> None:
+        body = {
+            **_COMMAND_FAILURE,
+            'status_code': 403,
+            'next_tool_call': _NEXT_TOOL_CALL,
+        }
+
+        @decorators.with_error_handling
+        async def return_result() -> CallToolResult:
+            return CallToolResult(
+                content=[TextContent(type='text', text=json.dumps(body))],
+                structured_content=body,
+            )
+
+        server: MCPServer[None] = MCPServer('explicit-result-test')
+        server.tool(name='explicit_result')(return_result)
+        _assert_wire_result(await server.call_tool('explicit_result', {}), body)
+
+    @pytest.mark.parametrize('reason_class', ['execution_order', 'future_order'])
+    async def test_wait_step_is_callable_via_registered_tool(
+        self,
+        reason_class: str,
+        patched_http_client,
+        mock_token_for_integration,
+        mock_region_auto_detect,
+    ) -> None:
+        requests: list[tuple[str, str]] = []
+        mock_region_auto_detect.find_region_for_workspace.return_value = 'us1'
+        refusal = {
+            **_TYPED_REFUSAL,
+            'reason_class': reason_class,
+            'rule': 'rule-canary',
+            'next_step': {
+                **_WAIT_STEP,
+                'rule_body': 'nested-canary',
+                'tool': 'execute_command',
+                'arguments': {'workspace': 'wrong', 'region': 'ap1'},
+            },
+        }
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.host == 'my-workspace.us1.alpacon.io'
+            assert request.headers['authorization'] == 'token=integration-test-token'
+            requests.append((request.method, request.url.path))
+            match len(requests):
+                case 1:
+                    return httpx.Response(403, json=refusal)
+                case 2:
+                    return httpx.Response(200, json={'status': 'running'})
+                case _:
+                    return httpx.Response(403, json={'code': 'permission_denied'})
+
+        patched_http_client.set_handler(handler)
+        arguments = {k: v for k, v in _COMMAND_ARGUMENTS.items() if k != 'region'}
+        result = await mcp.call_tool('execute_command', arguments)
+
+        _assert_wire_result(
+            result,
+            {
+                **_ROLE_FAILURE,
+                'reason_class': reason_class,
+                'next_step': _WAIT_STEP,
+                'next_tool_call': _NEXT_TOOL_CALL,
+            },
+        )
+        call = _structured(result)['next_tool_call']
+        assert isinstance(call, dict)
+        running = _structured(await mcp.call_tool(call['tool'], call['arguments']))
+        denied = _structured(await mcp.call_tool(call['tool'], call['arguments']))
+        assert running['data'] == {'status': 'running'}
+        assert denied['status_code'] == 403
+        assert denied['command_id'] == _PREDECESSOR
+        assert 'next_tool_call' not in denied
+        assert requests == [
+            ('POST', '/api/events/commands/'),
+            ('GET', _PREDECESSOR_PATH),
+            ('GET', _PREDECESSOR_PATH),
+        ]
+
+    @pytest.mark.parametrize('tool', ['execute_command', 'state_command_purpose'])
+    async def test_poll_refusal_never_echoes_raw_body(
+        self, tool: str, patched_http_client, mock_token_for_integration
+    ) -> None:
+        submitted = '5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60'
+        detail = f'/api/events/commands/{submitted}/'
+        requests: list[tuple[str, str]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append((request.method, request.url.path))
+            if request.method == 'POST':
+                return httpx.Response(200, json={'id': submitted})
+            return httpx.Response(
+                403,
+                json={
+                    **_TYPED_REFUSAL,
+                    'rule': 'rule-canary',
+                    'next_step': {**_WAIT_STEP, 'rule_body': 'nested-canary'},
+                },
+            )
+
+        patched_http_client.set_handler(handler)
+        arguments = (
+            _COMMAND_ARGUMENTS
+            if tool == 'execute_command'
+            else {
+                'command_id': submitted,
+                'purpose': 'Check the user',
+                'workspace': 'my-workspace',
+                'region': 'us1',
+            }
+        )
+        result = await mcp.call_tool(tool, arguments)
+
+        body = _structured(result)
+        assert body['status'] == 'error'
+        assert body['command_id'] == submitted
+        assert body['next_tool_call'] == _NEXT_TOOL_CALL
+        assert body['next_step'] == _WAIT_STEP
+        assert 'details' not in body
+        assert 'canary' not in json.dumps(body)
+        _assert_wire_result(result, body)
+        post = (
+            '/api/events/commands/'
+            if tool == 'execute_command'
+            else f'{detail}purpose/'
+        )
+        assert requests == [('POST', post), ('GET', detail)]
+
+    @pytest.mark.parametrize('status', [403, 429])
+    async def test_partial_poll_refusal_points_only_to_the_accepted_command(
+        self, status: int, patched_http_client, mock_token_for_integration
+    ) -> None:
+        requests: list[tuple[str, str]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append((request.method, request.url.path))
+            if request.method == 'POST':
+                return httpx.Response(200, json={'id': _PREDECESSOR})
+            code = 'rate_limited' if status == 429 else 'permission_denied'
+            return httpx.Response(
+                status, json={'code': code, 'reason_class': 'execution_order'}
+            )
+
+        patched_http_client.set_handler(handler)
+        result = _structured(await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS))
+
+        assert result['status_code'] == status
+        assert result['command_id'] == _PREDECESSOR
+        assert result['reason_class'] == 'execution_order'
+        assert 'next_tool_call' not in result
+        delay = ['Wait a few seconds before checking status.'] if status == 429 else []
+        assert result['recovery_hints'] == [
+            *delay,
+            (
+                'Use check_command_status with this command_id to read the accepted command. '
+                'Do not resubmit the command.'
+            ),
+        ]
+        assert requests == [
+            ('POST', '/api/events/commands/'),
+            ('GET', _PREDECESSOR_PATH),
+        ]
+
+    @pytest.mark.parametrize('status', [403, 404])
+    @pytest.mark.parametrize('variant', ['legacy', 'unknown', 'duplicate'])
+    async def test_legacy_poll_refusal_keeps_its_documented_fields(
+        self, status: int, variant: str, patched_http_client, mock_token_for_integration
+    ) -> None:
+        body = {**_ROLE_REFUSAL}
+        if variant == 'unknown':
+            body['rule'] = 'rule-canary'
+        wire_body = json.dumps(body, indent=2)
+        if variant == 'duplicate':
+            wire_body = '{"hint":"rule-canary",' + wire_body[1:]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == 'POST':
+                return httpx.Response(200, json={'id': _PREDECESSOR})
+            return httpx.Response(status, content=wire_body)
+
+        patched_http_client.set_handler(handler)
+        result = await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS)
+
+        structured = _structured(result)
+        assert structured['status'] == 'error'
+        assert structured['message'] == 'Failed to poll command result: HTTP Error'
+        assert structured['command_id'] == _PREDECESSOR
+        assert 'next_tool_call' not in structured
+        details = structured['details']
+        assert isinstance(details, dict)
+        assert json.loads(details['response']) == _ROLE_REFUSAL
+        assert 'rule-canary' not in details['response']
+        if variant == 'legacy':
+            assert details['response'] == wire_body
+        _assert_wire_result(result, structured)
+
+    @pytest.mark.parametrize(
+        ('status', 'code_fields', 'expected_code_fields'),
+        [
+            (400, {'code': 'invalid_request'}, {'code': 'invalid_request'}),
+            (400, {}, {}),
+            (400, {'code': ''}, {}),
+            (400, {'code': ['invalid']}, {}),
+            (302, {}, {}),
+        ],
+        ids=['coded', 'missing-code', 'empty-code', 'non-string-code', 'redirect'],
+    )
+    async def test_non_refusal_poll_keeps_filtered_legacy_details(
+        self,
+        status: int,
+        code_fields,
+        expected_code_fields,
+        patched_http_client,
+        mock_token_for_integration,
+    ) -> None:
+        documented_fields = {'hint': 'Invalid poll request.'}
+        requests: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request.method)
+            if request.method == 'POST':
+                return httpx.Response(200, json={'id': _PREDECESSOR})
+            assert request.url.path == _PREDECESSOR_PATH
+            return httpx.Response(
+                status,
+                json={
+                    **code_fields,
+                    **documented_fields,
+                    'reason_class': 'execution_order',
+                    'next_step': _WAIT_STEP,
+                    'extra': 'unrecognized-field',
+                },
+            )
+
+        patched_http_client.set_handler(handler)
+        result = await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS)
+
+        body = _structured(result)
+        assert body['status'] == 'error'
+        assert body['message'] == 'Failed to poll command result: HTTP Error'
+        assert body['command_id'] == _PREDECESSOR
+        assert {'reason_class', 'next_step', 'next_tool_call'}.isdisjoint(body)
+        details = body['details']
+        assert isinstance(details, dict)
+        assert details['status_code'] == status
+        assert json.loads(details['response']) == {
+            **expected_code_fields,
+            **documented_fields,
+        }
+        _assert_wire_result(result, body)
+        assert requests == ['POST', 'GET']
+
+    async def test_refused_file_submission_preserves_its_action(
+        self, patched_http_client, mock_token_for_integration
+    ) -> None:
+        requests: list[tuple[str, str]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append((request.method, request.url.path))
+            return httpx.Response(
+                429, json=_TYPED_REFUSAL, headers={'Retry-After': '10'}
+            )
+
+        patched_http_client.set_handler(handler)
+        result = _structured(
+            await mcp.call_tool(
+                'execute_file',
+                {
+                    'workspace': 'my-workspace',
+                    'region': 'us1',
+                    'server_id': _REFUSAL_SERVER_ID,
+                    'path': '/tmp/example.sh',
+                    'content': 'id\n',
+                },
+            )
+        )
+
+        assert result['status'] == 'error'
+        assert result['status_code'] == 429
+        assert result['next_tool_call'] == _NEXT_TOOL_CALL
+        assert 'retry_after' not in result
+        assert requests == [('POST', '/api/events/commands/')]
+
+    @pytest.mark.parametrize('parallel', [True, False])
+    async def test_refusal_is_bound_to_its_batch_target(
+        self, parallel: bool, patched_http_client, mock_token_for_integration
+    ) -> None:
+        second_server = '550e8400-e29b-41d4-a716-446655440001'
+        second_predecessor = '5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60'
+        requests: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.method == 'POST'
+            assert request.url.path == '/api/events/commands/'
+            server = json.loads(request.content)['server']
+            requests.append(server)
+            return httpx.Response(
+                403,
+                json=_TYPED_REFUSAL
+                if server == _REFUSAL_SERVER_ID
+                else {
+                    **_TYPED_REFUSAL,
+                    'next_step': {
+                        'kind': 'wait_for_command',
+                        'command': second_predecessor,
+                        'status_path': '/api/events/commands/5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60/',
+                    },
+                },
+            )
+
+        patched_http_client.set_handler(handler)
+        arguments = {k: v for k, v in _COMMAND_ARGUMENTS.items() if k != 'server_id'}
+        result = _structured(
+            await mcp.call_tool(
+                'execute_command_multi_server',
+                {
+                    **arguments,
+                    'server_ids': [_REFUSAL_SERVER_ID, second_server],
+                    'parallel': parallel,
+                },
+            )
+        )
+
+        assert result['status'] == 'success'
+        assert result['failed_count'] == 2
+        entries = result['deploy_shell_results']
+        assert isinstance(entries, dict)
+        assert entries[_REFUSAL_SERVER_ID]['next_tool_call'] == _NEXT_TOOL_CALL
+        assert entries[second_server]['next_tool_call'] == {
+            'tool': 'check_command_status',
+            'arguments': {
+                'command_id': second_predecessor,
+                'workspace': 'my-workspace',
+                'region': 'us1',
+            },
+        }
+        assert sorted(requests) == [_REFUSAL_SERVER_ID, second_server]
 
 
 class TestPublishedSchema:

@@ -453,6 +453,16 @@ or expires (`completed`, `revoked`, `expired`, `rejected` or `cancelled`).
 A terminal session's historical approval-pending command returns a read-success envelope
 with its original command state in `data`, rather than claiming approval is still pending.
 
+**Typed refusals.** A server that issues a reason may include `reason_class` and
+`next_step` in a refused command operation. When the reason and `wait_for_command`
+step are valid and the status tool accepts the original target, `next_tool_call`
+gives `check_command_status` and its `command_id`, `workspace`, and `region`
+arguments. The ID identifies the earlier command named by the refusal.
+The read uses your existing access. It makes no changes and does not imply that
+the refused submission will run. An incomplete or unsupported step keeps the
+existing hint-based guidance. Batch results report the step on the affected server
+entry. Servers that omit these fields return the existing response shapes.
+
 ### `execute_command`
 Execute a command on a server and wait for the result, or with `wait: false` return its `command_id` at once.
 
@@ -1190,15 +1200,6 @@ A Work Session analysis's `work_session_detail.servers` names only the servers t
 
 ---
 
-## 📦 Package tools
-
-- `list_system_package_entries`: `server_id`, `workspace`, `region` (`ap1` or `us1`, optional), `page`, `page_size`
-- `install_system_package`: `server_id`, `package_name`, `workspace`, `version` (optional), `region` (`ap1` or `us1`, optional)
-- `remove_system_package`: `entry_id`, `workspace`, `region` (`ap1` or `us1`, optional)
-- `list_python_packages` / `install_python_package` / `remove_python_package`: same shape, via pip
-
----
-
 ## 📜 Certificate tools
 
 **Authorities:** `list_certificate_authorities`, `create_certificate_authority` (`name`, `domain`, `organization`, `server_id`, `root_valid_days`, `default_valid_days`, `max_valid_days`, `key_algorithm` (`rsa` or `ecdsa`), `key_size` (2048 or 4096 for RSA, 256 or 384 for ECDSA), `install`), `get_certificate_authority`, `update_certificate_authority` (`default_valid_days`, `max_valid_days`), `delete_certificate_authority` (only a CA that has never received a sign request; otherwise the server answers 400 with `cert_authority_cannot_be_deleted` and keeps the CA and its sign requests, certificates, and revoke requests. Retiring such a CA means removing its whole host with `unregister_server`, which takes the host out of the workspace, so do it only when the host itself is to be retired; a still-connected host needs `auto=True`, which also removes its Alpamon agent. Once the host is gone the CA leaves the list and takes no new sign requests; requests already pending are not cancelled).
@@ -1340,7 +1341,7 @@ Most read tools are also exposed as read-only MCP resources under the `alpacon:/
 - `alpacon://iam/{users|groups|memberships|applications}/{region}/{workspace}`
 - `alpacon://work-sessions/...`, `alpacon://approvals/...`, `alpacon://sudo-policies/...`
 - `alpacon://audit/{activity|server-logs|webftp-logs|session-analyses}/{region}/{workspace}`
-- `alpacon://certs/...`, `alpacon://tokens/...`, `alpacon://webhooks/...`, `alpacon://event-subscriptions/...`, `alpacon://acls/{command|server|file}/...`, `alpacon://webftp/{sessions|uploads|downloads}/...`, `alpacon://packages/{system|python}/...`, `alpacon://events/...`, `alpacon://commands/...`, `alpacon://registration-tokens/...`
+- `alpacon://certs/...`, `alpacon://tokens/...`, `alpacon://webhooks/...`, `alpacon://event-subscriptions/...`, `alpacon://acls/{command|server|file}/...`, `alpacon://webftp/{sessions|uploads|downloads}/...`, `alpacon://events/...`, `alpacon://commands/...`, `alpacon://registration-tokens/...`
 - `alpacon://workspaces`, `alpacon://workspaces/{region}`, `alpacon://current-user/{region}/{workspace}`
 - `alpacon://workspace-settings/{access-control|security|mfa-methods|preferences}/{region}/{workspace}`
 
@@ -1392,7 +1393,7 @@ A server `hint` is appended to `message` and replaces every local hint: the per-
 
 When the MCP server runs locally over stdio, a command or file-transfer refusal raises `Alpacon: command denied` or `Alpacon: file transfer denied`, a result awaiting human approval raises `Alpacon: approval pending` (`Alpacon: confirmation pending` when its `approval_lane` is `assignee`, with a body that reads `<command> needs your own confirmation.`, names the session, and says `Confirm or reject it in the Alpacon web console.`, followed by the console link, under the same rate limit), and a refusal with code `session_paused`, or a command result marked `work_session_paused: true` or carrying the denial code `session_paused` or `superseded_by_pause` whose current Work Session is still paused, raises `Alpacon: session paused`; reading a paused session's status does not. A denial alone does not indicate a paused session. Approvals and session recovery still require a human; the notification does not grant access or retry an operation. `explain_approval_decision` only explains how a human decides and never notifies. Sudo policy requests are described as sudo policy requests waiting for approval, rather than Work Session waits.
 
-Refusal notifications are limited to `execute_command`, `execute_command_multi_server`, `execute_file`, `check_command_status`, `state_command_purpose`, `webftp_upload_file`, `webftp_upload_content`, `webftp_download_file`, `webftp_bulk_upload`, `webftp_bulk_download`, `restart_agent`, `upgrade_agent`, `install_pam`, `update_information`, `install_system_package`, `remove_system_package`, `install_python_package`, and `remove_python_package` (`DENIAL_TOOLS` in `utils/local_signal.py`), and the gates `server_reach`, `command_preapproval`, `command_acl`, `file_acl`, `risk`, `approval`, `sudo`, `work_session`, and `block`. Approval expiry, cancellation or rule change, authentication and MFA errors, and missing presence, role, token scope, or authentication do not raise refusal notifications. Reading history through a `list_*` tool never notifies, including entries with sudo approval guidance. A pending `sudo_denial` read through `check_command_status`, `execute_command`, `execute_command_multi_server`, `execute_file`, or `state_command_purpose` does notify.
+Refusal notifications are limited to `execute_command`, `execute_command_multi_server`, `execute_file`, `check_command_status`, `state_command_purpose`, `webftp_upload_file`, `webftp_upload_content`, `webftp_download_file`, `webftp_bulk_upload`, `webftp_bulk_download`, `restart_agent`, `upgrade_agent`, `install_pam`, and `update_information` (`DENIAL_TOOLS` in `utils/local_signal.py`), and the gates `server_reach`, `command_preapproval`, `command_acl`, `file_acl`, `risk`, `approval`, `sudo`, `work_session`, and `block`. Approval expiry, cancellation or rule change, authentication and MFA errors, and missing presence, role, token scope, or authentication do not raise refusal notifications. Reading history through a `list_*` tool never notifies, including entries with sudo approval guidance. A pending `sudo_denial` read through `check_command_status`, `execute_command`, `execute_command_multi_server`, `execute_file`, or `state_command_purpose` does notify.
 
 Notifications contain only the event kind, command's first word with its path stripped, server name when already available, OS account, gate, Work Session id, approval or recovery guidance, folded-event count, and validated console link when it fits. The Work Session title and command arguments are never shown. The account must match `[a-z_][a-z0-9_.-]{0,31}\$?`; a server-provided username takes precedence over the tool argument. A first word containing a quote or backslash is omitted; the notification still identifies a command or file transfer correctly.
 

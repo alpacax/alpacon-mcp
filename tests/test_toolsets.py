@@ -59,6 +59,17 @@ class TestResolveToolsets:
         assert 'servers' in str(exc.value)  # selectable toolset listed
         assert 'health' in str(exc.value)  # always-on names listed as valid too
 
+    @pytest.mark.parametrize(
+        'selection', ['packages', 'servers,packages', 'all,packages']
+    )
+    def test_removed_packages_toolset_fails_startup_validation(
+        self, selection: str
+    ) -> None:
+        with pytest.raises(
+            server.ToolsetError, match=r'^Unknown toolset\(s\): packages\.'
+        ):
+            server.resolve_toolsets(selection)
+
     def test_names_are_case_insensitive(self):
         assert server.resolve_toolsets('Servers, METRICS') == {
             'server_tools',
