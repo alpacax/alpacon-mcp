@@ -151,7 +151,7 @@ async def test_a_non_object_poll_is_a_failure(mock_http_client, fake_clock, wait
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('status', ['denied', 'rejected', 'stuck'])
+@pytest.mark.parametrize('status', ['denied', 'rejected', 'stuck', 'cancelled'])
 async def test_a_command_that_never_ran_fails_at_once(
     mock_http_client, fake_clock, status
 ):

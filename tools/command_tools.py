@@ -1942,7 +1942,7 @@ _COMMAND_IN_PROGRESS = frozenset(
 )
 #: Not 'stuck': the server shows it after 10 minutes without a report, yet the
 #: command may still finish, so reading it as a failure invites a rerun.
-_COMMAND_REFUSED = frozenset({'denied', 'rejected'})
+_COMMAND_REFUSED = frozenset({'denied', 'rejected', 'cancelled'})
 
 
 async def _current_work_session(
@@ -2030,6 +2030,11 @@ async def _attach_work_session_pause(
         response['work_session_id'] = session_id
     status = _work_session_status(session)
     response['work_session_status'] = status
+    if status == 'paused' and isinstance(session, dict):
+        if isinstance(paused_at := session.get('paused_at'), str):
+            response['work_session_paused_at'] = paused_at
+    if result.get('status') == 'cancelled':
+        return
     if status != 'paused':
         if status in ('completed', 'revoked', 'expired', 'rejected', 'cancelled'):
             response['message'] = f'The Work Session is {status}; it cannot resume.'
@@ -2057,10 +2062,6 @@ async def _attach_work_session_pause(
                 )
         return
     response['requires_human_approval'] = True
-    if isinstance(session, dict) and isinstance(
-        paused_at := session.get('paused_at'), str
-    ):
-        response['work_session_paused_at'] = paused_at
     response['next_action'] = WORK_SESSION_PAUSED_NEXT_ACTION
     if response.get('status') == 'error':
         if isinstance(message := response.get('message'), str):
@@ -2225,6 +2226,21 @@ def _settled_row_response(
                 stdin_fed=stdin_fed,
             )
             return remember_console_link(response, result)
+
+        # A person cancelled it before delivery; the server keeps the row.
+        case 'cancelled':
+            return error_response(
+                'Command was cancelled and did not run.',
+                next_action=(
+                    'Tell the user. Do not resubmit it unless the user asks for '
+                    'the command again.'
+                ),
+                command_id=command_id,
+                region=region,
+                workspace=workspace,
+                details=result,
+                **echo,
+            )
 
         # Refused commands never run, so fail fast instead of polling.
         case str() if status in _COMMAND_REFUSED:
