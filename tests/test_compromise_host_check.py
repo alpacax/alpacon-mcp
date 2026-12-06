@@ -3760,6 +3760,94 @@ def test_inspect_never_queries_a_protected_journal(
     assert not calls.exists()
 
 
+@pytest.mark.parametrize(
+    'journal',
+    [
+        'var/log/journal/0abc/system.journal',
+        'var/log/journal/0abc/.system.journal~',
+        'var/log/journal/.user.journal',
+    ],
+)
+@pytest.mark.parametrize(
+    'target', ['/etc/cron.d/beacon', '/home/alice/.ssh/authorized_keys']
+)
+def test_inspect_never_queries_a_journal_hard_linked_while_a_secret_is_a_directory(
+    tmp_path: Path, shell: str, target: str, journal: str
+):
+    calls = tmp_path / 'journalctl.log'
+    result = _inspect_host(
+        tmp_path,
+        shell,
+        f'inspect={target}',
+        'protect=/srv/vault',
+        files={'srv/vault/key': 'secret\n'},
+        links={journal: 'srv/vault/key'},
+        fakes={'journalctl': 'printf x >> "$JOURNAL_LOG"\n' + JOURNALCTL},
+        JOURNAL_LOG=str(calls),
+    )
+
+    assert result.records('journal') == []
+    assert result.records('key_login') == []
+    assert f'unknown kind=inspect path={target} reason=secret-overlap' in result.lines
+    assert not calls.exists()
+
+
+def test_inspect_queries_the_journal_while_an_unrelated_directory_is_protected(
+    tmp_path: Path, shell: str
+):
+    calls = tmp_path / 'journalctl.log'
+    result = _inspect_host(
+        tmp_path,
+        shell,
+        'inspect=/etc/cron.d/beacon',
+        'protect=/srv/vault',
+        files={
+            'srv/vault/key': 'secret\n',
+            'srv/backup/system.journal.bak': 'copy\n',
+            'var/log/journal/0abc/system.journal': 'journal\n',
+        },
+        links={
+            'var/log/journal/0abc/system.journal.bak': 'srv/backup/system.journal.bak'
+        },
+        fakes={'journalctl': 'printf x >> "$JOURNAL_LOG"\n' + JOURNALCTL},
+        JOURNAL_LOG=str(calls),
+    )
+
+    assert len(result.records('journal')) == 1
+    assert 'reason=secret-overlap' not in '\n'.join(result.lines)
+    assert calls.exists()
+
+
+@pytest.mark.parametrize('link', ['var/log/journal/0abc', 'var/log/journal/0abc/sub'])
+def test_inspect_never_lists_a_protected_directory_linked_from_the_journal(
+    tmp_path: Path, shell: str, link: str
+):
+    _skip_unless_reads_set_atime(tmp_path)
+    calls = tmp_path / 'journalctl.log'
+    root = _host_tree(tmp_path)
+    _write(root, 'srv/vault/key', 'secret\n')
+    (root / link).parent.mkdir(parents=True, exist_ok=True)
+    (root / link).symlink_to(root / 'srv/vault')
+    atime = _age_atime(root / 'srv/vault')
+
+    result = _inspect_host(
+        tmp_path,
+        shell,
+        'inspect=/etc/cron.d/beacon',
+        'protect=/srv/vault',
+        fakes={'journalctl': 'printf x >> "$JOURNAL_LOG"\n' + JOURNALCTL},
+        JOURNAL_LOG=str(calls),
+    )
+
+    assert result.records('journal') == []
+    assert (
+        'unknown kind=inspect path=/etc/cron.d/beacon reason=secret-overlap'
+        in result.lines
+    )
+    assert not calls.exists()
+    assert (root / 'srv/vault').stat().st_atime_ns == atime
+
+
 def test_a_directory_secret_is_never_listed_or_read(tmp_path: Path, shell: str):
     _skip_unless_reads_set_atime(tmp_path)
     root = _host_tree(tmp_path)
