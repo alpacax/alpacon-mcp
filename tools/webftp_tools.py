@@ -205,8 +205,9 @@ class _HostDownload(NamedTuple):  # a download the server handed to the host
 def _no_upload_url(request: TransferRequest) -> ToolErrorResponse:
     """The create response carried no upload URL, so no bytes were sent.
 
-    The server withholds the URL from a token that holds neither
-    ``uploaded_file:upload`` nor ``uploaded_file:bulk_upload``.
+    An upcoming Alpacon server release withholds the URL from a token that
+    holds neither ``uploaded_file:upload`` nor ``uploaded_file:bulk_upload``;
+    current servers always return it.
     """
     return error_response(
         'Upload request created, but the server returned no upload_url, so no '

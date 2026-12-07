@@ -344,8 +344,9 @@ class TestWebFtpUploadFile:
     async def test_upload_file_without_upload_url_is_an_error(
         self, mock_http_client, mock_token_manager, upload_url
     ):
-        # The server leaves upload_url null for a token without an upload scope;
-        # the create request carries no bytes, so nothing reached the server.
+        # An upcoming server release leaves upload_url null for a token without
+        # an upload scope; the create request carries no bytes, so nothing
+        # reached the server.
         with patch.object(Path, 'read_bytes', return_value=b'test file content'):
             mock_http_client.post.return_value = {
                 'id': 'upload-123',
