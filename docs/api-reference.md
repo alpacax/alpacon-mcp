@@ -780,7 +780,7 @@ Get list of WebFTP sessions.
 ### `webftp_upload_file`
 Upload a local file to a server using S3 presigned URLs.
 
-A create response with no upload URL returns an error with `upload_id` and sends no file content. Current Alpacon servers always return the URL; an upcoming server release withholds it from a token that lacks the WebFTP upload scope.
+A create response with no upload URL returns an error with `upload_id` and sends no file content. Current Alpacon servers always return the URL; an upcoming server release withholds it from a token that holds neither `uploaded_file:upload` nor `uploaded_file:bulk_upload`.
 
 **Parameters:**
 - `server_id` (string): Server UUID
