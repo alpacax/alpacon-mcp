@@ -783,6 +783,8 @@ Get list of WebFTP sessions.
 ### `webftp_upload_file`
 Upload a local file to a server using S3 presigned URLs.
 
+A create response with no upload URL returns an error with `upload_id` and sends no file content. Current Alpacon servers always return the URL; an upcoming server release withholds it from a token that holds neither `uploaded_file:upload` nor `uploaded_file:bulk_upload`.
+
 **Parameters:**
 - `server_id` (string): Server UUID
 - `local_file_path` (string): Absolute path to local file
@@ -815,6 +817,8 @@ A scoped API or service token without `command:read` (the `file_download` and `f
 
 ### `webftp_upload_content`
 Upload base64-encoded bytes as a file, with no local file on disk. Useful in hosted mode, where the server has no access to your filesystem.
+
+Like `webftp_upload_file`, a create response with no upload URL returns an error with `upload_id`.
 
 On streamable-http, `file_content` is capped at 3 MiB of decoded (original) file bytes—base64 inflates bytes 4/3x, so the encoded string is larger. A file over this limit gets a tool error naming the limit and the size sent; use `webftp_upload_file` in local mode instead. A request far larger than that never reaches the tool at all—MCP SDK 2.x caps the streamable-http request body itself, and an oversized request fails as a plain-text HTTP 413 before any MCP error is produced. This limit is a stopgap around that SDK change; the upload path's design is being reconsidered in #275. Under stdio, no such request-body cap exists, so this tool imposes none either.
 

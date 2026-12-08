@@ -202,6 +202,21 @@ class _HostDownload(NamedTuple):  # a download the server handed to the host
     command_id: str
 
 
+def _no_upload_url(request: TransferRequest) -> ToolErrorResponse:
+    """The create response carried no upload URL, so no bytes were sent.
+
+    An upcoming Alpacon server release withholds the URL from a token that
+    holds neither ``uploaded_file:upload`` nor ``uploaded_file:bulk_upload``;
+    current servers always return it.
+    """
+    return error_response(
+        'Upload request created, but the server returned no upload_url, so no '
+        'file content was sent. The token most likely lacks the '
+        'uploaded_file:upload scope.',
+        upload_id=request.get('id'),
+    )
+
+
 def _download_failed(reason: str, *, file_id: str) -> ToolErrorResponse:
     return error_response(
         f'Server failed to process download: {reason}',
@@ -533,50 +548,42 @@ async def webftp_upload_file(
         return http_err
 
     request = validate_response(TRANSFER_REQUEST, result)
-    if upload_url := request.get('upload_url'):
-        err = await _upload_bytes_to_s3(upload_url, file_content)
-        if err:
-            return error_response(err, upload_url=upload_url)
+    upload_url = request.get('upload_url')
+    if not upload_url:
+        return _no_upload_url(request)
+    err = await _upload_bytes_to_s3(upload_url, file_content)
+    if err:
+        return error_response(err, upload_url=upload_url)
 
-        upload_id = request['id']
-        upload_trigger = await http_client.get(
-            region=region,
-            workspace=workspace,
-            endpoint=f'{_API_UPLOADS}{upload_id}/upload/',
-            token=token,
-        )
+    upload_id = request['id']
+    upload_trigger = await http_client.get(
+        region=region,
+        workspace=workspace,
+        endpoint=f'{_API_UPLOADS}{upload_id}/upload/',
+        token=token,
+    )
 
-        if trigger_err := unwrap_http_result(
-            upload_trigger,
-            default_message='File uploaded to S3 but server processing trigger failed',
-            server_id=server_id,
-            region=region,
-            workspace=workspace,
-        ):
-            return trigger_err
+    if trigger_err := unwrap_http_result(
+        upload_trigger,
+        default_message='File uploaded to S3 but server processing trigger failed',
+        server_id=server_id,
+        region=region,
+        workspace=workspace,
+    ):
+        return trigger_err
 
-        return success_response(
-            message='File uploaded successfully and processed by server',
-            data=result,
-            server_id=server_id,
-            local_file_path=local_file_path,
-            remote_file_path=remote_file_path,
-            file_size=len(file_content),
-            upload_url=upload_url,
-            download_url=request.get('download_url'),
-            region=region,
-            workspace=workspace,
-        )
-    else:
-        return success_response(
-            message='File uploaded successfully (direct upload)',
-            data=result,
-            server_id=server_id,
-            local_file_path=local_file_path,
-            remote_file_path=remote_file_path,
-            region=region,
-            workspace=workspace,
-        )
+    return success_response(
+        message='File uploaded successfully and processed by server',
+        data=result,
+        server_id=server_id,
+        local_file_path=local_file_path,
+        remote_file_path=remote_file_path,
+        file_size=len(file_content),
+        upload_url=upload_url,
+        download_url=request.get('download_url'),
+        region=region,
+        workspace=workspace,
+    )
 
 
 @mcp_tool_handler(
@@ -660,48 +667,40 @@ async def webftp_upload_content(
         return http_err
 
     request = validate_response(TRANSFER_REQUEST, result)
-    if upload_url := request.get('upload_url'):
-        err = await _upload_bytes_to_s3(upload_url, raw_bytes)
-        if err:
-            return error_response(err, upload_url=upload_url)
+    upload_url = request.get('upload_url')
+    if not upload_url:
+        return _no_upload_url(request)
+    err = await _upload_bytes_to_s3(upload_url, raw_bytes)
+    if err:
+        return error_response(err, upload_url=upload_url)
 
-        upload_id = request['id']
-        upload_trigger = await http_client.get(
-            region=region,
-            workspace=workspace,
-            endpoint=f'{_API_UPLOADS}{upload_id}/upload/',
-            token=token,
-        )
+    upload_id = request['id']
+    upload_trigger = await http_client.get(
+        region=region,
+        workspace=workspace,
+        endpoint=f'{_API_UPLOADS}{upload_id}/upload/',
+        token=token,
+    )
 
-        if trigger_err := unwrap_http_result(
-            upload_trigger,
-            default_message='Content uploaded to S3 but server processing trigger failed',
-            server_id=server_id,
-            region=region,
-            workspace=workspace,
-        ):
-            return trigger_err
+    if trigger_err := unwrap_http_result(
+        upload_trigger,
+        default_message='Content uploaded to S3 but server processing trigger failed',
+        server_id=server_id,
+        region=region,
+        workspace=workspace,
+    ):
+        return trigger_err
 
-        return success_response(
-            message='File content uploaded successfully and processed by server',
-            data=result,
-            server_id=server_id,
-            remote_file_path=remote_file_path,
-            file_size=len(raw_bytes),
-            upload_url=upload_url,
-            region=region,
-            workspace=workspace,
-        )
-    else:
-        return success_response(
-            message='File content uploaded successfully (direct upload)',
-            data=result,
-            server_id=server_id,
-            remote_file_path=remote_file_path,
-            file_size=len(raw_bytes),
-            region=region,
-            workspace=workspace,
-        )
+    return success_response(
+        message='File content uploaded successfully and processed by server',
+        data=result,
+        server_id=server_id,
+        remote_file_path=remote_file_path,
+        file_size=len(raw_bytes),
+        upload_url=upload_url,
+        region=region,
+        workspace=workspace,
+    )
 
 
 @mcp_tool_handler(

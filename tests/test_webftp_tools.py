@@ -340,16 +340,18 @@ class TestWebFtpUploadFile:
                 )
 
     @pytest.mark.asyncio
-    async def test_upload_file_success_direct(
-        self, mock_http_client, mock_token_manager
+    @pytest.mark.parametrize('upload_url', [None, ''])
+    async def test_upload_file_without_upload_url_is_an_error(
+        self, mock_http_client, mock_token_manager, upload_url
     ):
-        file_content = b'test file content'
-
-        with patch.object(Path, 'read_bytes', return_value=file_content):
-            # Mock API response without S3 URL
+        # An upcoming server release leaves upload_url null for a token without
+        # an upload scope; the create request carries no bytes, so nothing
+        # reached the server.
+        with patch.object(Path, 'read_bytes', return_value=b'test file content'):
             mock_http_client.post.return_value = {
                 'id': 'upload-123',
                 'name': 'test.txt',
+                'upload_url': upload_url,
             }
 
             result = await webftp_upload_file(
@@ -359,9 +361,10 @@ class TestWebFtpUploadFile:
                 workspace='testworkspace',
             )
 
-            assert result['status'] == 'success'
-            assert 'direct upload' in result['message']
-            assert result['server_id'] == VALID_SERVER_ID
+        assert result['status'] == 'error'
+        assert 'uploaded_file:upload' in result['message']
+        assert result['upload_id'] == 'upload-123'
+        mock_http_client.get.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_upload_file_not_found(self, mock_http_client, mock_token_manager):
@@ -1510,6 +1513,27 @@ class TestUploadContent:
         assert result['file_size'] == len(file_bytes)
         mock_http_client.post.assert_called_once()
         mock_httpx.put.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_upload_content_without_upload_url_is_an_error(
+        self, mock_http_client, mock_token_manager, mock_httpx
+    ):
+        """A create response with no upload_url sent no bytes, so it fails."""
+        mock_http_client.post.return_value = {'id': 'upload-9', 'upload_url': None}
+
+        result = await webftp_upload_content(
+            server_id=VALID_SERVER_ID,
+            file_content=base64.b64encode(b'hello').decode(),
+            remote_file_path='/remote/hello.txt',
+            workspace='ws',
+            region='ap1',
+        )
+
+        assert result['status'] == 'error'
+        assert 'uploaded_file:upload' in result['message']
+        assert result['upload_id'] == 'upload-9'
+        mock_httpx.put.assert_not_called()
+        mock_http_client.get.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_upload_content_invalid_base64(
