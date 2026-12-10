@@ -1,0 +1,219 @@
+"""work_session_preview_update end to end over MockTransport: the registered
+tool, its decorators and the real HTTP client, with Alpacon faked at the
+transport boundary.
+"""
+
+import json
+from collections.abc import Callable, Mapping
+from http import HTTPStatus
+
+import httpx
+import pytest
+from mcp.types import CallToolResult, InputRequiredResult, TextContent
+
+from server import mcp
+from tests.integration.conftest import SERVER_ID
+from tools.work_session_tools import work_session_preview_update
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+_TOOL = work_session_preview_update.__name__
+
+_SESSION_ID = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+_PREVIEW_PATH = f'/api/work-sessions/sessions/{_SESSION_ID}/modification-preview/'
+_DIGEST = 'sha256:' + '3f' * 32
+
+_PLAN = [
+    {
+        'server': SERVER_ID,
+        'username': 'deploy',
+        'line': 'sudo systemctl status nginx',
+        'proposed_class': 'read',
+        'expected_result': 'nginx is active',
+    },
+    {
+        'server': SERVER_ID,
+        'username': 'deploy',
+        'line': "sudo systemctl restart nginx && sudo sh -c 'rm -f /tmp/a; ls /tmp'",
+        'proposed_class': 'destructive',
+        'expected_result': 'nginx restarts and /tmp/a is gone',
+    },
+]
+
+_STEPS = [
+    {
+        'order': 0,
+        'proposed_class': 'read',
+        'effective_class': 'read',
+        'risk_level': 'LOW',
+        'approved': True,
+    },
+    {
+        'order': 1,
+        'proposed_class': 'destructive',
+        'effective_class': 'destructive',
+        'risk_level': 'MEDIUM',
+        'approved': True,
+    },
+]
+
+_SUCCESS_CONTEXT = {
+    'status': 'success',
+    'region': 'ap1',
+    'workspace': 'testworkspace',
+    'session_id': _SESSION_ID,
+}
+
+
+def _preview_handler(
+    answer_status: int, answer: Mapping[str, object], sent: list[dict[str, object]]
+) -> Callable[[httpx.Request], httpx.Response]:
+    """Answer the preview route alone, recording each body it was sent."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == 'POST'
+        assert request.url.path == _PREVIEW_PATH
+        sent.append(json.loads(request.content))
+        return httpx.Response(answer_status, json=answer)
+
+    return handler
+
+
+def _structured(result: CallToolResult | InputRequiredResult) -> dict[str, object]:
+    """The result a client reads, checked to match its text block."""
+    assert isinstance(result, CallToolResult)
+    assert isinstance(result.structured_content, dict)
+    (content,) = result.content
+    assert isinstance(content, TextContent)
+    assert json.loads(content.text) == result.structured_content
+    return result.structured_content
+
+
+class TestWorkSessionPreviewUpdate:
+    async def test_gaps_and_advice_come_back_as_the_server_sent_them(
+        self, patched_http_client, mock_token_for_integration
+    ) -> None:
+        answer = {
+            'work_session_id': _SESSION_ID,
+            'plan_digest': _DIGEST,
+            'decision': 'allowed',
+            'steps': _STEPS,
+            'sudo_gaps': [
+                {'step': 0, 'pattern': 'systemctl status nginx'},
+                {'step': 1, 'pattern': 'systemctl restart nginx'},
+                {'step': 1, 'pattern': None},
+            ],
+            'advice': [
+                {
+                    'code': 'destructive_without_evidence',
+                    'step': 1,
+                    'detail': 'A destructive step names no earlier dry run or backup.',
+                }
+            ],
+            'next_step': {'kind': 'amend_purpose', 'session_id': _SESSION_ID},
+        }
+        sent: list[dict[str, object]] = []
+        patched_http_client.set_handler(_preview_handler(HTTPStatus.OK, answer, sent))
+
+        result = await mcp.call_tool(
+            _TOOL,
+            {
+                'session_id': _SESSION_ID,
+                'workspace': 'testworkspace',
+                'region': 'ap1',
+                'execution_plan': _PLAN,
+                'servers': [SERVER_ID],
+            },
+        )
+
+        assert _structured(result) == {**_SUCCESS_CONTEXT, 'data': answer}
+        assert sent == [{'execution_plan': _PLAN, 'servers': [SERVER_ID]}]
+
+    async def test_a_plan_with_no_gap_gets_no_next_step(
+        self, patched_http_client, mock_token_for_integration
+    ) -> None:
+        # A file step goes out as given: no args, shell or groupname added.
+        plan = [
+            {
+                'server': SERVER_ID,
+                'username': 'root',
+                'file': {
+                    'interpreter': '/bin/sh',
+                    'path': '/opt/tools/restart.sh',
+                    'content': 'systemctl restart nginx\n',
+                },
+                'proposed_class': 'write',
+                'expected_result': 'nginx restarts',
+            }
+        ]
+        answer = {
+            'work_session_id': _SESSION_ID,
+            'plan_digest': _DIGEST,
+            'decision': 'allowed',
+            'steps': [
+                {**_STEPS[0], 'proposed_class': 'write', 'effective_class': 'write'}
+            ],
+            'sudo_gaps': [],
+            'advice': [],
+        }
+        sent: list[dict[str, object]] = []
+        patched_http_client.set_handler(_preview_handler(HTTPStatus.OK, answer, sent))
+
+        result = await mcp.call_tool(
+            _TOOL,
+            {
+                'session_id': _SESSION_ID,
+                'workspace': 'testworkspace',
+                'region': 'ap1',
+                'execution_plan': plan,
+                'title': 'Restart nginx',
+                'scopes': ['command'],
+            },
+        )
+
+        structured = _structured(result)
+        assert structured == {**_SUCCESS_CONTEXT, 'data': answer}
+        data = structured['data']
+        assert isinstance(data, dict)
+        assert 'next_step' not in data
+        assert sent == [
+            {'execution_plan': plan, 'title': 'Restart nginx', 'scopes': ['command']}
+        ]
+
+    async def test_a_refusal_keeps_the_server_code(
+        self, patched_http_client, mock_token_for_integration
+    ) -> None:
+        refusal = {
+            'code': 'work_session_execution_plan_risk_denied',
+            'steps': [1],
+            'decision': 'denied',
+            'reason_class': 'risk',
+            'next_step': {'kind': 'stop'},
+        }
+        sent: list[dict[str, object]] = []
+        patched_http_client.set_handler(
+            _preview_handler(HTTPStatus.BAD_REQUEST, refusal, sent)
+        )
+
+        result = await mcp.call_tool(
+            _TOOL,
+            {
+                'session_id': _SESSION_ID,
+                'workspace': 'testworkspace',
+                'region': 'ap1',
+                'execution_plan': _PLAN,
+            },
+        )
+
+        # The shared refusal reader projects reason_class and next_step on
+        # 402, 403, 405 and 429 alone, so a 400 keeps its code and status.
+        assert _structured(result) == {
+            'status': 'error',
+            'message': 'Failed to preview the Work Session modification',
+            'status_code': HTTPStatus.BAD_REQUEST,
+            'error_code': 'work_session_execution_plan_risk_denied',
+            'region': 'ap1',
+            'workspace': 'testworkspace',
+            'session_id': _SESSION_ID,
+        }
+        assert sent == [{'execution_plan': _PLAN}]
