@@ -1,5 +1,7 @@
 """Work Session management tools for Alpacon MCP server."""
 
+import json
+from http import HTTPStatus
 from typing import Annotated, NotRequired, TypedDict
 
 from pydantic import Field
@@ -25,7 +27,14 @@ from utils.decorators import mcp_tool_handler
 from utils.error_handler import format_validation_error
 from utils.http_client import http_client
 from utils.tool_annotations import ADDITIVE, DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY
-from utils.types import OptionalServerIds, ServerId, ServerIds, SessionId, ToolResponse
+from utils.types import (
+    JsonValue,
+    OptionalServerIds,
+    ServerId,
+    ServerIds,
+    SessionId,
+    ToolResponse,
+)
 from utils.unreached_targets import (
     SESSION_PAGE,
     SESSION_TARGETS_DESCRIPTION,
@@ -524,7 +533,9 @@ async def work_session_update(
         'always "allowed". When sudo_gaps or advice is not empty, data.next_step '
         'is an advisory {"kind": "amend_purpose", "session_id": ...}: amend the '
         'session or the plan and preview it again; it is not a refusal. A plan the '
-        'submission would refuse is refused here with the same error_code. This '
+        'submission would refuse is refused here with the same error_code; a 400 '
+        "refusal also carries the server's whole body in details, such as the "
+        'refused steps, reason_class and next_step. This '
         'MCP server checks nothing itself. Requires an Alpacon server release that '
         'serves the preview and accepts execution plans. '
         'Related: work_session_update (modify the session), work_session_get '
@@ -562,16 +573,47 @@ async def work_session_preview_update(
         ),
     }
 
-    return await http_call_response(
-        http_client.post,
+    result = await http_client.post(
         region=region,
         workspace=workspace,
         endpoint=f'{_API_SESSIONS}{session_id}/modification-preview/',
         token=token,
-        default_message='Failed to preview the Work Session modification',
         data=data,
-        session_id=session_id,
     )
+
+    if err := unwrap_http_result(
+        result,
+        default_message='Failed to preview the Work Session modification',
+        session_id=session_id,
+        region=region,
+        workspace=workspace,
+    ):
+        # The shared reader keeps a 400's code alone, but a plan refusal's body
+        # names the refused steps and why, so it rides along whole.
+        if (body := _bad_request_body(result)) is not None:
+            err['details'] = body
+        return err
+
+    return success_response(
+        data=result, session_id=session_id, region=region, workspace=workspace
+    )
+
+
+def _bad_request_body(result: JsonValue) -> dict[str, JsonValue] | None:
+    """The JSON object a 400 answered with, or None for anything else."""
+    if (
+        not isinstance(result, dict)
+        or result.get('status_code') != HTTPStatus.BAD_REQUEST
+    ):
+        return None
+    raw = result.get('response')
+    if not isinstance(raw, str):
+        return None
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
 
 
 @mcp_tool_handler(

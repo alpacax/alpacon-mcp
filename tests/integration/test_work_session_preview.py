@@ -180,9 +180,10 @@ class TestWorkSessionPreviewUpdate:
             {'execution_plan': plan, 'title': 'Restart nginx', 'scopes': ['command']}
         ]
 
-    async def test_a_refusal_keeps_the_server_code(
+    async def test_a_plan_refusal_carries_the_whole_server_body(
         self, patched_http_client, mock_token_for_integration
     ) -> None:
+        # The 400 Alpacon answers when the evaluation denies step 1 as CRITICAL.
         refusal = {
             'code': 'work_session_execution_plan_risk_denied',
             'steps': [1],
@@ -205,8 +206,6 @@ class TestWorkSessionPreviewUpdate:
             },
         )
 
-        # The shared refusal reader projects reason_class and next_step on
-        # 402, 403, 405 and 429 alone, so a 400 keeps its code and status.
         assert _structured(result) == {
             'status': 'error',
             'message': 'Failed to preview the Work Session modification',
@@ -215,5 +214,6 @@ class TestWorkSessionPreviewUpdate:
             'region': 'ap1',
             'workspace': 'testworkspace',
             'session_id': _SESSION_ID,
+            'details': refusal,
         }
         assert sent == [{'execution_plan': _PLAN}]
