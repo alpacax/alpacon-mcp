@@ -1321,8 +1321,8 @@ class TestPublishedSchema:
             if 'session_id' in t.input_schema.get('properties', {})
         }
 
-        # Then all seven work_session_* tools carry it and no description restates it
-        assert len(carriers) == 7
+        # Then all eight work_session_* tools carry it and no description restates it
+        assert len(carriers) == 8
         assert all(name.startswith('work_session_') for name in carriers)
         assert not {
             name: prop

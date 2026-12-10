@@ -1,6 +1,8 @@
 """Work Session management tools for Alpacon MCP server."""
 
-from typing import Annotated
+import json
+from http import HTTPStatus
+from typing import Annotated, NotRequired, TypedDict
 
 from pydantic import Field
 
@@ -25,7 +27,14 @@ from utils.decorators import mcp_tool_handler
 from utils.error_handler import format_validation_error
 from utils.http_client import http_client
 from utils.tool_annotations import ADDITIVE, DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY
-from utils.types import OptionalServerIds, ServerIds, SessionId, ToolResponse
+from utils.types import (
+    JsonValue,
+    OptionalServerIds,
+    ServerId,
+    ServerIds,
+    SessionId,
+    ToolResponse,
+)
 from utils.unreached_targets import (
     SESSION_PAGE,
     SESSION_TARGETS_DESCRIPTION,
@@ -128,6 +137,84 @@ _SESSION_DESCRIPTION = (
     'the action, and what will not be touched; a bare word like "maintenance" gives '
     'the approver nothing to decide on. Markdown supported.'
 )
+
+_UPDATE_SCOPES_DESCRIPTION = (
+    'Replaces the whole scope list, so list every scope the session keeps. '
+    + _SCOPES_DESCRIPTION
+)
+
+_EXECUTION_PLAN_DESCRIPTION = (
+    "The plan to preview, in the order its steps run: a step's place in the list "
+    'is its order, counted from 0, which evidence_steps name. Each step runs on '
+    'one server as one account, either as an exact command line (line) or as a '
+    'file run (file), never both.'
+)
+
+
+class ExecutionPlanFileInput(TypedDict):
+    """A file step's entrypoint, named as execute_file names it."""
+
+    interpreter: Annotated[
+        str, Field(description='The interpreter that runs the script, such as /bin/sh.')
+    ]
+    path: Annotated[
+        str, Field(description='Absolute path of the script on the server.')
+    ]
+    content: Annotated[str, Field(description='The script itself.')]
+    args: NotRequired[list[str]]
+
+
+class ExecutionPlanStepInput(TypedDict):
+    """One step of an execution plan, sent as given."""
+
+    server: ServerId
+    username: Annotated[str, Field(description='The OS account the step runs as.')]
+    groupname: NotRequired[str]
+    line: NotRequired[
+        Annotated[
+            str,
+            Field(description='The exact command line the step runs. Omit with file.'),
+        ]
+    ]
+    shell: NotRequired[
+        Annotated[
+            str,
+            Field(description='"system" (the default) or "internal"; only with line.'),
+        ]
+    ]
+    file: NotRequired[
+        Annotated[
+            ExecutionPlanFileInput,
+            Field(description='A script to run instead of a line. Omit with line.'),
+        ]
+    ]
+    # A plain string rather than a Literal, so a value the server refuses comes
+    # back with the server's own code instead of a schema error.
+    proposed_class: Annotated[
+        str,
+        Field(
+            description=(
+                'What the step does to the server: "read", "write" or '
+                '"destructive". The evaluation may raise it, never lower it.'
+            )
+        ),
+    ]
+    expected_result: NotRequired[
+        Annotated[
+            str, Field(description='What the step shows when it does what it should.')
+        ]
+    ]
+    evidence_steps: NotRequired[
+        Annotated[
+            list[int],
+            Field(
+                description=(
+                    'Orders of earlier steps this step relies on, ascending, such '
+                    'as the dry run or backup before a destructive step.'
+                )
+            ),
+        ]
+    ]
 
 
 @mcp_tool_handler(
@@ -366,11 +453,7 @@ async def work_session_update(
     title: Annotated[str | None, Field(description=_TITLE_DESCRIPTION)] = None,
     description: Annotated[str | None, Field(description=_SESSION_DESCRIPTION)] = None,
     scopes: Annotated[
-        list[str] | None,
-        Field(
-            description='Replaces the whole scope list, so list every scope the '
-            'session keeps. ' + _SCOPES_DESCRIPTION
-        ),
+        list[str] | None, Field(description=_UPDATE_SCOPES_DESCRIPTION)
     ] = None,
     servers: OptionalServerIds = None,
     expires_at: Annotated[
@@ -434,6 +517,103 @@ async def work_session_update(
     return success_response(
         data=result, session_id=session_id, region=region, workspace=workspace
     )
+
+
+@mcp_tool_handler(
+    description=(
+        'Preview a Work Session modification that carries an execution plan, '
+        'without applying it: the session does not change, no approval request is '
+        'opened and nothing is stored, so calling it again is safe. Alpacon '
+        'validates and evaluates the body as it would the same modification '
+        'submitted for approval, and data carries its answer unchanged: steps '
+        "(each step's proposed_class, effective_class, risk_level and approved), "
+        'sudo_gaps (each sudo run of a line step that no sudo pattern on the '
+        'session covers, with the exact pattern that would cover it, or null when '
+        'no single pattern can), advice on the plan, and plan_digest. decision is '
+        'always "allowed". When sudo_gaps or advice is not empty, data.next_step '
+        'is an advisory {"kind": "amend_purpose", "session_id": ...}: amend the '
+        'session or the plan and preview it again; it is not a refusal. A plan the '
+        'submission would refuse is refused here with the same error_code; a 400 '
+        "refusal also carries the server's whole body in details, such as the "
+        'refused steps, reason_class and next_step. This '
+        'MCP server checks nothing itself. Requires an Alpacon server release that '
+        'serves the preview and accepts execution plans. '
+        'Related: work_session_update (modify the session), work_session_get '
+        '(check status).'
+    ),
+    annotations=READ_ONLY,
+    meta={
+        'anthropic/searchHint': (
+            'work session preview modification execution plan sudo gap advice dry run'
+        )
+    },
+)
+async def work_session_preview_update(
+    session_id: SessionId,
+    workspace: str,
+    execution_plan: Annotated[
+        list[ExecutionPlanStepInput], Field(description=_EXECUTION_PLAN_DESCRIPTION)
+    ],
+    title: Annotated[str | None, Field(description=_TITLE_DESCRIPTION)] = None,
+    description: Annotated[str | None, Field(description=_SESSION_DESCRIPTION)] = None,
+    scopes: Annotated[
+        list[str] | None, Field(description=_UPDATE_SCOPES_DESCRIPTION)
+    ] = None,
+    servers: OptionalServerIds = None,
+    region: str = '',
+    **kwargs: str,
+) -> ToolResponse:
+    """Preview a modification carrying an execution plan; nothing is applied."""
+    token = kwargs.get('token')
+
+    data: dict[str, object] = {
+        'execution_plan': execution_plan,
+        **exclude_none(
+            title=title, description=description, scopes=scopes, servers=servers
+        ),
+    }
+
+    result = await http_client.post(
+        region=region,
+        workspace=workspace,
+        endpoint=f'{_API_SESSIONS}{session_id}/modification-preview/',
+        token=token,
+        data=data,
+    )
+
+    if err := unwrap_http_result(
+        result,
+        default_message='Failed to preview the Work Session modification',
+        session_id=session_id,
+        region=region,
+        workspace=workspace,
+    ):
+        # The shared reader keeps a 400's code alone, but a plan refusal's body
+        # names the refused steps and why, so it rides along whole.
+        if (body := _bad_request_body(result)) is not None:
+            err['details'] = body
+        return err
+
+    return success_response(
+        data=result, session_id=session_id, region=region, workspace=workspace
+    )
+
+
+def _bad_request_body(result: JsonValue) -> dict[str, JsonValue] | None:
+    """The JSON object a 400 answered with, or None for anything else."""
+    if (
+        not isinstance(result, dict)
+        or result.get('status_code') != HTTPStatus.BAD_REQUEST
+    ):
+        return None
+    raw = result.get('response')
+    if not isinstance(raw, str):
+        return None
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
 
 
 @mcp_tool_handler(
