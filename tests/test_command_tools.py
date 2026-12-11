@@ -5206,6 +5206,153 @@ class TestRejectionCause:
         assert 'rejection_hint' not in succeeded
 
 
+_PARSER_REASON = (
+    'Command uses shell syntax that a command ACL cannot allow: an unquoted '
+    '`$!`, which is empty while no job runs; write `"$!"`.'
+)
+_PARSER_HINT = (
+    'No command rule can allow this syntax. Rewrite the command as `result` '
+    'says, or run it as a script a rule allows by name. Resubmitting it '
+    'unchanged gets the same answer.'
+)
+_ACL_HINT = (
+    f'{REFUSAL_GATE_HINT["command_acl"]} '
+    'Resubmitting the same command gets the same answer.'
+)
+
+
+class TestParserRefusal:
+    """A command whose shell syntax no command rule can allow says so."""
+
+    @staticmethod
+    async def _run(row: dict[str, object]) -> ToolResponse:
+        with (
+            patch('tools.command_tools._submit_command', return_value={'id': 'cmd-r1'}),
+            patch('tools.command_tools._get_command_result', return_value=row),
+        ):
+            return await execute_command(
+                server_id=VALID_SERVER_ID,
+                command='kill $!',
+                workspace='testworkspace',
+                timeout=10,
+            )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'row',
+        [
+            _rejected_row(
+                rejection_cause='command_acl_denied',
+                rejection_gate='command_acl',
+                denial_code='command_rejected_by_parser',
+                result=_PARSER_REASON,
+            ),
+            {
+                'id': 'cmd-r1',
+                'status': 'denied',
+                'handled_at': None,
+                'denial_code': 'command_rejected_by_parser',
+                'result': _PARSER_REASON,
+            },
+        ],
+        ids=['rejected', 'denied'],
+    )
+    async def test_the_code_takes_its_own_hint_before_the_cause(
+        self, row, mock_token_manager
+    ):
+        result = await self._run(row)
+
+        assert result['status'] == 'error'
+        assert result['rejection_hint'] == _PARSER_HINT
+        assert result['message'] == (
+            f'Command failed with status: {row["status"]}. {_PARSER_HINT}'
+        )
+        assert result['details']['denial_code'] == 'command_rejected_by_parser'
+        assert result['details']['result'] == _PARSER_REASON
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'extra',
+        [{}, {'denial_code': 'future_code'}],
+        ids=['no code', 'unknown code'],
+    )
+    async def test_without_the_code_the_cause_decides(self, extra, mock_token_manager):
+        result = await self._run(
+            _rejected_row(
+                rejection_cause='command_acl_denied',
+                rejection_gate='command_acl',
+                result='ignored',
+                **extra,
+            )
+        )
+
+        assert result['rejection_hint'] == _ACL_HINT
+
+
+class TestRefusedRowWithHandledAt:
+    """The server stamps handled_at on a command it rejects; the row is still a
+    refusal, not a finished result."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('tool', ['execute_command', 'check_command_status'])
+    @pytest.mark.parametrize(
+        'row',
+        [
+            {
+                'id': 'cmd-r1',
+                'status': 'rejected',
+                'handled_at': '2026-12-11T00:00:00Z',
+                'success': False,
+                'rejection_cause': 'command_acl_denied',
+                'rejection_gate': 'command_acl',
+                'denial_code': 'command_rejected_by_parser',
+                'result': _PARSER_REASON,
+            },
+            {
+                'id': 'cmd-r1',
+                'status': 'rejected',
+                'handled_at': '2026-12-11T00:00:00Z',
+                'success': False,
+                'rejection_cause': 'risk_denied',
+                'rejection_gate': 'risk',
+            },
+            {
+                'id': 'cmd-r1',
+                'status': 'denied',
+                'handled_at': '2026-12-11T00:00:00Z',
+                'denial_code': 'command_rejected_by_parser',
+                'result': _PARSER_REASON,
+            },
+        ],
+        ids=['rejected with the code', 'rejected by risk', 'denied with the code'],
+    )
+    async def test_a_refused_row_is_an_error_with_its_hint(
+        self, tool, row, mock_token_manager
+    ):
+        with (
+            patch('tools.command_tools._submit_command', return_value={'id': 'cmd-r1'}),
+            patch('tools.command_tools._get_command_result', return_value=row),
+        ):
+            if tool == 'execute_command':
+                result = await execute_command(
+                    server_id=VALID_SERVER_ID,
+                    command='kill $!',
+                    workspace='testworkspace',
+                    timeout=10,
+                )
+            else:
+                result = await check_command_status(
+                    command_id='cmd-r1', workspace='testworkspace', region='ap1'
+                )
+
+        assert result['status'] == 'error'
+        assert result['message'].startswith(
+            f'Command failed with status: {row["status"]}. '
+        )
+        assert result['rejection_hint'] in result['message']
+        assert result['details'] == row
+
+
 class TestRefusalEnvelopeThroughTheTool:
     """A coded refusal reaches the caller with its gate and missing (#242)."""
 
@@ -5727,9 +5874,11 @@ async def test_execute_command_late_environment_denial(
 
 @pytest.mark.parametrize('denial_code', [['command_invalid_env'], {'a': 1}])
 @pytest.mark.asyncio
-async def test_execute_command_unhashable_denial_code_keeps_normal_result(
+async def test_execute_command_unhashable_denial_code_is_a_plain_refusal(
     mock_http_client, mock_token_manager, denial_code
 ):
+    """An odd denial_code is no environment refusal, and the denied row stays a
+    refusal even though it carries handled_at."""
     mock_http_client.post.return_value = {'id': 'cmd-odd-code'}
     mock_http_client.get.return_value = {
         'id': 'cmd-odd-code',
@@ -5744,7 +5893,10 @@ async def test_execute_command_unhashable_denial_code_keeps_normal_result(
         workspace='testworkspace',
         region='ap1',
     )
-    assert response['status'] == 'success'
+    assert response['status'] == 'error'
+    assert response['message'] == 'Command failed with status: denied'
+    assert 'denial_code' not in response
+    assert 'rejection_hint' not in response
     assert response['command_id'] == 'cmd-odd-code'
 
 
