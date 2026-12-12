@@ -2,23 +2,22 @@
 
 import importlib
 import json
+import os
 import re
+import subprocess
+import sys
 from http import HTTPStatus
+from pathlib import Path
 from unittest.mock import DEFAULT, AsyncMock, MagicMock, patch
 
 import pytest
-from mcp.types import CallToolResult
 
 import server
-from tests.conftest import http_client_fixture, published_rule
+from tests.conftest import http_client_fixture
 from tools import resources as res
 from tools.ledger_tools import (
-    LedgerEntryInput,
     disable_ledger_entry,
-    enable_ledger_entry,
     get_ledger_capability,
-    grant_ledger_admin,
-    issue_ledger_entries,
     list_ledger_admins,
     list_ledger_entries,
     revoke_ledger_admin,
@@ -41,6 +40,11 @@ ENTRY_ID = '7e3984de-49ab-4cc6-bcdf-21fbd35858b8'
 SECOND_ENTRY_ID = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890'
 SERVICE_TOKEN_ID = '550e8400-e29b-41d4-a716-446655440001'
 LEDGER = 'https://alpacon.ai/api/acl/'
+REMOVED_LEDGER_TOOLS = {
+    'issue_ledger_entries',
+    'enable_ledger_entry',
+    'grant_ledger_admin',
+}
 
 AI_ENV = {
     'auth0': {
@@ -168,28 +172,6 @@ class TestSurface:
         assert result['status'] == 'success'
         assert result['command_acl_surface'] == 'upstream'
         assert 'list_command_acls' in result['message']
-        authorizer.token_for.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_remote_mode_is_refused(self, ledger):
-        client, authorizer = ledger
-        with patch('tools.ledger_tools.is_auth_enabled', return_value=True):
-            result = await issue_ledger_entries(
-                workspace='testworkspace',
-                region='ap1',
-                entries=[
-                    {
-                        'principal_type': 'service_token',
-                        'principal_id': SERVICE_TOKEN_ID,
-                        'command_pattern': 'uptime',
-                        'username': '*',
-                    }
-                ],
-            )
-
-        assert result['status'] == 'error'
-        assert 'stdio MCP server' in result['message']
-        assert 'Pre-approved commands' in result['message']
         authorizer.token_for.assert_not_called()
 
     @pytest.mark.asyncio
@@ -518,102 +500,6 @@ class TestEntries:
         assert _request(client)[1] == 'https://ledger.test/api/acl/entries/'
 
     @pytest.mark.asyncio
-    async def test_issue_sends_the_bulk_envelope(self, ledger):
-        client, _ = ledger
-        entry: LedgerEntryInput = {
-            'principal_type': 'service_token',
-            'principal_id': SERVICE_TOKEN_ID,
-            'command_pattern': 'systemctl restart nginx',
-            'username': 'root',
-            'server_ids': [ENTRY_ID],
-        }
-
-        result = await issue_ledger_entries(
-            workspace='testworkspace', region='ap1', entries=[entry]
-        )
-
-        method, url, kwargs = _request(client)
-        assert (method, url) == ('POST', f'{LEDGER}entries/bulk/')
-        assert kwargs['json_data'] == {
-            'workspace_id': WORKSPACE_ID,
-            'entries': [entry],
-        }
-        assert result['status'] == 'success'
-
-    @pytest.mark.asyncio
-    async def test_issue_refuses_an_api_token_entry_before_any_request(self, ledger):
-        client, authorizer = ledger
-        service_entry: LedgerEntryInput = {
-            'principal_type': 'service_token',
-            'principal_id': SERVICE_TOKEN_ID,
-            'command_pattern': 'uptime',
-            'username': '*',
-        }
-        api_token_entry: LedgerEntryInput = {
-            **service_entry,
-            'principal_type': 'api_token',
-        }
-
-        result = await issue_ledger_entries(
-            workspace='testworkspace',
-            region='ap1',
-            entries=[service_entry, api_token_entry],
-        )
-
-        assert result['status'] == 'error'
-        assert 'personal API token has no command list' in result['message']
-        assert '[1]' in result['message']
-        client.get.assert_not_called()
-        client.request.assert_not_called()
-        authorizer.token_for.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_an_api_token_entry_is_refused_with_the_reason_through_the_sdk(
-        self, ledger
-    ):
-        """The SDK validates arguments against the schema first, so the reason
-        reaches the caller only if the schema lets the value through."""
-        client, authorizer = ledger
-
-        result = await server.mcp.call_tool(
-            'issue_ledger_entries',
-            {
-                'workspace': 'testworkspace',
-                'region': 'ap1',
-                'entries': [
-                    {
-                        'principal_type': 'api_token',
-                        'principal_id': SERVICE_TOKEN_ID,
-                        'command_pattern': 'uptime',
-                        'username': '*',
-                    }
-                ],
-            },
-        )
-
-        assert isinstance(result, CallToolResult)
-        payload = result.structured_content
-        assert payload is not None
-        assert payload['status'] == 'error'
-        assert 'personal API token has no command list' in payload['message']
-        client.get.assert_not_called()
-        client.request.assert_not_called()
-        authorizer.token_for.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_the_schema_says_only_service_token_can_be_issued(self):
-        tools = {t.name: t for t in await server.mcp.list_tools()}
-        tool = tools['issue_ledger_entries']
-        field = tool.input_schema['$defs']['LedgerEntryInput']['properties'][
-            'principal_type'
-        ]
-
-        assert field['type'] == 'string'
-        assert "'service_token'" in field['description']
-        assert tool.description is not None
-        assert 'cannot be issued' in tool.description
-
-    @pytest.mark.asyncio
     async def test_list_still_filters_by_api_token(self, ledger):
         client, _ = ledger
 
@@ -623,35 +509,6 @@ class TestEntries:
 
         assert result['status'] == 'success'
         assert _request(client)[2]['params']['principal_type'] == 'api_token'
-
-    @pytest.mark.asyncio
-    async def test_issue_refuses_an_empty_batch(self, ledger):
-        client, _ = ledger
-
-        result = await issue_ledger_entries(
-            workspace='testworkspace', region='ap1', entries=[]
-        )
-
-        assert result['status'] == 'error'
-        client.get.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_issue_refuses_an_oversized_batch(self, ledger):
-        client, _ = ledger
-        entry: LedgerEntryInput = {
-            'principal_type': 'service_token',
-            'principal_id': SERVICE_TOKEN_ID,
-            'command_pattern': 'uptime',
-            'username': '*',
-        }
-
-        result = await issue_ledger_entries(
-            workspace='testworkspace', region='ap1', entries=[entry] * 201
-        )
-
-        assert result['status'] == 'error'
-        assert '200' in result['message']
-        client.get.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_revoke_one(self, ledger):
@@ -716,17 +573,15 @@ class TestEntries:
         client.get.assert_not_called()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ('tool', 'action'),
-        [(disable_ledger_entry, 'disable'), (enable_ledger_entry, 'enable')],
-    )
-    async def test_disable_and_enable(self, ledger, tool, action):
+    async def test_disable(self, ledger):
         client, _ = ledger
 
-        result = await tool(workspace='testworkspace', region='ap1', entry_id=ENTRY_ID)
+        result = await disable_ledger_entry(
+            workspace='testworkspace', region='ap1', entry_id=ENTRY_ID
+        )
 
         method, url, kwargs = _request(client)
-        assert (method, url) == ('POST', f'{LEDGER}entries/{ENTRY_ID}/{action}/')
+        assert (method, url) == ('POST', f'{LEDGER}entries/{ENTRY_ID}/disable/')
         assert kwargs['json_data'] is None
         assert result['status'] == 'success'
         assert result['entry_id'] == ENTRY_ID
@@ -742,7 +597,6 @@ class TestEntriesOfAnotherWorkspace:
         [
             (revoke_ledger_entry, 'DELETE', ''),
             (disable_ledger_entry, 'POST', 'disable/'),
-            (enable_ledger_entry, 'POST', 'enable/'),
         ],
     )
     async def test_an_entry_here_is_read_then_changed(
@@ -760,9 +614,7 @@ class TestEntriesOfAnotherWorkspace:
         assert result['status'] == 'success'
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        'tool', [revoke_ledger_entry, disable_ledger_entry, enable_ledger_entry]
-    )
+    @pytest.mark.parametrize('tool', [revoke_ledger_entry, disable_ledger_entry])
     async def test_an_entry_of_another_workspace_is_refused(self, ledger, tool):
         client, _ = ledger
         client.request.side_effect = answer_entry_reads({ENTRY_ID: OTHER_WORKSPACE_ID})
@@ -973,10 +825,11 @@ class TestAdmins:
     async def test_list(self, ledger):
         client, _ = ledger
 
-        await list_ledger_admins(
+        result = await list_ledger_admins(
             workspace='testworkspace', region='ap1', page=1, page_size=20
         )
 
+        assert result['status'] == 'success'
         method, url, kwargs = _request(client)
         assert (method, url) == ('GET', f'{LEDGER}admins/')
         assert kwargs['params'] == {
@@ -984,37 +837,6 @@ class TestAdmins:
             'page': 1,
             'page_size': 20,
         }
-
-    @pytest.mark.asyncio
-    async def test_grant(self, ledger):
-        client, _ = ledger
-
-        result = await grant_ledger_admin(
-            workspace='testworkspace',
-            region='ap1',
-            subject='auth0|abc',
-            email='kim@example.com',
-        )
-
-        method, url, kwargs = _request(client)
-        assert (method, url) == ('POST', f'{LEDGER}admins/')
-        assert kwargs['json_data'] == {
-            'workspace_id': WORKSPACE_ID,
-            'subject': 'auth0|abc',
-            'email': 'kim@example.com',
-        }
-        assert result['status'] == 'success'
-
-    @pytest.mark.asyncio
-    async def test_grant_refuses_an_empty_subject(self, ledger):
-        client, _ = ledger
-
-        result = await grant_ledger_admin(
-            workspace='testworkspace', region='ap1', subject='  '
-        )
-
-        assert result['status'] == 'error'
-        client.get.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_revoke(self, ledger):
@@ -1048,6 +870,65 @@ class TestAdmins:
         assert changes(client) == []
 
 
+@pytest.mark.parametrize('transport', ['stdio', 'streamable-http'])
+def test_published_ledger_tool_surface(transport: str, tmp_path: Path) -> None:
+    # Tool registration happens at import time, so each transport needs a fresh process.
+    config = tmp_path / 'token.json'
+    config.write_text('{}')
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(('ALPACON_', 'AUTH0_'))
+    }
+    env.update(
+        ALPACON_MCP_AUTH_ENABLED='true' if transport == 'streamable-http' else '',
+        ALPACON_MCP_CONFIG_FILE=str(config),
+        ALPACON_MCP_REMOTE_LEDGER='true',
+        AUTH0_ALPACON_DOMAIN='example.us.auth0.com',
+        AUTH0_ALPACON_LOGIN_CLIENT_ID='test-client-id',
+    )
+    listing = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            '-c',
+            (
+                'import asyncio, json, sys, server\n'
+                'server.prepare(sys.argv[1])\n'
+                'print(json.dumps([t.model_dump(mode="json", by_alias=True) '
+                'for t in asyncio.run(server.mcp.list_tools())]))'
+            ),
+            transport,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    tools = json.loads(listing.stdout)
+    names = {tool['name'] for tool in tools}
+    assert {
+        'get_ledger_capability',
+        'list_ledger_entries',
+        'disable_ledger_entry',
+        'revoke_ledger_entry',
+        'revoke_ledger_entries',
+        'list_ledger_admins',
+        'revoke_ledger_admin',
+    } <= names
+    references = {
+        tool['name']: sorted(
+            name for name in REMOVED_LEDGER_TOOLS if name in json.dumps(tool)
+        )
+        for tool in tools
+        if tool['name'] not in REMOVED_LEDGER_TOOLS
+    }
+    assert {
+        'registered': sorted(names & REMOVED_LEDGER_TOOLS),
+        'referenced': {name: hits for name, hits in references.items() if hits},
+    } == {'registered': [], 'referenced': {}}
+
+
 class TestTransportAwarePointers:
     """Only a server that registers the ledger tools may point to them, so nothing
     returned on another transport may tell the caller to use them."""
@@ -1060,34 +941,46 @@ class TestTransportAwarePointers:
     }
 
     @pytest.mark.parametrize(
-        ('transport', 'named'), [('stdio', True), ('streamable-http', False)]
+        ('transport', 'named'),
+        [('stdio', True), ('streamable-http', True), ('streamable-http', False)],
     )
     def test_command_acl_moved_hint(self, monkeypatch, transport, named):
         monkeypatch.setenv('ALPACON_MCP_TRANSPORT', transport)
+        monkeypatch.setenv('ALPACON_MCP_AUTH_ENABLED', 'true')
+        monkeypatch.setenv('ALPACON_MCP_REMOTE_LEDGER', 'true' if named else '')
 
         result = unwrap_http_result(self.MOVED, default_message='failed')
 
         assert result is not None
         assert 'web console' in result['message']
         assert 'personal API token has no command list' in result['message']
-        assert ('issue_ledger_entries' in result['message']) is named
+        assert not any(name in result['message'] for name in REMOVED_LEDGER_TOOLS)
+        assert ('revoke_ledger_entry' in result['message']) is named
+        for detail in ('command pattern', 'service token', 'servers', 'account'):
+            assert detail in result['message']
 
     @pytest.mark.parametrize(
-        ('transport', 'named'), [('stdio', True), ('streamable-http', False)]
+        ('transport', 'named'),
+        [('stdio', True), ('streamable-http', True), ('streamable-http', False)],
     )
     def test_recovery_hints(self, monkeypatch, transport, named):
         monkeypatch.setenv('ALPACON_MCP_TRANSPORT', transport)
+        monkeypatch.setenv('ALPACON_MCP_AUTH_ENABLED', 'true')
+        monkeypatch.setenv('ALPACON_MCP_REMOTE_LEDGER', 'true' if named else '')
 
         hints = get_recovery_hints(
             HTTPStatus.FORBIDDEN, 'command ACL denied', tool_name='execute_command'
         )
 
         assert 'list_command_acls' in hints['related_tools']
-        assert ('issue_ledger_entries' in hints['related_tools']) is named
+        assert REMOVED_LEDGER_TOOLS.isdisjoint(hints['related_tools'])
         assert ('get_ledger_capability' in hints['related_tools']) is named
+        assert ('list_ledger_entries' in hints['related_tools']) is named
         text = ' '.join(hints['recovery_hints'])
         assert 'web console' in text
-        assert ('issue_ledger_entries' in text) is named
+        assert not any(name in text for name in REMOVED_LEDGER_TOOLS)
+        for detail in ('command pattern', 'service token', 'servers', 'account'):
+            assert detail in text
 
     @pytest.mark.parametrize('stdio', [True, False])
     def test_command_acl_tool_notes(self, stdio):
@@ -1096,31 +989,7 @@ class TestTransportAwarePointers:
 
         assert 'web console' in moved
         assert 'personal API token has no command list' in moved
-        assert ('issue_ledger_entries' in moved) is stdio
+        assert not any(name in moved for name in REMOVED_LEDGER_TOOLS)
+        assert ('revoke_ledger_entry' in moved) is stdio
         assert ('list_ledger_entries' in listed) is stdio
         assert ('web console' in listed) is not stdio
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'tool_name, param, phrase, gone',
-    [
-        (
-            'grant_ledger_admin',
-            'subject',
-            'machine principal is refused',
-            'machine principal',
-        ),
-    ],
-)
-async def test_ledger_argument_rule_lives_on_the_parameter(
-    tool_name, param, phrase, gone
-):
-    # Given a tool whose argument rule used to sit in its description
-
-    # When reading the published parameter and tool description
-    on_parameter, on_tool = await published_rule(tool_name, param)
-
-    # Then the parameter states the rule and the tool no longer does
-    assert phrase in on_parameter
-    assert gone not in on_tool

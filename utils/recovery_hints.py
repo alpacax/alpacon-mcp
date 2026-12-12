@@ -2,7 +2,7 @@
 
 from http import HTTPStatus
 
-from utils.common import refusal_hint, serves_ledger_tools
+from utils.common import COMMAND_PREAPPROVAL_HANDOFF, refusal_hint, serves_ledger_tools
 from utils.types import ToolResponse
 
 # Closing advice every plan gate shares: the call is settled, only a plan change moves it.
@@ -49,9 +49,8 @@ _HINT_REGISTRY: dict[tuple[int, str], dict[str, list[str]]] = {
             'Use list_command_acls to view current permissions.',
             'Ask a workspace admin to grant command ACL via create_command_acl.',
             (
-                'If command ACLs live on the command pre-approval ledger, a '
-                'Command ACL admin grants it under Pre-approved commands on the '
-                "service token's page in the web console."
+                'If command ACLs live on the command pre-approval ledger, follow '
+                f'the web console flow. {COMMAND_PREAPPROVAL_HANDOFF}'
             ),
         ],
         'related_tools': ['list_command_acls', 'create_command_acl'],
@@ -200,10 +199,10 @@ _LEDGER_HINT_ADDITIONS: dict[tuple[int, str], dict[str, list[str]]] = {
         'recovery_hints': [
             (
                 'On this server get_ledger_capability says whether the ledger '
-                'is in use, and issue_ledger_entries grants it there.'
+                'is in use, and list_ledger_entries shows existing pre-approvals.'
             ),
         ],
-        'related_tools': ['get_ledger_capability', 'issue_ledger_entries'],
+        'related_tools': ['get_ledger_capability', 'list_ledger_entries'],
     },
 }
 

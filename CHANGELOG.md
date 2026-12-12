@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **Breaking:** Removed `issue_ledger_entries`, `enable_ledger_entry`, and `grant_ledger_admin` because adding or re-enabling a pre-approved command and granting the Command ACL admin role require a person with a recent MFA sign-in. A Command ACL admin adds or re-enables commands under Pre-approved commands on the service token's page in the web console, and a person with permission to grant the role does so in Workspace settings → Command ACL. The seven other ledger tools still check capability, list entries and admins, disable or revoke entries, and revoke admin grants with the same inputs and response shapes.
+
 - Removed the `packages` toolset, its six workspace package repository tools, and both `alpacon://packages/...` resource templates (#528). In `--toolsets` or `ALPACON_MCP_TOOLSETS`, select the remaining toolsets you want, or select `workspace` to register only the always-on tools and prompts. An empty selection registers all available toolsets.
 
 ### Changed
@@ -54,14 +56,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   existing fields are removed. Severity ordering and these fields require a server deployment
   that supports them; earlier deployments ignore that ordering (the default order applies) and omit the fields, as does a caller without `alert:read` for the ordering.
 - Command pre-approval ledger tools (#362): `get_ledger_capability`, `list_ledger_entries`,
-  `issue_ledger_entries`, `revoke_ledger_entry`, `revoke_ledger_entries`, `disable_ledger_entry`,
-  `enable_ledger_entry`, `list_ledger_admins`, `grant_ledger_admin` and `revoke_ledger_admin`, in a new
-  `ledger` toolset. They manage Pre-approved commands and Command ACL admins on a workspace whose
+  `revoke_ledger_entry`, `revoke_ledger_entries`, `disable_ledger_entry`, `list_ledger_admins`, and
+  `revoke_ledger_admin`, in a new `ledger` toolset. They manage Pre-approved commands and Command ACL admins on a workspace whose
   `command_acl_surface` is `ai`. They are served over stdio, and in remote mode as the entry above
   describes; a call that reaches one where they are not served is refused before any
   sign-in is read. Over stdio the first call returns a new `status` value, `authorization_required`, carrying a
-  sign-in link a person must open before the call is retried, so a client branching on `status` has to handle it. `issue_ledger_entries` takes
-  `service_token` entries only: a personal API token has no command list on the ledger, and
+  sign-in link a person must open before the call is retried, so a client branching on `status` has to handle it.
+  A personal API token has no command list on the ledger, and
   `api_token` stays a `list_ledger_entries` filter so entries such a token already has can still be
   listed and revoked.
 
@@ -84,7 +85,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `work_session_expired` now points at `work_session_create`, because the API refuses to extend an expired session, and `work_session_extend` states that it also refuses a session that has not started (#456). Clients have nothing new to parse.
 - `execute_command`, `execute_command_multi_server`, `execute_file`, and the `guarded_execution` prompt now describe a sudo inside a command as denied at once and rerun after a person acts, name `pending_approval` for a held command, and name `error_code` for a refusal outside the Work Session gate (#456). Clients have nothing new to parse.
 - `deny_sign_request` no longer claims a CSR can be denied in any state: the API refuses any CSR past `requested` with `cert_request_in_progress` (#456). Clients have nothing new to parse.
-- `revoke_ledger_entry`, `revoke_ledger_entries`, `disable_ledger_entry`, `enable_ledger_entry` and `revoke_ledger_admin` now read each entry or admin grant first and change nothing unless it belongs to the named workspace (#445). The ledger finds an id in every workspace the signed-in admin administers, so an id from another workspace was changed while the result named this one. Such a call now returns `status: "error"` with the `entry_id` or `admin_id`, and `revoke_ledger_entries` revokes none of its ids if any belongs elsewhere.
+- `revoke_ledger_entry`, `revoke_ledger_entries`, `disable_ledger_entry`, and `revoke_ledger_admin` now read each entry or admin grant first and change nothing unless it belongs to the named workspace (#445). The ledger finds an id in every workspace the signed-in admin administers, so an id from another workspace was changed while the result named this one. Such a call now returns `status: "error"` with the `entry_id` or `admin_id`, and `revoke_ledger_entries` revokes none of its ids if any belongs elsewhere.
 - The ledger tools refuse an `ALPACON_MCP_LEDGER_URL` that is not `https`, allowing plain `http` only to a loopback host, before any sign-in starts or token is sent (#445). A deployment pointing the variable at a remote `http` host now gets `status: "error"` naming the variable.
 - A `purpose_required` response now states what happens after its deadline and how to read the result without resubmitting, alongside the approval-expiry guidance introduced in #417. Clients parsing the response gain `deadline_at`, the server's absolute ISO 8601 expiry, alongside the existing `deadline_seconds` when the server reports a valid expiry; statuses, error codes, and the 60-second purpose window are unchanged.
 - On a deployment with `ALPACON_MCP_ENV` set to `staging` or `dev`, every tool's `region` parameter also accepts `dev`, the region `list_workspaces` reports there (#434). Since #404 the SDK refused `region: "dev"`, so a client that passed back the region it had just been given failed with `Input should be 'ap1' or 'us1'`. Production publishes `ap1` and `us1` only, as before; a client has nothing new to handle.
