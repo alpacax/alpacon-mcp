@@ -357,20 +357,22 @@ ENABLED_EXTENSIONS_REFUSAL_HINTS: dict[str, str] = {
     ),
 }
 
+COMMAND_PREAPPROVAL_HANDOFF = (
+    'Ask a Command ACL admin to add or re-enable the command under Pre-approved '
+    "commands on the service token's page in the web console. Give them the "
+    'exact command pattern, service token, servers, and system account.'
+)
+
 #: 405 on every command-ACL write once the server moved command pre-approvals
 #: to the ledger. Only a server that registers the ledger tools names them;
 #: every transport gets the web console.
 COMMAND_ACL_MOVED_HINT = (
     'Command ACLs are now managed on the command pre-approval ledger, so this '
-    'endpoint no longer accepts writes. A Command ACL admin can issue or revoke '
-    "the entry under Pre-approved commands on the service token's page in the "
-    'web console; a personal API token has no command list on the ledger. Do '
-    'not retry this call.'
+    f'endpoint no longer accepts writes. {COMMAND_PREAPPROVAL_HANDOFF} '
+    'A Command ACL admin can also revoke the entry there. A personal API token '
+    'has no command list on the ledger. Do not retry this call.'
 )
-COMMAND_ACL_MOVED_STDIO_HINT = (
-    f'{COMMAND_ACL_MOVED_HINT} On this server issue_ledger_entries and '
-    'revoke_ledger_entry do the same.'
-)
+COMMAND_ACL_MOVED_STDIO_HINT = f'{COMMAND_ACL_MOVED_HINT} On this server, use revoke_ledger_entry to revoke an entry.'
 
 COMMAND_ENV_REFUSAL_HINTS: dict[str, str] = {
     'command_dangerous_env': (
@@ -427,9 +429,7 @@ REFUSAL_GATE_HINT: dict[str, str] = {
         'access; list_servers shows the servers you can reach.'
     ),
     'command_acl': (
-        'No command pre-approval admits this. A Command ACL admin grants it under '
-        "Pre-approved commands on the service token's page in the web console; "
-        'you cannot grant it yourself.'
+        f'No command pre-approval admits this. {COMMAND_PREAPPROVAL_HANDOFF}'
     ),
     'file_acl': (
         'No file transfer rule on the token covers this path, account and action. '

@@ -4,10 +4,9 @@ Stdio signs in via `utils.ledger_auth`; remote mode reads the caller's own crede
 
 import json
 from http import HTTPStatus
-from typing import Annotated, Literal, NotRequired, TypedDict
+from typing import Literal, TypedDict
 
 from mcp.server.auth.middleware.auth_context import get_access_token
-from pydantic import Field
 
 from utils import request_signal
 from utils.common import (
@@ -33,7 +32,7 @@ from utils.ledger_grant import (
     ledger_grant_of,
     ledger_url_error,
 )
-from utils.tool_annotations import ADDITIVE, DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY
+from utils.tool_annotations import DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY
 from utils.types import (
     JsonValue,
     QueryParams,
@@ -44,10 +43,6 @@ from utils.types import (
 
 _API_AUTH_ENV = '/api/auth/env/'
 _API_ACL = '/api/acl/'
-
-_SUBJECT_DESCRIPTION = (
-    "The person's Auth0 user id, e.g. auth0|abc123; a machine principal is refused."
-)
 
 # Mirrors the ledger's own batch bound.
 _BULK_MAX_ENTRIES = 200
@@ -68,35 +63,6 @@ _STDIO_ONLY_MESSAGE = (
     'A Command ACL admin can manage the entries under Pre-approved commands on '
     "the service token's page in the web console."
 )
-
-
-class LedgerEntryInput(TypedDict):
-    """One pre-approval to issue.
-
-    Only a service token may be given a new entry. `api_token` entries remain
-    on the ledger for tokens that already had them, so the list and revoke
-    tools still reach them, but a personal API token gets no new command list.
-    """
-
-    # A plain string rather than a one-value Literal: the SDK validates the
-    # schema before the tool runs, and a const would refuse 'api_token' with a
-    # bare literal_error instead of the reason issue_ledger_entries gives.
-    principal_type: Annotated[
-        str,
-        Field(
-            description=(
-                "Must be 'service_token'. A personal API token has no command "
-                "list on the ledger, so 'api_token' is refused."
-            ),
-        ),
-    ]
-    principal_id: str
-    command_pattern: str
-    username: str
-    groupname: NotRequired[str]
-    server_ids: NotRequired[list[str]]
-    expires_at: NotRequired[str | None]
-    enabled: NotRequired[bool]
 
 
 async def _ledger_target(
@@ -375,15 +341,14 @@ async def _ledger_call(
     workspace: str,
     token: str | None,
     default_message: str,
-    scope_to_workspace: Literal['query', 'body'] | None = None,
+    scope_to_workspace: bool = False,
     rows_here: tuple[Literal['entries', 'admins'], list[str]] | None = None,
     json_data: RequestBody | None = None,
     params: QueryParams | None = None,
     **id_context: object,
 ) -> ToolResponse:
-    """Resolve the ledger target, then call it; `scope_to_workspace` puts the workspace
-    id in the query (lists) or body (writes), which the ledger demands, and
-    `rows_here` names entries or admin grants that must belong to it first."""
+    """Resolve the ledger target, then call it. `scope_to_workspace` adds its ID to
+    the list query. `rows_here` names entries or admin grants to check first."""
     target = await _ledger_target(region, workspace, token)
     if isinstance(target, dict):
         return target
@@ -401,10 +366,8 @@ async def _ledger_call(
         )
         if refused is not None:
             return refused
-    if scope_to_workspace == 'query':
+    if scope_to_workspace:
         params = {'workspace_id': target.workspace_id, **(params or {})}
-    elif scope_to_workspace == 'body':
-        json_data = {'workspace_id': target.workspace_id, **(json_data or {})}
 
     return await _ledger_request(
         target,
@@ -489,7 +452,7 @@ async def get_ledger_capability(
     description=(
         "List the workspace's active command pre-approvals (Pre-approved "
         'commands) on the command pre-approval ledger. Requires a Command ACL '
-        'admin. Related: get_ledger_capability, issue_ledger_entries, '
+        'admin. Related: get_ledger_capability, '
         'revoke_ledger_entry, disable_ledger_entry.'
     ),
     annotations=READ_ONLY,
@@ -519,63 +482,9 @@ async def list_ledger_entries(
         region=region,
         workspace=workspace,
         token=kwargs.get('token'),
-        scope_to_workspace='query',
+        scope_to_workspace=True,
         params=params,
         default_message='Failed to list command pre-approval ledger entries',
-    )
-
-
-@mcp_tool_handler(
-    description=(
-        'Issue one or more command pre-approvals on the command pre-approval '
-        'ledger, so a service token may run a matching command without a human '
-        'approval. Service tokens only: a personal API token has no command '
-        'list on the ledger, so an api_token entry cannot be issued; the ones a '
-        "token already has are listed with list_ledger_entries(principal_type='api_token') "
-        'and revoked with revoke_ledger_entry. All or nothing: one rejected entry refuses the batch. An '
-        'entry is never edited; revoke it and issue a new one. Requires a '
-        'Command ACL admin. Related: list_ledger_entries, revoke_ledger_entry.'
-    ),
-    annotations=ADDITIVE,
-    meta={'anthropic/searchHint': 'pre-approved commands ledger issue add acl'},
-)
-async def issue_ledger_entries(
-    workspace: str,
-    entries: list[LedgerEntryInput],
-    region: str = '',
-    **kwargs: str,
-) -> ToolResponse:
-    """Issue 1 to 200 entries at once; omitted `server_ids` applies on every server."""
-    if not entries:
-        return error_response('entries must not be empty')
-    if len(entries) > _BULK_MAX_ENTRIES:
-        return error_response(
-            f'entries holds {len(entries)} items; at most {_BULK_MAX_ENTRIES} '
-            'may be issued in one call'
-        )
-    refused = [
-        index
-        for index, entry in enumerate(entries)
-        if entry.get('principal_type') != 'service_token'
-    ]
-    if refused:
-        return error_response(
-            'Only a service token can be given a command pre-approval; a '
-            'personal API token has no command list on the ledger. Entries '
-            f'at index {refused} name another principal_type.',
-            region=region,
-            workspace=workspace,
-        )
-
-    return await _ledger_call(
-        'POST',
-        'entries/bulk/',
-        region=region,
-        workspace=workspace,
-        token=kwargs.get('token'),
-        scope_to_workspace='body',
-        json_data={'entries': [dict(e) for e in entries]},
-        default_message='Failed to issue command pre-approval ledger entries',
     )
 
 
@@ -644,30 +553,13 @@ async def revoke_ledger_entries(
     )
 
 
-async def _set_entry_enabled(
-    action: Literal['disable', 'enable'],
-    workspace: str,
-    entry_id: str,
-    region: str,
-    token: str | None,
-) -> ToolResponse:
-    return await _ledger_call(
-        'POST',
-        f'entries/{entry_id}/{action}/',
-        region=region,
-        workspace=workspace,
-        token=token,
-        default_message=f'Failed to {action} the command pre-approval ledger entry',
-        rows_here=('entries', [entry_id]),
-        entry_id=entry_id,
-    )
-
-
 @mcp_tool_handler(
     description=(
         'Stop one command pre-approval from matching without revoking it. '
-        'Reversible with enable_ledger_entry. An entry of another workspace is '
-        'refused. Requires a Command ACL admin.'
+        'An entry of another workspace is refused. Requires a Command ACL admin. '
+        'To re-enable the command, ask a Command ACL admin to open Pre-approved '
+        "commands on the service token's page in the web console. Give them the "
+        'exact command pattern, service token, servers, and system account.'
     ),
     annotations=IDEMPOTENT_WRITE,
     meta={'anthropic/searchHint': 'pre-approved commands ledger disable pause'},
@@ -675,26 +567,15 @@ async def _set_entry_enabled(
 async def disable_ledger_entry(
     workspace: str, entry_id: str, region: str = '', **kwargs: str
 ) -> ToolResponse:
-    """Disable one ledger entry; enable_ledger_entry undoes it."""
-    return await _set_entry_enabled(
-        'disable', workspace, entry_id, region, kwargs.get('token')
-    )
-
-
-@mcp_tool_handler(
-    description=(
-        'Let a disabled command pre-approval match again. An entry of another '
-        'workspace is refused. Requires a Command ACL admin. Related: '
-        'disable_ledger_entry.'
-    ),
-    annotations=IDEMPOTENT_WRITE,
-    meta={'anthropic/searchHint': 'pre-approved commands ledger enable resume'},
-)
-async def enable_ledger_entry(
-    workspace: str, entry_id: str, region: str = '', **kwargs: str
-) -> ToolResponse:
-    return await _set_entry_enabled(
-        'enable', workspace, entry_id, region, kwargs.get('token')
+    return await _ledger_call(
+        'POST',
+        f'entries/{entry_id}/disable/',
+        region=region,
+        workspace=workspace,
+        token=kwargs.get('token'),
+        default_message='Failed to disable the command pre-approval ledger entry',
+        rows_here=('entries', [entry_id]),
+        entry_id=entry_id,
     )
 
 
@@ -702,7 +583,7 @@ async def enable_ledger_entry(
     description=(
         "List the workspace's Command ACL admins: the people who may change its "
         'command pre-approval ledger. Requires a Command ACL admin. Related: '
-        'grant_ledger_admin, revoke_ledger_admin.'
+        'revoke_ledger_admin.'
     ),
     annotations=READ_ONLY,
     meta={'anthropic/searchHint': 'command acl admin ledger list'},
@@ -723,7 +604,7 @@ async def list_ledger_admins(
         region=region,
         workspace=workspace,
         token=kwargs.get('token'),
-        scope_to_workspace='query',
+        scope_to_workspace=True,
         params=params,
         default_message='Failed to list Command ACL admins',
     )
@@ -731,41 +612,10 @@ async def list_ledger_admins(
 
 @mcp_tool_handler(
     description=(
-        'Make a person a Command ACL admin of the workspace, so they may change '
-        'its command pre-approval ledger. Requires a Command ACL admin. Related: '
-        'list_ledger_admins, revoke_ledger_admin.'
-    ),
-    annotations=ADDITIVE,
-    meta={'anthropic/searchHint': 'command acl admin ledger grant add'},
-)
-async def grant_ledger_admin(
-    workspace: str,
-    subject: Annotated[str, Field(description=_SUBJECT_DESCRIPTION)],
-    email: str = '',
-    region: str = '',
-    **kwargs: str,
-) -> ToolResponse:
-    """`subject` is the person's Auth0 user id, e.g. 'auth0|abc123'."""
-    if not subject.strip():
-        return error_response('subject must not be empty')
-
-    return await _ledger_call(
-        'POST',
-        'admins/',
-        region=region,
-        workspace=workspace,
-        token=kwargs.get('token'),
-        scope_to_workspace='body',
-        json_data={'subject': subject, 'email': email},
-        default_message='Failed to grant Command ACL admin',
-    )
-
-
-@mcp_tool_handler(
-    description=(
         'Remove a Command ACL admin from the workspace. An admin grant of another '
-        'workspace is refused. The last admin cannot be removed; grant another '
-        'first. Requires a Command ACL admin. '
+        'workspace is refused. The last admin cannot be removed. To replace them, '
+        'ask a workspace admin with permission to grant the role in Workspace '
+        'settings → Command ACL in the web console first. Requires a Command ACL admin. '
         'Related: list_ledger_admins (find admin_id).'
     ),
     annotations=DESTRUCTIVE,

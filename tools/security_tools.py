@@ -6,6 +6,7 @@ from pydantic import Field
 
 from utils.api_call import http_call_response
 from utils.common import (
+    COMMAND_PREAPPROVAL_HANDOFF,
     build_list_params,
     empty_value_error,
     error_response,
@@ -66,17 +67,15 @@ def _command_acl_moved_note(serves_ledger: bool) -> str:
     """Note for the command-ACL write tools; only a server that registers the ledger
     tools (stdio, or remote with the ledger on) names them."""
     ledger_tools = (
-        ', or with issue_ledger_entries and revoke_ledger_entry on this server '
-        '(get_ledger_capability reports command_acl_surface "ai")'
+        ' Use revoke_ledger_entry to revoke an entry on this MCP server.'
         if serves_ledger
         else ''
     )
     return (
         ' On a server that manages command ACLs on the command pre-approval '
-        'ledger, this write is refused with 405 command_acl_moved; a Command '
-        'ACL admin then issues or revokes the entry under Pre-approved commands '
-        f"on the service token's page in the web console{ledger_tools}. A "
-        'personal API token has no command list on the ledger. Do not retry it.'
+        f'ledger, this write is refused with 405 command_acl_moved. {COMMAND_PREAPPROVAL_HANDOFF} '
+        f'A Command ACL admin can also revoke the entry there.{ledger_tools} '
+        'A personal API token has no command list on the ledger. Do not retry it.'
     )
 
 
@@ -100,7 +99,7 @@ _COMMAND_ACL_LIST_NOTE = _command_acl_list_note(serves_ledger_tools())
 
 
 @mcp_tool_handler(
-    description='List command ACL rules that control which commands can be executed. When to use: checking command execution permissions or debugging 403 errors from execute_command. Related: create_command_acl (add rules), list_server_acls (server access rules), list_file_acls (file access rules).'
+    description='List command ACL rules that control which commands can be executed. When to use: checking command execution permissions or debugging 403 errors from execute_command. Related: create_command_acl (add rules on the workspace server), list_server_acls (server access rules), list_file_acls (file access rules).'
     + _COMMAND_ACL_LIST_NOTE,
     annotations=READ_ONLY,
     meta={'anthropic/searchHint': 'command acl permission rules security'},
