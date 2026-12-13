@@ -187,6 +187,8 @@ Set `parallel=False` to walk the list one host at a time—useful for a rolling 
 
 A command outside the token's ACL comes back as an API error inside a successful HTTP response with `data.status_code` 403 or 404. Where the workspace server manages command ACLs, add the command to the token's ACL with `create_command_acl` or ask an administrator to add it in the web console. Where the ledger manages command ACLs, `create_command_acl` returns `error_code: "command_acl_moved"`. Follow the [web console handoff](#pre-approve-a-command-on-the-ledger) in that case. A personal API token has no command list on the ledger.
 
+If `create_command_acl` returns `pending_approval`, give its `approval_request_id` and `review_url`, if present, to a person to decide in the Alpacon web console. Once approved, check `list_command_acls` for the rule before using it. Do not call `create_command_acl` again for that request.
+
 ### Pre-approve a command on the ledger
 
 In a workspace that uses the ledger, a Command ACL admin can pre-approve a command for a service token. The agent can check existing entries over stdio or on a remote MCP server with the ledger tools enabled.
@@ -315,6 +317,8 @@ There is no writable `groups` field on a user—membership is its own record, wh
 2. `create_api_token(workspace, name="deploy-bot", scopes=[...], expires_at="2026-12-31T00:00:00Z")`
 3. `create_server_acl(workspace, server_id=..., api_token_id=...)` to bound server access further. Where the workspace server manages command ACLs, use `create_command_acl(workspace, command="systemctl restart nginx", api_token_id=...)` to bound command access. Where the ledger manages command ACLs, `create_command_acl` returns `command_acl_moved` and a personal API token has no command list. To pre-approve a command for a service token, follow the [web console handoff](#pre-approve-a-command-on-the-ledger).
 4. `bulk_server_acl(workspace, action="add", server_ids=[...], api_token_id=...)` when the list is long
+
+Pass `service_token_id` when creating a service token's ACL rule or making a bulk change. If a write returns `pending_approval`, give the approval request ID and any review link to a person to decide in the Alpacon web console. After approval, verify the result with the matching ACL list tool. Do not resubmit the write.
 
 Token management needs JWT/OAuth, a browser session, or a login-source token. Called with an API token from `token.json`, these return 403—by the server's design, not a misconfiguration.
 

@@ -1151,6 +1151,12 @@ The `command` and `path` a rule matches on must not be empty or whitespace-only.
 
 For command and file ACLs, an empty `username` on an API token's rule matches only the system account whose name equals the token user's Alpacon username; on a service token's rule, which has no user, it allows any system account. `*` also allows any system account; a specific username restricts the rule to that account. On update, omitting `username` keeps its current value, while sending `""` restores that token-specific matching. An empty `groupname` allows any group.
 
+When Alpacon queues a service token's ACL create, update, or bulk add for approval, the tool returns `status: "pending_approval"` and `category: "ACL_CHANGE_PENDING"`. The result includes `approval_request_id`, `region`, `workspace`, IDs supplied by the caller, and `action` for a bulk add. `requires_human_approval` is `true` and `approvable_by_agent` is `false`. If Alpacon sends an HTTPS `review_url` or an HTTP link to `localhost`, the tool includes it in the result and in `next_action`.
+
+Give the request ID and any review link to a person to decide in the Alpacon web console. The old rule stays in force while the edit waits and if it is rejected. After approval, check `list_server_acls`, `list_file_acls`, or `list_command_acls` for the requested rule. Do not resubmit. Removals apply immediately.
+
+For HTTP 400 `service_token_expired`, delete the rule or ask a person to rotate the token in the Alpacon web console before trying the change again. For `service_token_update_pending`, wait for a decision on the other change to that token, then try again.
+
 On a server that manages command ACLs on the command pre-approval ledger, `create_command_acl`, `update_command_acl`, and `delete_command_acl` are refused with 405 and `error_code` `command_acl_moved`. Retrying the call does not help. Ask a Command ACL admin to add or re-enable the command under Pre-approved commands on the service token's page in the web console. Give them the exact command pattern, service token, servers, and system account. An admin can revoke entries there or use `revoke_ledger_entry` when the MCP server registers the [ledger tools](#-command-pre-approval-ledger-tools). A personal API token has no command list on the ledger. `list_command_acls` still returns the workspace server's rules, which have no effect on the ledger. A server that manages command ACLs itself continues to accept all four tools.
 
 ---

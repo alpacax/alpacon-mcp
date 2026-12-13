@@ -37,6 +37,7 @@ A person approves Work Sessions, held commands, sudo, and sudo policy requests, 
 - `COMMAND_AWAITING_APPROVAL`: the command runs on its own once approved. Read its result with `check_command_status` and the `command_id`. Do not submit it again, through `execute_command` or `execute_file`; a second submission may run it twice.
 - `WORK_SESSION_PENDING`, `WORK_SESSION_MOD_PENDING`, `WORK_SESSION_EXTENSION_PENDING`: poll `work_session_get` until the session shows the decision. Do not send the create, update, or extension again.
 - `SUDO_POLICY_REQUEST_PENDING`: rerun the sudo command once the policy request is approved. Do not file the request again.
+- `ACL_CHANGE_PENDING`: give the `approval_request_id` and `review_url`, if present, to a person to decide in the Alpacon web console. The old rule stays in force until the edit is approved. After approval, verify the result with the ACL list tool named in `next_action`. Do not resend the change.
 
 When a refusal says the workspace does not allow this agent (`error_code="work_session_agent_not_allowed"`, `missing="allowed_agent"`, usually on `work_session_create`), stop and tell the person: only a workspace admin can change it, and retrying or another route will not succeed.
 

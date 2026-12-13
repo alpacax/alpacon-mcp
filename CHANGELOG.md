@@ -10,7 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - **Breaking:** Removed `issue_ledger_entries`, `enable_ledger_entry`, and `grant_ledger_admin` because adding or re-enabling a pre-approved command and granting the Command ACL admin role require a person with a recent MFA sign-in. A Command ACL admin adds or re-enables commands under Pre-approved commands on the service token's page in the web console, and a person with permission to grant the role does so in Workspace settings → Command ACL. The seven other ledger tools still check capability, list entries and admins, disable or revoke entries, and revoke admin grants with the same inputs and response shapes.
-
 - Removed the `packages` toolset, its six workspace package repository tools, and both `alpacon://packages/...` resource templates (#528). In `--toolsets` or `ALPACON_MCP_TOOLSETS`, select the remaining toolsets you want, or select `workspace` to register only the always-on tools and prompts. An empty selection registers all available toolsets.
 
 ### Changed
@@ -71,6 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** the SSE transport and the `alpacon-mcp-sse` console script are removed. SSE is deprecated in the MCP specification. Use `alpacon-mcp` (stdio) for local clients, or `alpacon-mcp-http` (streamable HTTP with OAuth) for remote access.
 
 ### Fixed
+- ACL create, update, and bulk add now report a queued service token change as `pending_approval` with `category: "ACL_CHANGE_PENDING"`, `approval_request_id`, and optional `review_url` (#540). Clients should follow `next_action` and verify the result after a person approves it in the Alpacon web console. HTTP 400 refusals with `service_token_expired` or `service_token_update_pending` include recovery guidance in `message`.
 - `webftp_upload_file` and `webftp_upload_content` now return an error with `upload_id` when the create response carries no `upload_url`, instead of reporting a direct upload that sent no bytes (#534). An upcoming Alpacon server release withholds the URL from a token without an upload scope; current servers return it, so this client adds no scope check of its own. Clients should treat this as a failed upload; successful responses are unchanged.
 - Command status polls use the legacy `details` error response outside HTTP 402, 403, 405, and 429, even when the upstream body carries typed refusal fields (#530). Clients should read `details` for those poll errors, where bodies carrying typed refusal fields retain only documented fields.
 - The OAuth callback no longer continues to Stage 2 when the MFA Stage 1 token exchange fails (#250). A non-2xx answer from Auth0, a 3xx included, or a transport error now ends the flow: the client's `redirect_uri` receives `error=access_denied`, `error_description` and the original `state`, or the callback answers a JSON OAuth error when no trusted `redirect_uri` remains. A client that only ever saw the Stage 2 redirect from this callback must now handle `access_denied` as a failed sign-in.

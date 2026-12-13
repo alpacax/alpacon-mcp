@@ -40,4 +40,6 @@ A refused request can carry `gate`, `missing`, `next`, and `hint`. `missing` nam
 - `command_inline_credential`: the command line carried a secret. See the secrets section of [files.md](files.md).
 - `auth_verification_unavailable`: Alpacon could not check the credential just now. The credential was not rejected, so do not sign in again; retry in a moment.
 - API token management (create, update, delete, duplicate, rotate) needs a browser sign-in and refuses a static API token before sending anything.
+- `service_token_expired`: delete the rule, or ask a person to rotate the token in the Alpacon web console before trying the change again.
+- `service_token_update_pending`: wait for a decision on the other change to this service token, then try the ACL change again.
 - MFA: see [mfa.md](mfa.md).

@@ -543,6 +543,25 @@ class TestCreateServerAcl:
 
 class TestUpdateServerAcl:
     @pytest.mark.asyncio
+    async def test_token_refusal_keeps_one_period(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.patch.return_value = {
+            **HTTP_ERROR_ENVELOPE,
+            'status_code': HTTPStatus.BAD_REQUEST,
+            'response': '{"code":"service_token_update_pending","source":null}',
+            'message': 'The service token is locked.',
+        }
+
+        result = await update_server_acl(
+            acl_id='acl-1', workspace='testworkspace', server_id=SERVER_ID, region='ap1'
+        )
+
+        assert result['message'].startswith(
+            'The service token is locked. Another change'
+        )
+
+    @pytest.mark.asyncio
     async def test_update_server(self, mock_http_client, mock_token_manager):
         mock_http_client.patch.return_value = {
             'id': 'acl-1',
