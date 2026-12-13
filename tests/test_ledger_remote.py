@@ -49,7 +49,11 @@ from tools.ledger_tools import (
 from utils import declared_agent, request_signal
 from utils.auth import Auth0TokenVerifier
 from utils.auth_error_middleware import UpstreamAuthErrorMiddleware
-from utils.common import is_remote_ledger_enabled, serves_ledger_tools
+from utils.common import (
+    is_remote_ledger_enabled,
+    ledger_transport_supported,
+    serves_ledger_tools,
+)
 from utils.error_handler import UpstreamAuthError
 from utils.ledger_auth import AUTHORIZATION_REQUIRED
 from utils.ledger_grant import (
@@ -138,7 +142,7 @@ class TestFlag:
         monkeypatch.setenv('ALPACON_MCP_TRANSPORT', transport)
         monkeypatch.setenv('ALPACON_MCP_REMOTE_LEDGER', flag)
         assert is_remote_ledger_enabled() is enabled
-        assert serves_ledger_tools() is (enabled or transport == 'stdio')
+        assert ledger_transport_supported() is (enabled or transport == 'stdio')
 
     @pytest.mark.parametrize(
         ('transport', 'auth', 'flag', 'registered'),
@@ -169,6 +173,7 @@ class TestFlag:
             server.prepare(transport, toolsets='ledger')
 
         assert ('ledger_tools' in handed['m']) is registered
+        assert serves_ledger_tools() is registered
 
 
 class TestEnvelopes:

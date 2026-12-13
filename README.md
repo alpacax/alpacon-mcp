@@ -492,13 +492,17 @@ Personal API tokens and OAuth/browser callers use an active, approved Work Sessi
 - **list_server_acls** / **create_server_acl** / **update_server_acl** / **delete_server_acl** / **bulk_server_acl**: Which servers a token may reach
 - **list_file_acls** / **create_file_acl** / **update_file_acl** / **delete_file_acl**: Which paths a token may transfer
 
+When Alpacon queues a service token's ACL change, the tool returns `pending_approval` with `category: "ACL_CHANGE_PENDING"`. Give the `approval_request_id` and `review_url`, if present, to a person to decide in the Alpacon web console. The old rule stays in force while an edit waits. Removals apply immediately. After approval, check the matching list tool. Do not send the change again.
+
 ### 📜 Command pre-approval ledger
 - **get_ledger_capability**: Whether the workspace uses the ledger, and whether you are a Command ACL admin of it
-- **list_ledger_entries** / **issue_ledger_entries**: Pre-approved commands a token may run without a human approval
-- **revoke_ledger_entry** / **revoke_ledger_entries** / **disable_ledger_entry** / **enable_ledger_entry**: Withdraw or pause an entry
-- **list_ledger_admins** / **grant_ledger_admin** / **revoke_ledger_admin**: Who may change the ledger
+- **list_ledger_entries**: Pre-approved commands a token may run without a human approval
+- **revoke_ledger_entry** / **revoke_ledger_entries** / **disable_ledger_entry**: Withdraw or pause an entry
+- **list_ledger_admins** / **revoke_ledger_admin**: List or remove Command ACL admins
 
 These are served over stdio, and in remote mode once the operator enables them, and need a separate browser sign-in on first use; see `docs/api-reference.md`.
+
+For a service token, ask a Command ACL admin with a recent MFA sign-in to add or re-enable a command under Pre-approved commands on the token's page in the web console. Give them the exact command pattern, service token, servers, and system account. To revoke an older personal API token entry, use `revoke_ledger_entry` with its ledger entry ID. A person with permission to grant the role does so in Workspace settings → Command ACL after a recent MFA sign-in.
 
 ### 🔑 MFA
 - **show_mfa**: Show the user an Authenticate button for a fresh MFA check, in a client that renders MCP Apps

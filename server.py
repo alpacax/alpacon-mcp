@@ -21,7 +21,12 @@ from starlette.responses import JSONResponse
 from utils import local_signal
 from utils.auth0_env import get_auth0_env
 from utils.client_surfaces import bind_tool_call_round
-from utils.common import MCP_VERSION, is_auth_enabled, serves_ledger_tools
+from utils.common import (
+    MCP_VERSION,
+    is_auth_enabled,
+    ledger_transport_supported,
+    set_ledger_tools_selected,
+)
 from utils.declared_agent import capture_declared_agent, use_environment_fallback
 from utils.health import get_health_info
 from utils.http_client import http_client
@@ -481,13 +486,14 @@ def prepare(
 
     # Import triggers registration: @mcp_tool_handler runs at import time.
     modules = _modules_to_load(toolsets, remote_mode)
-    if not serves_ledger_tools() and modules & LEDGER_MODULES:
+    if not ledger_transport_supported() and modules & LEDGER_MODULES:
         logger.info(
             'Not registering ledger modules on %s: %s',
             transport,
             ', '.join(sorted(modules & LEDGER_MODULES)),
         )
         modules -= LEDGER_MODULES
+    set_ledger_tools_selected(bool(modules & LEDGER_MODULES))
     ordered = sorted(modules)
     for module_name in ordered:
         importlib.import_module(f'{TOOLS_PACKAGE}.{module_name}')
