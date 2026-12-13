@@ -20,7 +20,6 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 import server
-import utils.common as common
 from tests.conftest import http_client_fixture
 from tests.oauth._support import (
     OAUTH_ENV,
@@ -159,7 +158,6 @@ class TestFlag:
         handed: dict[str, set[str]] = {}
         monkeypatch.setattr(res, 'register_resources', lambda m: handed.update(m=m))
         monkeypatch.setattr(declared_agent, '_environment_fallback', False)
-        monkeypatch.setattr(common, '_ledger_tools_selected', False)
         monkeypatch.setattr(server, 'mcp', MagicMock())
         monkeypatch.setenv('ALPACON_MCP_TRANSPORT', 'restored-on-teardown')
         monkeypatch.setenv('ALPACON_MCP_AUTH_ENABLED', auth)

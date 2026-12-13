@@ -482,11 +482,12 @@ class TestCommandRefusalResults:
                         'Use list_command_acls to view current permissions.',
                         'Ask a workspace admin to grant command ACL via create_command_acl.',
                         (
-                            'If command ACLs live on the command pre-approval ledger, follow '
-                            'the web console flow. Ask a Command ACL admin to add or '
+                            'If the workspace uses the command pre-approval ledger, check which token submitted '
+                            'the command. For a service token, ask a Command ACL admin to add or '
                             're-enable the command under Pre-approved commands on the '
                             "service token's page in the web console. Give them the exact "
-                            'command pattern, service token, servers, and system account.'
+                            'command pattern, service token, servers, and system account. '
+                            "For a personal API token, follow the workspace's command approval policy."
                         ),
                     ],
                     'related_tools': ['list_command_acls', 'create_command_acl'],

@@ -60,7 +60,7 @@ _STDIO_ONLY_MESSAGE = (
     'Managing the command pre-approval ledger needs a local stdio MCP server, '
     'or a remote MCP server with the ledger enabled: the ledger accepts only a '
     "person's own sign-in, and this server has no way to keep one per caller. "
-    'A Command ACL admin can manage the entries under Pre-approved commands on '
+    'A Command ACL admin can manage service token entries under Pre-approved commands on '
     "the service token's page in the web console."
 )
 

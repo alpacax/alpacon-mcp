@@ -19,10 +19,17 @@ from mcp.types import ClientCapabilities
 
 import server as server_module
 from server import mcp
-from utils import local_signal, request_signal
+from utils import common, local_signal, request_signal
 from utils.auth import Auth0TokenVerifier
 from utils.client_surfaces import bind_tool_call_round
 from utils.http_client import AlpaconHTTPClient
+
+
+@pytest.fixture(autouse=True)
+def ledger_tool_selection(monkeypatch) -> Callable[[bool], None]:
+    """Start each test with no ledger toolset selected and restore it afterward."""
+    monkeypatch.setattr(common, '_ledger_tools_selected', False)
+    return common.set_ledger_tools_selected
 
 
 @pytest.fixture(autouse=True)

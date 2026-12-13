@@ -187,7 +187,7 @@ Set `parallel=False` to walk the list one host at a time—useful for a rolling 
 
 If the server refuses the submission with HTTP 403, read the tool result's top-level `status_code` and `error_code`. If the server accepts the command and a gate rejects it before delivery, read `details.status: "rejected"` and the top-level `rejection_cause`, such as `command_acl_denied`. Use `check_command_status` if the command is still pending.
 
-Where the workspace server manages command ACLs, add the command to the token's ACL with `create_command_acl` or ask an administrator to add it in the web console. Where the ledger manages command ACLs, `create_command_acl` returns `error_code: "command_acl_moved"`. Follow the [web console handoff](#pre-approve-a-command-on-the-ledger) in that case. A personal API token has no command list on the ledger.
+Where the workspace server manages command ACLs, add the command to the token's ACL with `create_command_acl` or ask an administrator to add it in the web console. Where the ledger manages command ACLs, `create_command_acl` returns `error_code: "command_acl_moved"`. For a service token, follow the [web console handoff](#pre-approve-a-command-on-the-ledger). For a personal API token, follow the workspace's command approval policy.
 
 If `create_command_acl` returns `pending_approval`, give its `approval_request_id` and `review_url`, if present, to a person to decide in the Alpacon web console. Once approved, check `list_command_acls` for the rule before using it. Do not call `create_command_acl` again for that request.
 
@@ -200,6 +200,8 @@ In a workspace that uses the ledger, a Command ACL admin can pre-approve a comma
 3. If the entry is missing, ask a Command ACL admin with a recent MFA sign-in to add it under Pre-approved commands on the service token's page in the web console. If the entry is disabled, ask them to re-enable it there. Give them the exact command pattern (for example, `systemctl is-active nginx`), the service token name and UUID, the target servers, and the system account the command runs as.
 
 To pause an entry, use `disable_ledger_entry`. To withdraw it permanently, use `revoke_ledger_entry` or `revoke_ledger_entries`. Use `list_ledger_admins` to find a Command ACL admin.
+
+To revoke an older personal API token entry, use an MCP server with the ledger tools enabled. List entries with `list_ledger_entries(workspace, principal_type="api_token", principal_id="<personal API token UUID>")`, then pass the entry's ID to `revoke_ledger_entry`.
 
 ---
 
@@ -317,7 +319,7 @@ There is no writable `groups` field on a user—membership is its own record, wh
 
 1. `list_api_token_scopes(workspace)` and `list_api_token_presets(workspace)` to see what is available
 2. `create_api_token(workspace, name="deploy-bot", scopes=[...], expires_at="2026-12-31T00:00:00Z")`
-3. `create_server_acl(workspace, server_id=..., api_token_id=...)` to bound server access further. Where the workspace server manages command ACLs, use `create_command_acl(workspace, command="systemctl restart nginx", api_token_id=...)` to bound command access. Where the ledger manages command ACLs, `create_command_acl` returns `command_acl_moved` and a personal API token has no command list. To pre-approve a command for a service token, follow the [web console handoff](#pre-approve-a-command-on-the-ledger).
+3. `create_server_acl(workspace, server_id=..., api_token_id=...)` to bound server access further. Where the workspace server manages command ACLs, use `create_command_acl(workspace, command="systemctl restart nginx", api_token_id=...)` to bound command access. Where the ledger manages command ACLs, `create_command_acl` returns `command_acl_moved`. Follow the workspace's command approval policy for a personal API token or the [web console handoff](#pre-approve-a-command-on-the-ledger) for a service token.
 4. `bulk_server_acl(workspace, action="add", server_ids=[...], api_token_id=...)` when the list is long
 
 Pass `service_token_id` when creating a service token's ACL rule or making a bulk change. If a write returns `pending_approval`, give the approval request ID and any review link to a person to decide in the Alpacon web console. After approval, verify the result with the matching ACL list tool. Do not resubmit the write.

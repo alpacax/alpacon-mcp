@@ -358,26 +358,40 @@ ENABLED_EXTENSIONS_REFUSAL_HINTS: dict[str, str] = {
 }
 
 COMMAND_PREAPPROVAL_HANDOFF = (
-    'Ask a Command ACL admin to add or re-enable the command under Pre-approved '
+    'For a service token, ask a Command ACL admin to add or re-enable the command under Pre-approved '
     "commands on the service token's page in the web console. Give them the "
-    'exact command pattern, service token, servers, and system account.'
+    'exact command pattern, service token, servers, and system account. '
+    "For a personal API token, follow the workspace's command approval policy."
 )
 COMMAND_ACL_REVOKE_HANDOFF = (
-    'Ask a Command ACL admin to revoke the entry under Pre-approved commands '
+    'For a service token entry, ask a Command ACL admin to revoke the entry under Pre-approved commands '
     "on the service token's page in the web console."
 )
+LEGACY_COMMAND_ACL_REVOKE = 'To revoke an older personal API token entry, call revoke_ledger_entry with the ledger entry ID.'
+_LEGACY_COMMAND_ACL_REVOKE_OTHER_SERVER = (
+    'To revoke an older personal API token entry, use an MCP server with the ledger tools enabled '
+    'and call revoke_ledger_entry with the ledger entry ID there.'
+)
+
+
+def command_acl_revoke_handoff(ledger_selected: bool) -> str:
+    """Give the revocation path for each token type."""
+    legacy = (
+        LEGACY_COMMAND_ACL_REVOKE
+        if ledger_selected
+        else _LEGACY_COMMAND_ACL_REVOKE_OTHER_SERVER
+    )
+    return f'{COMMAND_ACL_REVOKE_HANDOFF} {legacy}'
+
 
 #: 405 on every command-ACL write once the server moved command pre-approvals
-#: to the ledger. Only a server that registers the ledger tools names them;
-#: every transport gets the web console.
+#: to the ledger. The service-token console handoff works on every transport.
 COMMAND_ACL_MOVED_HINT = (
     'Command ACLs are now managed on the command pre-approval ledger, so this '
     f'endpoint no longer accepts writes. {COMMAND_PREAPPROVAL_HANDOFF} '
-    'A Command ACL admin can also revoke the entry there. A personal API token '
-    'has no command list on the ledger. Do not retry this call.'
+    'Do not retry this call.'
 )
-_LEDGER_REVOKE_HINT = ' On this server, use revoke_ledger_entry to revoke an entry.'
-COMMAND_ACL_MOVED_STDIO_HINT = f'{COMMAND_ACL_MOVED_HINT}{_LEDGER_REVOKE_HINT}'
+COMMAND_ACL_MOVED_STDIO_HINT = f'{COMMAND_ACL_MOVED_HINT} {LEGACY_COMMAND_ACL_REVOKE}'
 
 COMMAND_ENV_REFUSAL_HINTS: dict[str, str] = {
     'command_dangerous_env': (
@@ -1001,10 +1015,9 @@ def unwrap_http_result(
                 else 'Command ACLs are now managed on the command pre-approval ledger.'
             )
             hint = _with_refusal_hint(
-                reason, f'{COMMAND_ACL_REVOKE_HANDOFF} Do not retry this call.'
+                reason,
+                f'{command_acl_revoke_handoff(serves_ledger_tools())} Do not retry this call.',
             )
-            if serves_ledger_tools():
-                hint += _LEDGER_REVOKE_HINT
         elif hint is None and not server_reason and not has_call:
             hint = _ERROR_CODE_HINT.get(code)
             if code == 'command_acl_moved' and serves_ledger_tools():

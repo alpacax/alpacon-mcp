@@ -49,8 +49,8 @@ _HINT_REGISTRY: dict[tuple[int, str], dict[str, list[str]]] = {
             'Use list_command_acls to view current permissions.',
             'Ask a workspace admin to grant command ACL via create_command_acl.',
             (
-                'If command ACLs live on the command pre-approval ledger, follow '
-                f'the web console flow. {COMMAND_PREAPPROVAL_HANDOFF}'
+                'If the workspace uses the command pre-approval ledger, check which token submitted '
+                f'the command. {COMMAND_PREAPPROVAL_HANDOFF}'
             ),
         ],
         'related_tools': ['list_command_acls', 'create_command_acl'],

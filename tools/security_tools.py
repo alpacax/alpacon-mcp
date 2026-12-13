@@ -8,10 +8,11 @@ from pydantic import Field, HttpUrl
 
 from utils.api_call import http_call_response
 from utils.common import (
-    COMMAND_ACL_REVOKE_HANDOFF,
     COMMAND_PREAPPROVAL_HANDOFF,
+    LEGACY_COMMAND_ACL_REVOKE,
     RefusalRendering,
     build_list_params,
+    command_acl_revoke_handoff,
     empty_value_error,
     error_response,
     exclude_none,
@@ -178,20 +179,16 @@ def _token_binding_error(
 
 def _command_acl_moved_note(serves_ledger: bool, *, delete: bool = False) -> str:
     """Send each command ACL write to the corresponding ledger action."""
-    handoff = (
-        COMMAND_ACL_REVOKE_HANDOFF
-        if delete
-        else f'{COMMAND_PREAPPROVAL_HANDOFF} A Command ACL admin can also revoke the entry there.'
-    )
-    ledger_tools = (
-        ' Use revoke_ledger_entry to revoke an entry on this MCP server.'
-        if serves_ledger
-        else ''
-    )
+    if delete:
+        handoff = command_acl_revoke_handoff(serves_ledger)
+    elif serves_ledger:
+        handoff = f'{COMMAND_PREAPPROVAL_HANDOFF} {LEGACY_COMMAND_ACL_REVOKE}'
+    else:
+        handoff = COMMAND_PREAPPROVAL_HANDOFF
     return (
         ' On a server that manages command ACLs on the command pre-approval '
-        f'ledger, this write is refused with 405 command_acl_moved. {handoff}{ledger_tools} '
-        'A personal API token has no command list on the ledger. Do not retry it.'
+        f'ledger, this write is refused with 405 command_acl_moved. {handoff} '
+        'Do not retry it.'
     )
 
 
@@ -200,7 +197,10 @@ def _command_acl_list_note(serves_ledger: bool) -> str:
     where = (
         'use list_ledger_entries.'
         if serves_ledger
-        else "see Pre-approved commands on the service token's page in the web console."
+        else (
+            "see Pre-approved commands on the token's page in the web console for service token entries. "
+            'To list older personal API token entries, use an MCP server with the ledger tools enabled.'
+        )
     )
     return (
         ' On a server whose command_acl_surface is "ai" these rules no longer '

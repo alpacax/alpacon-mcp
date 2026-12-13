@@ -502,7 +502,7 @@ When Alpacon queues a service token's ACL change, the tool returns `pending_appr
 
 These are served over stdio, and in remote mode once the operator enables them, and need a separate browser sign-in on first use; see `docs/api-reference.md`.
 
-Ask a Command ACL admin with a recent MFA sign-in to add or re-enable a command under Pre-approved commands on the service token's page in the web console. Give them the exact command pattern, service token, servers, and system account. A person with permission to grant the role does so in Workspace settings → Command ACL after a recent MFA sign-in.
+For a service token, ask a Command ACL admin with a recent MFA sign-in to add or re-enable a command under Pre-approved commands on the token's page in the web console. Give them the exact command pattern, service token, servers, and system account. To revoke an older personal API token entry, use `revoke_ledger_entry` with its ledger entry ID. A person with permission to grant the role does so in Workspace settings → Command ACL after a recent MFA sign-in.
 
 ### 🔑 MFA
 - **show_mfa**: Show the user an Authenticate button for a fresh MFA check, in a client that renders MCP Apps

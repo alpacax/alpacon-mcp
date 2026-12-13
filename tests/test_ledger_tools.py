@@ -26,7 +26,7 @@ from tools.ledger_tools import (
 )
 from tools.security_tools import _command_acl_list_note, _command_acl_moved_note
 from utils import declared_agent
-from utils.common import unwrap_http_result
+from utils.common import RefusalRendering, unwrap_http_result
 from utils.ledger_auth import (
     AUTHORIZATION_REQUIRED,
     LedgerAuthorizer,
@@ -948,7 +948,10 @@ class TestTransportAwarePointers:
         ('transport', 'named'),
         [('stdio', True), ('streamable-http', True), ('streamable-http', False)],
     )
-    def test_command_acl_moved_hint(self, monkeypatch, transport, named):
+    def test_command_acl_moved_hint(
+        self, monkeypatch, ledger_tool_selection, transport, named
+    ):
+        ledger_tool_selection(named)
         monkeypatch.setenv('ALPACON_MCP_TRANSPORT', transport)
         monkeypatch.setenv('ALPACON_MCP_AUTH_ENABLED', 'true')
         monkeypatch.setenv('ALPACON_MCP_REMOTE_LEDGER', 'true' if named else '')
@@ -957,7 +960,10 @@ class TestTransportAwarePointers:
 
         assert result is not None
         assert 'web console' in result['message']
-        assert 'personal API token has no command list' in result['message']
+        assert (
+            "For a personal API token, follow the workspace's command approval policy."
+            in result['message']
+        )
         assert not any(name in result['message'] for name in REMOVED_LEDGER_TOOLS)
         assert ('revoke_ledger_entry' in result['message']) is named
         for detail in ('command pattern', 'service token', 'servers', 'account'):
@@ -967,7 +973,8 @@ class TestTransportAwarePointers:
         ('transport', 'named'),
         [('stdio', True), ('streamable-http', True), ('streamable-http', False)],
     )
-    def test_recovery_hints(self, monkeypatch, transport, named):
+    def test_recovery_hints(self, monkeypatch, ledger_tool_selection, transport, named):
+        ledger_tool_selection(named)
         monkeypatch.setenv('ALPACON_MCP_TRANSPORT', transport)
         monkeypatch.setenv('ALPACON_MCP_AUTH_ENABLED', 'true')
         monkeypatch.setenv('ALPACON_MCP_REMOTE_LEDGER', 'true' if named else '')
@@ -982,18 +989,43 @@ class TestTransportAwarePointers:
         assert ('list_ledger_entries' in hints['related_tools']) is named
         text = ' '.join(hints['recovery_hints'])
         assert 'web console' in text
+        assert 'For a service token,' in text
+        assert 'For a personal API token,' in text
         assert not any(name in text for name in REMOVED_LEDGER_TOOLS)
         for detail in ('command pattern', 'service token', 'servers', 'account'):
             assert detail in text
 
+    @pytest.mark.parametrize('selected', [True, False])
+    def test_command_acl_revocation_hint(
+        self, monkeypatch, ledger_tool_selection, selected
+    ):
+        monkeypatch.setenv('ALPACON_MCP_TRANSPORT', 'stdio')
+        ledger_tool_selection(selected)
+
+        response = unwrap_http_result(
+            self.MOVED,
+            RefusalRendering(command_acl_delete=True),
+            default_message='failed',
+        )
+
+        assert response is not None
+        guidance = response['message']
+        assert 'For a service token entry' in guidance
+        assert 'older personal API token entry' in guidance
+        assert 'revoke_ledger_entry with the ledger entry ID' in guidance
+        assert ('MCP server with the ledger tools enabled' in guidance) is not selected
+
     @pytest.mark.parametrize('stdio', [True, False])
     def test_command_acl_tool_notes(self, stdio):
         moved = _command_acl_moved_note(stdio)
+        revoked = _command_acl_moved_note(stdio, delete=True)
         listed = _command_acl_list_note(stdio)
 
         assert 'web console' in moved
-        assert 'personal API token has no command list' in moved
+        assert 'For a personal API token,' in moved
         assert not any(name in moved for name in REMOVED_LEDGER_TOOLS)
         assert ('revoke_ledger_entry' in moved) is stdio
+        assert 'For a service token entry' in revoked
+        assert 'revoke_ledger_entry with the ledger entry ID' in revoked
         assert ('list_ledger_entries' in listed) is stdio
         assert ('web console' in listed) is not stdio

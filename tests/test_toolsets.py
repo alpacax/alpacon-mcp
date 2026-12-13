@@ -11,7 +11,6 @@ import pytest
 
 import server
 import tools.resources as res
-import utils.common as common
 import utils.declared_agent as declared_agent
 from utils.recovery_hints import get_recovery_hints
 
@@ -202,7 +201,6 @@ class TestRunWiring:
         monkeypatch.delenv('ALPACON_MCP_AUTH_ENABLED', raising=False)
         # run('stdio') turns the declared-agent fallback on; restore it after.
         monkeypatch.setattr(declared_agent, '_environment_fallback', False)
-        monkeypatch.setattr(common, '_ledger_tools_selected', False)
         return imported, handed
 
     def test_run_imports_selection_and_hands_it_to_register_resources(self, stdio_run):

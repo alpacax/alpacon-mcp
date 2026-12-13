@@ -33,7 +33,7 @@ A refused request can carry `gate`, `missing`, `next`, and `hint`. `missing` nam
 
 - A plan limit returns `gate="plan"` with an `axis` and a `next_action` that starts "Do not retry." Tell the person which limit was reached and what `next_action` suggests.
 - `error_code="workspace_extension_plan_required"`: the workspace's plan does not include the feature. `workspace_extension_not_enabled`: the plan includes it, but an admin has not turned it on. Neither changes on retry.
-- `error_code="command_acl_moved"`: command ACLs are now managed elsewhere, as the message says. Do not retry.
+- `error_code="command_acl_moved"`: command ACLs moved to the command pre-approval ledger. For a service token entry, ask a Command ACL admin to act under Pre-approved commands on the token's page in the web console. For a personal API token command that needs approval, follow the workspace's command approval policy. To revoke an older personal API token entry, use `revoke_ledger_entry` with the ledger entry ID on an MCP server with the ledger tools enabled. Do not retry the refused call.
 
 ## Credentials and sign-in
 
