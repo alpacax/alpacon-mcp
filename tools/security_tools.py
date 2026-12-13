@@ -4,11 +4,13 @@ from http import HTTPStatus
 from typing import Annotated
 from urllib.parse import urlsplit
 
-from pydantic import Field
+from pydantic import Field, HttpUrl
 
 from utils.api_call import http_call_response
 from utils.common import (
+    COMMAND_ACL_REVOKE_HANDOFF,
     COMMAND_PREAPPROVAL_HANDOFF,
+    RefusalRendering,
     build_list_params,
     empty_value_error,
     error_response,
@@ -81,7 +83,7 @@ def _approval_review_url(value: object) -> str | None:
         return None
     try:
         parts = urlsplit(value)
-        _ = parts.port  # urlsplit checks the port when this property is read
+        HttpUrl(value)
     except ValueError:
         return None
     if (
@@ -174,9 +176,13 @@ def _token_binding_error(
     return None
 
 
-def _command_acl_moved_note(serves_ledger: bool) -> str:
-    """Note for the command-ACL write tools; only a server that registers the ledger
-    tools (stdio, or remote with the ledger on) names them."""
+def _command_acl_moved_note(serves_ledger: bool, *, delete: bool = False) -> str:
+    """Send each command ACL write to the corresponding ledger action."""
+    handoff = (
+        COMMAND_ACL_REVOKE_HANDOFF
+        if delete
+        else f'{COMMAND_PREAPPROVAL_HANDOFF} A Command ACL admin can also revoke the entry there.'
+    )
     ledger_tools = (
         ' Use revoke_ledger_entry to revoke an entry on this MCP server.'
         if serves_ledger
@@ -184,8 +190,7 @@ def _command_acl_moved_note(serves_ledger: bool) -> str:
     )
     return (
         ' On a server that manages command ACLs on the command pre-approval '
-        f'ledger, this write is refused with 405 command_acl_moved. {COMMAND_PREAPPROVAL_HANDOFF} '
-        f'A Command ACL admin can also revoke the entry there.{ledger_tools} '
+        f'ledger, this write is refused with 405 command_acl_moved. {handoff}{ledger_tools} '
         'A personal API token has no command list on the ledger. Do not retry it.'
     )
 
@@ -203,9 +208,11 @@ def _command_acl_list_note(serves_ledger: bool) -> str:
     )
 
 
-# prepare() sets the transport before this module is imported, so the
-# descriptions match the toolsets this process registers.
+# prepare() resolves the toolsets before importing this module.
 _COMMAND_ACL_MOVED_NOTE = _command_acl_moved_note(serves_ledger_tools())
+_COMMAND_ACL_DELETE_MOVED_NOTE = _command_acl_moved_note(
+    serves_ledger_tools(), delete=True
+)
 _COMMAND_ACL_LIST_NOTE = _command_acl_list_note(serves_ledger_tools())
 
 
@@ -352,7 +359,7 @@ async def update_command_acl(
 
 @mcp_tool_handler(
     description='Delete a command ACL rule permanently. Related: list_command_acls (find rule ID), update_command_acl (modify instead). Note: Cannot be undone.'
-    + _COMMAND_ACL_MOVED_NOTE,
+    + _COMMAND_ACL_DELETE_MOVED_NOTE,
     annotations=DESTRUCTIVE,
     meta={'anthropic/searchHint': 'command acl delete remove'},
 )
@@ -363,6 +370,7 @@ async def delete_command_acl(
 
     return await http_call_response(
         http_client.delete,
+        RefusalRendering(command_acl_delete=True),
         region=region,
         workspace=workspace,
         endpoint=f'{_API_COMMAND_ACL}{acl_id}/',

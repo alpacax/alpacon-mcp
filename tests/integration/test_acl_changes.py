@@ -124,6 +124,7 @@ async def test_queued_acl_write_reports_pending(
         ('javascript:void(0)', False),
         ('//example.com/approvals', False),
         ('https:/approvals', False),
+        ('https://%ZZ/approvals', False),
         ('https://example.com:bad/approvals', False),
         ('https://example.com/approvals\nother text', False),
         (None, False),

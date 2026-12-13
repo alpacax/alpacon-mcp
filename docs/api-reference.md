@@ -1157,7 +1157,7 @@ Give the request ID and any review link to a person to decide in the Alpacon web
 
 For HTTP 400 `service_token_expired`, delete the rule or ask a person to rotate the token in the Alpacon web console before trying the change again. For `service_token_update_pending`, wait for a decision on the other change to that token, then try again.
 
-On a server that manages command ACLs on the command pre-approval ledger, `create_command_acl`, `update_command_acl`, and `delete_command_acl` are refused with 405 and `error_code` `command_acl_moved`. Retrying the call does not help. Ask a Command ACL admin to add or re-enable the command under Pre-approved commands on the service token's page in the web console. Give them the exact command pattern, service token, servers, and system account. An admin can revoke entries there or use `revoke_ledger_entry` when the MCP server registers the [ledger tools](#-command-pre-approval-ledger-tools). A personal API token has no command list on the ledger. `list_command_acls` still returns the workspace server's rules, which have no effect on the ledger. A server that manages command ACLs itself continues to accept all four tools.
+On a server that manages command ACLs on the command pre-approval ledger, `create_command_acl`, `update_command_acl`, and `delete_command_acl` return 405 with `error_code: "command_acl_moved"`. For a create or update, give a Command ACL admin the exact command pattern, service token, servers, and system account. They can add or re-enable the command under Pre-approved commands on the service token's page in the web console. For a delete, ask the admin to revoke the entry there or use `revoke_ledger_entry` when the MCP server registers the [ledger tools](#-command-pre-approval-ledger-tools). A personal API token has no command list on the ledger. `list_command_acls` still returns the workspace server's rules, which have no effect on the ledger. A server that manages command ACLs itself continues to accept all four tools.
 
 ---
 
@@ -1183,7 +1183,7 @@ The list tools send the workspace ID to the ledger. The ledger resolves an `entr
 - `list_ledger_entries`: `workspace`, `principal_type` (`service_token` or `api_token`; `api_token` finds entries a personal API token kept from before, which the revoke and disable tools still reach), `principal_id`, `page`, `page_size` (at most 200), `region` (`ap1` or `us1`, optional). Active entries only; the page carries `count`, `current`, `next`, `previous`, `last`, `results`
 - `revoke_ledger_entry`: `workspace`, `entry_id`. The entry stops matching and stays readable for audit. Refused unless the entry belongs to `workspace`
 - `revoke_ledger_entries`: `workspace`, `entry_ids` (1 to 200). All or nothing, an entry of another workspace included; returns `revoked`
-- `disable_ledger_entry`: `workspace`, `entry_id`. A Command ACL admin can re-enable the entry under Pre-approved commands in the web console. Refused unless the entry belongs to `workspace`
+- `disable_ledger_entry`: `workspace`, `entry_id`. For a service token entry, a Command ACL admin can re-enable it under Pre-approved commands on the token's page in the web console. Refused unless the entry belongs to `workspace`
 - `list_ledger_admins`: `workspace`, `page`, `page_size`, `region` (`ap1` or `us1`, optional)
 - `revoke_ledger_admin`: `workspace`, `admin_id`. The last admin of a workspace cannot be removed. Refused unless the admin grant belongs to `workspace`
 

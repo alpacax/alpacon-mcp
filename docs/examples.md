@@ -185,7 +185,9 @@ Set `parallel=False` to walk the list one host at a time—useful for a rolling 
 
 ### When a command is refused
 
-A command outside the token's ACL comes back as an API error inside a successful HTTP response with `data.status_code` 403 or 404. Where the workspace server manages command ACLs, add the command to the token's ACL with `create_command_acl` or ask an administrator to add it in the web console. Where the ledger manages command ACLs, `create_command_acl` returns `error_code: "command_acl_moved"`. Follow the [web console handoff](#pre-approve-a-command-on-the-ledger) in that case. A personal API token has no command list on the ledger.
+If the server refuses the submission with HTTP 403, read the tool result's top-level `status_code` and `error_code`. If the server accepts the command and a gate rejects it before delivery, read `details.status: "rejected"` and the top-level `rejection_cause`, such as `command_acl_denied`. Use `check_command_status` if the command is still pending.
+
+Where the workspace server manages command ACLs, add the command to the token's ACL with `create_command_acl` or ask an administrator to add it in the web console. Where the ledger manages command ACLs, `create_command_acl` returns `error_code: "command_acl_moved"`. Follow the [web console handoff](#pre-approve-a-command-on-the-ledger) in that case. A personal API token has no command list on the ledger.
 
 If `create_command_acl` returns `pending_approval`, give its `approval_request_id` and `review_url`, if present, to a person to decide in the Alpacon web console. Once approved, check `list_command_acls` for the rule before using it. Do not call `create_command_acl` again for that request.
 

@@ -907,6 +907,10 @@ def test_published_ledger_tool_surface(transport: str, tmp_path: Path) -> None:
     )
     tools = json.loads(listing.stdout)
     names = {tool['name'] for tool in tools}
+    disable_description = next(
+        tool['description'] for tool in tools if tool['name'] == 'disable_ledger_entry'
+    )
+    assert 'For a service token entry' in disable_description
     assert {
         'get_ledger_capability',
         'list_ledger_entries',

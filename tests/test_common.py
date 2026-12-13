@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 from pydantic import TypeAdapter
 
+import utils.common as common
 from utils.common import (
     _ERROR_CODE_HINT,
     _LIMIT_EXCEEDED_CODE_TO_AXIS,
@@ -1146,6 +1147,7 @@ class TestUnwrapHttpResultRefusalFields:
 
     def test_server_hint_outranks_the_stdio_code_hint(self, monkeypatch):
         monkeypatch.setenv('ALPACON_MCP_TRANSPORT', 'stdio')
+        monkeypatch.setattr(common, '_ledger_tools_selected', True)
 
         out = _unwrap_error(
             _refusal(
@@ -1162,6 +1164,7 @@ class TestUnwrapHttpResultRefusalFields:
 
     def test_stdio_code_hint_outranks_the_gate_hint(self, monkeypatch):
         monkeypatch.setenv('ALPACON_MCP_TRANSPORT', 'stdio')
+        monkeypatch.setattr(common, '_ledger_tools_selected', True)
 
         out = _unwrap_error(
             _refusal(

@@ -493,7 +493,7 @@ async def list_ledger_entries(
         'Revoke one command pre-approval on the command pre-approval ledger. '
         'The entry stops matching at once and stays readable for audit. '
         'An entry of another workspace is refused. Requires a Command ACL admin. Related: revoke_ledger_entries (several), '
-        'disable_ledger_entry (reversible).'
+        'disable_ledger_entry (pause matching).'
     ),
     annotations=DESTRUCTIVE,
     meta={'anthropic/searchHint': 'pre-approved commands ledger revoke delete'},
@@ -557,7 +557,7 @@ async def revoke_ledger_entries(
     description=(
         'Stop one command pre-approval from matching without revoking it. '
         'An entry of another workspace is refused. Requires a Command ACL admin. '
-        'To re-enable the command, ask a Command ACL admin to open Pre-approved '
+        'For a service token entry, ask a Command ACL admin to re-enable it under Pre-approved '
         "commands on the service token's page in the web console. Give them the "
         'exact command pattern, service token, servers, and system account.'
     ),
