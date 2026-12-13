@@ -1592,8 +1592,9 @@ class TestWorkSessionListParams:
 
 class TestWorkSessionTimelineRejection:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('has_hint', [True, False])
     async def test_timeline_names_the_servers_read_only_next_step(
-        self, mock_http_client, mock_token_manager
+        self, has_hint, mock_http_client, mock_token_manager
     ):
         hint = 'The command did not run. Ask the person you are working with.'
         step = {'kind': 'ask_human', 'purpose_fields': ['description']}
@@ -1607,7 +1608,7 @@ class TestWorkSessionTimelineRejection:
                     'rejection_gate': 'risk',
                     'decision': 'denied',
                     'reason_class': 'off_purpose',
-                    'hint': hint,
+                    'hint': hint if has_hint else '',
                     'next_step': step,
                 },
             ],
@@ -1618,9 +1619,13 @@ class TestWorkSessionTimelineRejection:
         )
 
         (row,) = result['data']['results']
-        assert row['rejection_hint'] == hint
-        assert row['next_step'] == step
-        assert row['next_action'] == 'Ask the person you are working with.'
+        if has_hint:
+            assert row['rejection_hint'] == hint
+            assert row['next_step'] == step
+            assert row['next_action'] == 'Ask the person you are working with.'
+        else:
+            assert row['rejection_hint'].startswith('The risk assessor refused this.')
+            assert 'next_step' not in row
         assert 'next_tool_call' not in row
 
     """A rejected command on the timeline says why and whom to ask (#242)."""

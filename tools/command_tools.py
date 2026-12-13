@@ -11,7 +11,11 @@ from typing import Annotated, TypedDict
 import httpx
 from pydantic import Field, Strict, TypeAdapter
 
-from utils.command_rejection import attach_purpose_refusal, attach_rejection
+from utils.command_rejection import (
+    attach_purpose_refusal,
+    attach_rejection,
+    is_purpose_refusal,
+)
 from utils.common import (
     COMMAND_ENV_REFUSAL_HINTS,
     DEFAULT_REFUSAL_RENDERING,
@@ -2138,7 +2142,6 @@ def _settled_row_response(
     echo: Mapping[str, str],
     stdin_fed: bool,
 ) -> ToolResponse | None:
-    # A refusal can carry handled_at even though it never ran.
     if purpose_refusal := _purpose_refusal_response(
         result, command_id=command_id, region=region, workspace=workspace, **echo
     ):
@@ -2184,9 +2187,8 @@ def _settled_row_response(
         attach_rejection(response, result)  # message already says it
         return response
 
-    # handled_at is set once the agent reports the result (status then
-    # becomes 'success'/'failed'); the Command API has no 'finished_at'.
-    if result.get('handled_at') is not None:
+    # A refusal can carry handled_at even though it never ran.
+    if result.get('handled_at') is not None and not is_purpose_refusal(result):
         response = success_response(
             data=result,
             command_id=command_id,

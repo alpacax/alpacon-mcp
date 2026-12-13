@@ -119,7 +119,9 @@ def _canonical_uuid(value: JsonValue) -> TypeGuard[str]:
 def _purpose_next_action(step: dict[str, JsonValue]) -> str | None:
     fields = step.get('purpose_fields')
     kind = step.get('kind')
-    if kind == 'ask_human' and len(step) == 2 and _purpose_fields(fields):
+    if kind == 'ask_human' and (
+        len(step) == 1 or (len(step) == 2 and _purpose_fields(fields))
+    ):
         return _ASK_THE_PERSON
 
     session_id = step.get('session_id')
@@ -143,20 +145,26 @@ def _purpose_next_action(step: dict[str, JsonValue]) -> str | None:
     return None
 
 
-def attach_purpose_refusal(
-    target: MutableMapping[str, JsonValue], row: Mapping[str, JsonValue]
-) -> str | None:
-    """Use a denied command's hint and a step the client understands."""
-    if (
-        row.get('decision') != 'denied'
-        or row.get('reason_class') != 'off_purpose'
-        or not (
+def is_purpose_refusal(row: Mapping[str, JsonValue]) -> bool:
+    return (
+        row.get('decision') == 'denied'
+        and row.get('reason_class') == 'off_purpose'
+        and (
             row.get('status') in ('rejected', 'denied')
             or (
                 row.get('type') == 'command'
                 and row.get('verification_status') == 'rejected'
             )
         )
+    )
+
+
+def attach_purpose_refusal(
+    target: MutableMapping[str, JsonValue], row: Mapping[str, JsonValue]
+) -> str | None:
+    """Use a denied command's hint and a step the client understands."""
+    if (
+        not is_purpose_refusal(row)
         or not isinstance(raw_hint := row.get('hint'), str)
         or len(raw_hint) > 512
         or not (hint := clean_display_text(raw_hint)).strip()
@@ -236,6 +244,8 @@ def attach_rejection(
     row = target if source is None else source
     if hint := attach_purpose_refusal(target, row):
         return hint
+    if target is row and is_purpose_refusal(row):
+        target.pop('next_step', None)
     hint = rejection_hint(row)
     if hint is not None:
         target['rejection_cause'] = row.get('rejection_cause')

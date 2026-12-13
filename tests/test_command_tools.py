@@ -4981,6 +4981,7 @@ class TestReadOnlyCommandRefusal:
         'step',
         [
             _ASK_HUMAN,
+            {'kind': 'ask_human'},
             {
                 'kind': 'amend_purpose',
                 'session_id': _READ_ONLY_SESSION_ID,
@@ -5049,7 +5050,6 @@ class TestReadOnlyCommandRefusal:
             {},
             {'decision': 'held'},
             {'reason_class': None},
-            {'next_step': {'kind': 'ask_human'}},
             {'next_step': {**_ASK_HUMAN, 'purpose_fields': ['title', 'title']}},
             {'next_step': {**_ASK_HUMAN, 'purpose_fields': ['label']}},
             {'next_step': {**_ASK_HUMAN, 'purpose_fields': 'title'}},
@@ -5096,13 +5096,41 @@ class TestReadOnlyCommandRefusal:
             == f'Command failed with status: rejected. {_LEGACY_RISK_HINT}'
         )
         if fields:
-            mock_http_client.get.return_value = _read_only_rejection(**fields)
+            row = _read_only_rejection(**fields)
+            mock_http_client.get.return_value = row
         result = await check_command_status(
             command_id='cmd-r1', workspace='testworkspace', region='ap1'
         )
         assert {k: v for k, v in result.items() if k != 'details'} == {
             k: v for k, v in baseline.items() if k != 'details'
         }
+        mock_http_client.get.return_value = {'results': [row]}
+        history = await list_commands(workspace='testworkspace', region='ap1')
+        (entry,) = history['data']['results']
+        assert entry['rejection_hint'] == _LEGACY_RISK_HINT
+        if (
+            entry.get('decision') == 'denied'
+            and entry.get('reason_class') == 'off_purpose'
+        ):
+            assert 'next_step' not in entry
+
+    @pytest.mark.asyncio
+    async def test_unusable_hint_does_not_change_the_command_verdict(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.get.return_value = _read_only_rejection(
+            hint='', handled_at='2026-12-13T00:00:00Z', success=False
+        )
+
+        result = await check_command_status(
+            command_id='cmd-r1', workspace='testworkspace', region='ap1'
+        )
+
+        assert result['status'] == 'error'
+        assert (
+            result['message']
+            == f'Command failed with status: rejected. {_LEGACY_RISK_HINT}'
+        )
 
     @pytest.mark.asyncio
     async def test_displayed_hint_strips_control_characters(
