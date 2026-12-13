@@ -11,7 +11,6 @@ import re
 import shutil
 import subprocess
 import sys
-import unicodedata
 from collections import OrderedDict
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -26,6 +25,7 @@ import httpx
 
 from utils.common import (
     PAUSE_DENIAL_CODES,
+    clean_display_text,
     is_work_session_gate_code,
     resolve_work_session_id,
 )
@@ -104,14 +104,6 @@ _CLOUD_BASE_DOMAIN = 'alpacon.io'
 
 def is_stdio() -> bool:
     return _stdio.get()
-
-
-def clean(value: str) -> str:
-    return ''.join(
-        character
-        for character in value
-        if unicodedata.category(character) not in ('Cc', 'Cf', 'Zl', 'Zp')
-    )
 
 
 def _normalized_host(host: str) -> str:
@@ -270,7 +262,9 @@ class Signal:
             _console_url(self.console_url, self.workspace_url),
         )
         for field in fields(self):
-            object.__setattr__(self, field.name, clean(getattr(self, field.name)))
+            object.__setattr__(
+                self, field.name, clean_display_text(getattr(self, field.name))
+            )
         if not _SESSION_ID.fullmatch(self.session):
             object.__setattr__(self, 'session', '')
         object.__setattr__(
@@ -709,7 +703,7 @@ def notify(
     workspace_url: str = '',
 ) -> None:
     try:
-        title, body = clean(title), clean(body)
+        title, body = clean_display_text(title), clean_display_text(body)
         console_url = _console_url(console_url, workspace_url)
         if is_headless():
             return
@@ -758,7 +752,7 @@ def notify(
 
 def _string(fields: Mapping[str, object], key: str) -> str:
     value = fields.get(key)
-    return clean(value).strip() if isinstance(value, str) else ''
+    return clean_display_text(value).strip() if isinstance(value, str) else ''
 
 
 def _raw_string(fields: Mapping[str, object], key: str) -> str:
@@ -829,6 +823,9 @@ def _from_result(
     elif (
         tool_name in DENIAL_TOOLS
         and gate in _REFUSAL_GATES
+        and not (
+            result.get('reason_class') == 'off_purpose' and 'rejection_hint' in result
+        )
         and cause not in _APPROVAL_LAPSES
         and _string(result, 'error_code') not in _APPROVAL_LAPSES
         and _string(result, 'code') not in _APPROVAL_LAPSES

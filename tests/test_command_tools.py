@@ -4891,6 +4891,274 @@ def _rejected_row(**fields: object) -> dict[str, object]:
     return {'id': 'cmd-r1', 'status': 'rejected', 'handled_at': None, **fields}
 
 
+_READ_ONLY_SESSION_ID = '550e8400-e29b-41d4-a716-446655440020'
+_READ_ONLY_HINT = 'The command did not run. Ask the person you are working with.'
+_AMEND_PURPOSE = {
+    'kind': 'amend_purpose',
+    'session_id': _READ_ONLY_SESSION_ID,
+    'purpose_fields': ['title', 'description'],
+}
+_ASK_HUMAN = {'kind': 'ask_human', 'purpose_fields': ['description']}
+_LEGACY_RISK_HINT = (
+    'The risk assessor refused this. Tell the user; a human reviewer decides '
+    'whether it may run. Resubmitting the same command gets the same answer.'
+)
+
+
+def _read_only_rejection(**fields: object) -> dict[str, object]:
+    return _rejected_row(
+        **{
+            'rejection_cause': 'risk_denied',
+            'rejection_gate': 'risk',
+            'decision': 'denied',
+            'reason_class': 'off_purpose',
+            'next_step': _AMEND_PURPOSE,
+            'hint': _READ_ONLY_HINT,
+            **fields,
+        }
+    )
+
+
+class TestReadOnlyCommandRefusal:
+    @pytest.mark.asyncio
+    async def test_command_tool_descriptions_keep_resubmission_guidance(self):
+        descriptions = await tool_descriptions()
+        guidance = (
+            'Follow the hint, and do not resubmit the same command unless '
+            'the hint or next_action says to.'
+        )
+        for tool in ('execute_command', 'list_commands'):
+            assert guidance in descriptions[tool]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('tool', ['run', 'run_without_waiting', 'check', 'history'])
+    async def test_server_hint_replaces_generic_guidance(
+        self, tool, mock_http_client, mock_token_manager
+    ):
+        row = _read_only_rejection()
+        mock_http_client.get.return_value = (
+            {'results': [row]} if tool == 'history' else row
+        )
+        mock_http_client.post.return_value = (
+            row if tool == 'run_without_waiting' else {'id': 'cmd-r1'}
+        )
+        if tool == 'history':
+            history = await list_commands(workspace='testworkspace', region='ap1')
+            (result,) = history['data']['results']
+        elif tool == 'check':
+            result = await check_command_status(
+                command_id='cmd-r1', workspace='testworkspace', region='ap1'
+            )
+        else:
+            result = await execute_command(
+                server_id=VALID_SERVER_ID,
+                command='example command',
+                workspace='testworkspace',
+                region='ap1',
+                wait=tool == 'run',
+            )
+        if tool != 'history':
+            assert result['status'] == 'error'
+            assert result['message'] == _READ_ONLY_HINT
+        assert result['reason_class'] == 'off_purpose'
+        assert result['next_step'] == _AMEND_PURPOSE
+        assert result['hint'] == result['rejection_hint'] == _READ_ONLY_HINT
+        assert result['next_action'] == (
+            'Ask the person you are working with. If they agree, use '
+            f'work_session_update with session_id="{_READ_ONLY_SESSION_ID}" '
+            'to change title and description.'
+        )
+        assert not {
+            'recovery_hints',
+            'related_tools',
+            'next_tool_call',
+            'requires_human_approval',
+        }.intersection(result)
+        assert _LEGACY_RISK_HINT not in json.dumps(result)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'step',
+        [
+            _ASK_HUMAN,
+            {
+                'kind': 'amend_purpose',
+                'session_id': _READ_ONLY_SESSION_ID,
+                'scope': 'sudo',
+            },
+            {
+                'kind': 'amend_purpose',
+                'session_id': _READ_ONLY_SESSION_ID,
+                'target_id': '550e8400-e29b-41d4-a716-446655440021',
+            },
+        ],
+    )
+    async def test_valid_next_steps_are_kept_without_a_tool_call(
+        self, step, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.get.return_value = _read_only_rejection(
+            next_step=step, handled_at='2026-12-13T00:00:00Z', success=False
+        )
+        result = await check_command_status(
+            command_id='cmd-r1', workspace='testworkspace', region='ap1'
+        )
+        assert result['status'] == 'error'
+        assert result['message'] == _READ_ONLY_HINT
+        assert result['next_step'] == step
+        assert result['next_action'].startswith('Ask the person you are working with.')
+        if step['kind'] == 'ask_human':
+            assert result['next_action'] == 'Ask the person you are working with.'
+        assert 'next_tool_call' not in result
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'step_fields',
+        [{}, {'next_step': None}, {'next_step': {'kind': 'unknown'}}],
+        ids=['absent', 'null', 'unknown'],
+    )
+    async def test_missing_or_unknown_step_keeps_the_servers_hint(
+        self, step_fields, mock_http_client, mock_token_manager
+    ):
+        row = _read_only_rejection()
+        row.pop('next_step')
+        row.update(step_fields)
+        mock_http_client.get.side_effect = [row, {'results': [row.copy()]}]
+
+        result = await check_command_status(
+            command_id='cmd-r1', workspace='testworkspace', region='ap1'
+        )
+        history = await list_commands(workspace='testworkspace', region='ap1')
+
+        assert result['status'] == 'error'
+        assert result['message'] == _READ_ONLY_HINT
+        assert 'next_step' not in result['details']
+        for refusal in (result, history['data']['results'][0]):
+            assert refusal['reason_class'] == 'off_purpose'
+            assert refusal['hint'] == refusal['rejection_hint'] == _READ_ONLY_HINT
+            assert refusal['next_action'] == 'Ask the person you are working with.'
+            assert not {
+                'next_step',
+                'next_tool_call',
+                'requires_human_approval',
+            }.intersection(refusal)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'fields',
+        [
+            {},
+            {'decision': 'held'},
+            {'reason_class': None},
+            {'next_step': {'kind': 'ask_human'}},
+            {'next_step': {**_ASK_HUMAN, 'purpose_fields': ['title', 'title']}},
+            {'next_step': {**_ASK_HUMAN, 'purpose_fields': ['label']}},
+            {'next_step': {**_ASK_HUMAN, 'purpose_fields': 'title'}},
+            {'next_step': {**_ASK_HUMAN, 'purpose_fields': [[]]}},
+            {
+                'next_step': {
+                    'kind': 'amend_purpose',
+                    'session_id': _READ_ONLY_SESSION_ID,
+                }
+            },
+            {'next_step': {**_AMEND_PURPOSE, 'session_id': None}},
+            {'next_step': {**_AMEND_PURPOSE, 'session_id': 'bad/session'}},
+            {'next_step': {**_AMEND_PURPOSE, 'scope': 'command'}},
+            {
+                'next_step': {
+                    'kind': 'amend_purpose',
+                    'session_id': _READ_ONLY_SESSION_ID,
+                    'scope': ' ',
+                }
+            },
+            {
+                'next_step': {
+                    'kind': 'amend_purpose',
+                    'session_id': _READ_ONLY_SESSION_ID,
+                    'target_id': 'not-a-uuid',
+                }
+            },
+            {'hint': None},
+            {'next_step': {'kind': 'unknown'}, 'hint': None},
+            {'hint': ''},
+            {'hint': 'x' * 513},
+        ],
+    )
+    async def test_unusable_outcomes_keep_the_existing_result(
+        self, fields, mock_http_client, mock_token_manager
+    ):
+        row = _rejected_row(rejection_cause='risk_denied', rejection_gate='risk')
+        mock_http_client.get.return_value = row
+        baseline = await check_command_status(
+            command_id='cmd-r1', workspace='testworkspace', region='ap1'
+        )
+        assert (
+            baseline['message']
+            == f'Command failed with status: rejected. {_LEGACY_RISK_HINT}'
+        )
+        if fields:
+            mock_http_client.get.return_value = _read_only_rejection(**fields)
+        result = await check_command_status(
+            command_id='cmd-r1', workspace='testworkspace', region='ap1'
+        )
+        assert {k: v for k, v in result.items() if k != 'details'} == {
+            k: v for k, v in baseline.items() if k != 'details'
+        }
+
+    @pytest.mark.asyncio
+    async def test_displayed_hint_strips_control_characters(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.get.return_value = _read_only_rejection(
+            hint='The command\x00 did not run.'
+        )
+        result = await check_command_status(
+            command_id='cmd-r1', workspace='testworkspace', region='ap1'
+        )
+        assert result['message'] == result['hint'] == 'The command did not run.'
+        assert result['details']['hint'] == result['hint']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('parallel', [False, True])
+    async def test_mixed_batch_counts_typed_refusal_for_its_target_only(
+        self, parallel, mock_http_client, mock_token_manager
+    ):
+        accepted_server = '550e8400-e29b-41d4-a716-446655440021'
+        older_server = '550e8400-e29b-41d4-a716-446655440022'
+        queued = [{'id': 'cmd-queued', 'status': 'queued'}]
+        older = [{'id': 'cmd-older', 'status': 'rejected'}]
+        mock_http_client.post.side_effect = [
+            [_read_only_rejection(next_step=_ASK_HUMAN)],
+            queued,
+            older,
+        ]
+
+        result = await execute_command_multi_server(
+            server_ids=[VALID_SERVER_ID, accepted_server, older_server],
+            command='example command',
+            workspace='testworkspace',
+            region='ap1',
+            parallel=parallel,
+        )
+
+        assert result['failed_count'] == 1
+        assert result['successful_count'] == 2
+        entries = result['deploy_shell_results']
+        assert entries[VALID_SERVER_ID]['status'] == 'error'
+        assert entries[VALID_SERVER_ID]['message'] == _READ_ONLY_HINT
+        assert entries[VALID_SERVER_ID]['next_step'] == _ASK_HUMAN
+        assert entries[accepted_server] == {
+            'status': 'success',
+            'data': queued,
+            'command_id': 'cmd-queued',
+        }
+        assert entries[older_server] == {
+            'status': 'success',
+            'data': older,
+            'command_id': 'cmd-older',
+        }
+        mock_http_client.get.assert_not_called()
+
+
 class TestRejectionCause:
     """A command a gate refused before it ran says why and whom to ask (#242)."""
 

@@ -27,6 +27,7 @@ from tools import command_tools, work_session_tools
 from utils import local_signal, mfa_step_up
 from utils.common import (
     WorkSessionGateCode,
+    clean_display_text,
     unwrap_http_result,
     work_session_gate_response,
 )
@@ -2641,7 +2642,7 @@ def test_server_and_account_display_limits():
     'character', ['\x85', '\u061c', '\u200b', '\ufeff', '\u00ad', '\u2028', '\u2029']
 )
 def test_all_display_values_strip_unicode_controls(character):
-    assert local_signal.clean(f'a{character}b') == 'ab'
+    assert clean_display_text(f'a{character}b') == 'ab'
     signal = local_signal.Signal(
         'denied',
         argv0=f'e{character}cho',
@@ -2880,6 +2881,35 @@ async def test_check_command_status_refusals_notify(
     desktop_notifications.assert_called_once()
     assert desktop_notifications.call_args.args[0] == title
     assert json.dumps(result).encode() == original
+
+
+@pytest.mark.asyncio
+async def test_read_only_refusal_guides_the_agent_without_a_desktop_notification(
+    monkeypatch, desktop_notifications, mock_token_manager
+):
+    monkeypatch.setattr(
+        command_tools,
+        '_get_command_result',
+        AsyncMock(
+            return_value={
+                'status': 'rejected',
+                'rejection_cause': 'risk_denied',
+                'rejection_gate': 'risk',
+                'decision': 'denied',
+                'reason_class': 'off_purpose',
+                'hint': 'Ask the person you are working with.',
+                'next_step': {'kind': 'ask_human', 'purpose_fields': ['title']},
+            },
+        ),
+    )
+    with local_signal.stdio_transport():
+        result = await command_tools.check_command_status(
+            command_id='cmd-1', workspace='testworkspace', region='ap1'
+        )
+    await drain_signals()
+
+    assert result['message'] == 'Ask the person you are working with.'
+    desktop_notifications.assert_not_called()
 
 
 @pytest.mark.asyncio

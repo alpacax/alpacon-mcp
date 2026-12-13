@@ -121,12 +121,26 @@ _SCOPES_DESCRIPTION = (
     'Request "sudo" only when the work genuinely requires root.'
 )
 
+_READ_ONLY_DECLARATION = 'This session is read-only.'
+_READ_ONLY_DESCRIPTION = (
+    'Set this when the task only looks and changes nothing. It adds '
+    f'"{_READ_ONLY_DECLARATION}" to the description. A command that clearly '
+    'changes something then comes back refused, with what to do next, '
+    "where it would have waited for approval. A command whose effect can't "
+    'be read, such as a script, still follows the ordinary rules.'
+)
+
 _SESSION_DESCRIPTION = (
     'What you are doing and why, written as prose for the human who approves the '
     'session. It is NOT a command list and nothing in it is executed—commands run '
     'via execute_command once the session is active. Be specific: name the targets, '
     'the action, and what will not be touched; a bare word like "maintenance" gives '
     'the approver nothing to decide on. Markdown supported.'
+)
+
+_CREATE_SESSION_DESCRIPTION = (
+    f'{_SESSION_DESCRIPTION} For a read-only task, start with "{_READ_ONLY_DECLARATION}" '
+    'or set read_only to add it.'
 )
 
 
@@ -138,6 +152,7 @@ _SESSION_DESCRIPTION = (
         'personal API tokens, MCP OAuth or browser login. The Alpacon server enforces this; '
         'personal-token enforcement requires a server release that supports it. '
         'This MCP server adds no local authorization check. '
+        'Read-only refusals also require a server release that supports them. '
         'Service tokens retain their endpoint-specific authorization rules. '
         'A new session usually lands in pending: this tool then returns '
         'status="pending_approval", and no command or file transfer runs in it until a '
@@ -157,16 +172,24 @@ async def work_session_create(
     scopes: Annotated[list[str], Field(description=_SCOPES_DESCRIPTION)],
     servers: ServerIds,
     expires_at: Annotated[str, Field(description=_ISO_EXPIRES_DESCRIPTION)],
-    description: Annotated[str, Field(description=_SESSION_DESCRIPTION)],
+    description: Annotated[str, Field(description=_CREATE_SESSION_DESCRIPTION)],
     title: str | None = None,
     region: str = '',
     target_account_username: Annotated[
         str | None, Field(description=_TARGET_ACCOUNT_DESCRIPTION)
     ] = None,
+    read_only: Annotated[bool, Field(description=_READ_ONLY_DESCRIPTION)] = False,
     **kwargs: str,
 ) -> ToolResponse:
     """Create a Work Session for auditable, approval-gated infrastructure access."""
     token = kwargs.get('token')
+
+    prefix_end = len(_READ_ONLY_DECLARATION)
+    if read_only and (
+        description[:prefix_end].casefold() != _READ_ONLY_DECLARATION.casefold()
+        or description[prefix_end : prefix_end + 1] not in ('', ' ', '\n', '\r')
+    ):
+        description = f'{_READ_ONLY_DECLARATION} {description}'
 
     data: dict[str, str | list[str]] = {
         'requester_type': 'agent',

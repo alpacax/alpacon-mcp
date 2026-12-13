@@ -14,6 +14,7 @@ from tests.conftest import (
     work_session_body,
 )
 from tools.work_session_tools import (
+    _CREATE_SESSION_DESCRIPTION,
     _SCOPES_DESCRIPTION,
     _SESSION_DESCRIPTION,
     work_session_analyze,
@@ -37,6 +38,85 @@ UNKNOWN_SESSION_ID = '550e8400-e29b-41d4-a716-446655440099'
 
 
 class TestWorkSessionCreate:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'description,expected',
+        [
+            ('Inspect disk usage.', 'This session is read-only. Inspect disk usage.'),
+            (
+                'This session is read-only. Inspect.',
+                'This session is read-only. Inspect.',
+            ),
+            (
+                'THIS SESSION IS READ-ONLY. Inspect.',
+                'THIS SESSION IS READ-ONLY. Inspect.',
+            ),
+            ('This session is read-only.', 'This session is read-only.'),
+            (
+                'This session is read-only.\nInspect',
+                'This session is read-only.\nInspect',
+            ),
+            (
+                'This session is read-only.Inspect',
+                'This session is read-only. This session is read-only.Inspect',
+            ),
+            (
+                'Inspect disk usage.\nThis session is read-only.',
+                'This session is read-only. Inspect disk usage.\nThis session is read-only.',
+            ),
+            (
+                'Inspect the message "open quote\n[open bracket',
+                'This session is read-only. Inspect the message "open quote\n[open bracket',
+            ),
+        ],
+    )
+    async def test_read_only_prefix_in_request_body(
+        self, description, expected, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.post.return_value = {'id': SESSION_ID, 'status': 'active'}
+
+        result = await work_session_create(
+            workspace='testworkspace',
+            scopes=['command', 'sudo'],
+            servers=[SERVER_ID],
+            expires_at='2026-05-19T13:00:00+00:00',
+            description=description,
+            region='ap1',
+            read_only=True,
+        )
+
+        assert result['status'] == 'success'
+        assert mock_http_client.post.call_args.kwargs['data'] == {
+            'requester_type': 'agent',
+            'scopes': ['command', 'sudo'],
+            'servers': [SERVER_ID],
+            'expires_at': '2026-05-19T13:00:00+00:00',
+            'description': expected,
+        }
+
+    @pytest.mark.asyncio
+    async def test_read_only_schema_explains_the_declaration(self):
+        tools = {tool.name: tool for tool in await mcp.list_tools()}
+        schema = tools['work_session_create'].input_schema
+        field = schema['properties']['read_only']
+
+        assert 'read_only' not in schema['required']
+        assert field['type'] == 'boolean'
+        assert field['default'] is False
+        assert field['description'] == (
+            'Set this when the task only looks and changes nothing. It adds '
+            '"This session is read-only." to the description. A command that clearly '
+            'changes something then comes back refused, with what to do next, '
+            "where it would have waited for approval. A command whose effect can't "
+            'be read, such as a script, still follows the ordinary rules.'
+        )
+        assert (
+            schema['properties']['description']['description'].count(
+                'This session is read-only.'
+            )
+            == 1
+        )
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize('status', ['approved', 'active', 'pending'])
     async def test_create_guides_to_update_same_session(
@@ -1379,7 +1459,11 @@ class TestDescriptionIsNotAnExecutionChannel:
         field = tools[tool_name].input_schema['properties']['description']
 
         # Then the parameter carries the rule and the tool description does not
-        assert field['description'] == _SESSION_DESCRIPTION
+        assert field['description'] == (
+            _CREATE_SESSION_DESCRIPTION
+            if tool_name == 'work_session_create'
+            else _SESSION_DESCRIPTION
+        )
         assert 'NOT a command list' in field['description']
         assert 'nothing in it is executed' in field['description']
         assert '"maintenance"' in field['description']
@@ -1507,6 +1591,38 @@ class TestWorkSessionListParams:
 
 
 class TestWorkSessionTimelineRejection:
+    @pytest.mark.asyncio
+    async def test_timeline_names_the_servers_read_only_next_step(
+        self, mock_http_client, mock_token_manager
+    ):
+        hint = 'The command did not run. Ask the person you are working with.'
+        step = {'kind': 'ask_human', 'purpose_fields': ['description']}
+        mock_http_client.get.return_value = {
+            'next': None,
+            'results': [
+                {
+                    'type': 'command',
+                    'verification_status': 'rejected',
+                    'rejection_cause': 'risk_denied',
+                    'rejection_gate': 'risk',
+                    'decision': 'denied',
+                    'reason_class': 'off_purpose',
+                    'hint': hint,
+                    'next_step': step,
+                },
+            ],
+        }
+
+        result = await work_session_timeline(
+            session_id=SESSION_ID, workspace='testworkspace', region='ap1'
+        )
+
+        (row,) = result['data']['results']
+        assert row['rejection_hint'] == hint
+        assert row['next_step'] == step
+        assert row['next_action'] == 'Ask the person you are working with.'
+        assert 'next_tool_call' not in row
+
     """A rejected command on the timeline says why and whom to ask (#242)."""
 
     @pytest.mark.asyncio

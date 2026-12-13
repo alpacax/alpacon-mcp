@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from typing import Literal, NamedTuple, TypeGuard, assert_never, get_args
+from unicodedata import category
 from urllib.parse import urlparse
 
 from pydantic import TypeAdapter, ValidationError
@@ -998,6 +999,15 @@ def _with_refusal_hint(message: str, hint: JsonValue) -> str:
         return message
     separator = ' ' if message.endswith('.') else '. '
     return f'{message}{separator}{hint}'
+
+
+def clean_display_text(value: str) -> str:
+    """Strip control, formatting and line-separator characters from display text."""
+    return ''.join(
+        character
+        for character in value
+        if category(character) not in ('Cc', 'Cf', 'Zl', 'Zp')
+    )
 
 
 _OUTCOME_IDENTIFIER = re.compile(r'[a-z][a-z0-9_]{0,63}')

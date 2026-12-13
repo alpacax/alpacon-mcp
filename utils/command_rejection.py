@@ -1,8 +1,11 @@
 """Guidance for a command a gate refused before it ran (`rejection_cause`, #242)."""
 
+import re
 from collections.abc import Mapping, MutableMapping
+from typing import TypeGuard
+from uuid import UUID
 
-from utils.common import REFUSAL_GATE_HINT
+from utils.common import REFUSAL_GATE_HINT, clean_display_text
 from utils.types import JsonValue
 
 _SAME_ANSWER = 'Resubmitting the same command gets the same answer.'
@@ -90,6 +93,112 @@ _UNKNOWN_CAUSE_HINT = (
     f'workspace admin. {_SAME_ANSWER}'
 )
 
+_ASK_THE_PERSON = 'Ask the person you are working with.'
+_PURPOSE_FIELDS = ('title', 'description')
+_SCOPE_NAME = re.compile(r'[a-z][a-z0-9_]{0,63}')
+
+
+def _purpose_fields(value: JsonValue) -> TypeGuard[list[str]]:
+    return (
+        isinstance(value, list)
+        and 1 <= len(value) <= len(_PURPOSE_FIELDS)
+        and all(field in _PURPOSE_FIELDS for field in value)
+        and (len(value) == 1 or value[0] != value[1])
+    )
+
+
+def _canonical_uuid(value: JsonValue) -> TypeGuard[str]:
+    if not isinstance(value, str) or len(value) != 36:
+        return False
+    try:
+        return str(UUID(value)) == value.lower()
+    except ValueError:
+        return False
+
+
+def _purpose_next_action(step: dict[str, JsonValue]) -> str | None:
+    fields = step.get('purpose_fields')
+    kind = step.get('kind')
+    if kind == 'ask_human' and len(step) == 2 and _purpose_fields(fields):
+        return _ASK_THE_PERSON
+
+    session_id = step.get('session_id')
+    if kind != 'amend_purpose' or len(step) != 3 or not _canonical_uuid(session_id):
+        return None
+    if _purpose_fields(fields):
+        return (
+            f'{_ASK_THE_PERSON} If they agree, use work_session_update with '
+            f'session_id="{session_id}" to change {" and ".join(fields)}.'
+        )
+    if isinstance(scope := step.get('scope'), str) and _SCOPE_NAME.fullmatch(scope):
+        return (
+            f'{_ASK_THE_PERSON} If they agree, request the named scope for the '
+            'Work Session.'
+        )
+    if _canonical_uuid(step.get('target_id')):
+        return (
+            f'{_ASK_THE_PERSON} If they agree, request a change to the named target '
+            'for the Work Session.'
+        )
+    return None
+
+
+def attach_purpose_refusal(
+    target: MutableMapping[str, JsonValue], row: Mapping[str, JsonValue]
+) -> str | None:
+    """Use a denied command's hint and a step the client understands."""
+    if (
+        row.get('decision') != 'denied'
+        or row.get('reason_class') != 'off_purpose'
+        or not (
+            row.get('status') in ('rejected', 'denied')
+            or (
+                row.get('type') == 'command'
+                and row.get('verification_status') == 'rejected'
+            )
+        )
+        or not isinstance(raw_hint := row.get('hint'), str)
+        or len(raw_hint) > 512
+        or not (hint := clean_display_text(raw_hint)).strip()
+    ):
+        return None
+
+    step = row.get('next_step')
+    next_action = _ASK_THE_PERSON
+    if isinstance(step, dict):
+        kind = step.get('kind')
+        if kind in ('amend_purpose', 'ask_human'):
+            if (action := _purpose_next_action(step)) is None:
+                return None
+            next_action = action
+        elif kind is None or (isinstance(kind, str) and kind):
+            step = None
+        else:
+            return None
+    elif step is not None:
+        return None
+
+    for key in (
+        'next_tool_call',
+        'recovery_hints',
+        'related_tools',
+        'requires_human_approval',
+    ):
+        target.pop(key, None)
+    if step is None:
+        target.pop('next_step', None)
+    else:
+        target['next_step'] = step
+    target.update(
+        reason_class='off_purpose',
+        hint=hint,
+        rejection_cause=row.get('rejection_cause'),
+        rejection_gate=row.get('rejection_gate'),
+        rejection_hint=hint,
+        next_action=next_action,
+    )
+    return hint
+
 
 def approver_note(record: Mapping[str, JsonValue]) -> str | None:
     """The reason a human approver wrote when rejecting, or None.
@@ -123,10 +232,10 @@ def attach_rejection(
     target: MutableMapping[str, JsonValue],
     source: Mapping[str, JsonValue] | None = None,
 ) -> str | None:
-    """Copy `source`'s rejection_cause, rejection_gate and any approver's
-    rejection_note onto `target` with a rejection_hint, and return the hint;
-    `source` defaults to `target`."""
+    """Copy rejection guidance onto `target`, and return its hint."""
     row = target if source is None else source
+    if hint := attach_purpose_refusal(target, row):
+        return hint
     hint = rejection_hint(row)
     if hint is not None:
         target['rejection_cause'] = row.get('rejection_cause')

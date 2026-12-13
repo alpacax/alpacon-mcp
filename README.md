@@ -464,7 +464,7 @@ Install the MCP extension and add to settings:
 - **webftp_sessions_list**: Active FTP sessions
 
 ### 🗂️ Work sessions
-- **work_session_create**: Open an auditable, approval-gated session for infrastructure work
+- **work_session_create**: Open an auditable, approval-gated session. Use `read_only=true` to add “This session is read-only.” to its description. Refusal of commands that contradict it requires a supporting Alpacon server release. A command whose effect can't be read, such as a script, still follows the ordinary rules.
 - **work_session_get** / **work_session_list**: Inspect sessions and their status
 - **work_session_update** / **work_session_extend**: Adjust scope, servers, or expiry
 - **work_session_timeline**: Chronological record of commands, transfers, and sudo grants, read by cursor over up to 10 requests; check `pagination.complete` before treating it as the whole session
