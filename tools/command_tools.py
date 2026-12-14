@@ -45,6 +45,7 @@ from utils.host_transfer import (
     Stalled,
     TimedOut,
     await_command_handled,
+    await_command_settled,
     await_transfer_success,
     deadline_after,
 )
@@ -173,6 +174,47 @@ _CHECK_AGAIN = (
     'call check_command_status with command_id to read the result. '
     f'{DO_NOT_RESUBMIT}: a resubmission runs it again.'
 )
+
+#: The longest a held plan step waits for the step before it, and how often the
+#: previous step's command is read meanwhile.
+_PLAN_STEP_WAIT_SECONDS = 60
+_PLAN_STEP_POLL_INTERVAL = 1
+_PLAN_STEP_HELD = (
+    "Not created: this command is the next step of the Work Session's approved "
+    "execution plan, and the previous step's command had not finished."
+)
+_PLAN_STEP_DECIDE = 'This call did not resend it; decide what to send next.'
+_PLAN_STEP_NEXT_ACTION = (
+    "Read the previous step's command with check_command_status. Once it has "
+    'finished, send this command again only if it is still the step to run.'
+)
+_PLAN_STEP_FINISHED_NEXT_ACTION = (
+    'The previous step has finished. Send this command again only if it is '
+    'still the step to run.'
+)
+_PLAN_STEP_ENDED_NEXT_ACTION = (
+    'The previous step did not run, so this one cannot follow it. Tell the '
+    'user, and do not send this command again unless the user asks.'
+)
+#: A previous step parked for an answer: what it waits for, and the next move.
+_PLAN_STEP_PARKED = {
+    'awaiting_purpose': (
+        'That command is waiting for its purpose.',
+        (
+            "Answer the previous step's purpose demand with state_command_purpose "
+            'and its command_id. Once that step has finished, send this command '
+            'again only if it is still the step to run.'
+        ),
+    ),
+    'awaiting_approval': (
+        'That command is waiting for a person to approve it.',
+        (
+            'A person must approve the previous step out-of-band; read it with '
+            'check_command_status. Once it has finished, send this command again '
+            'only if it is still the step to run.'
+        ),
+    ),
+}
 
 _FILE_TIMEOUT_DESCRIPTION = 'Seconds to wait for the result, default 300 (5 minutes).'
 
@@ -1011,7 +1053,7 @@ async def list_commands(
 
 
 @mcp_tool_handler(
-    description="Run a shell command on a server and wait for the result (up to 5 minutes by default). Returns stdout, stderr, and exit code in a single call. Requires ACL permission. Environment variables that can change which program runs (e.g. PATH, LD_*) are refused by the server; set them inside the command instead. Unless a Work Session sudo policy already covers the command, a sudo invocation is denied at once and the command finishes with the denial in its result; it never waits for a person. A sudo_denial means a person can clear it: read its category, surface it, and follow its next_action, which says when to rerun the whole command; a person may also reject it. When it carries held, the server named the open approval and its deadline (held.expires_at): approval does not resume the command, so follow its wait_hint, which waits with check_command_status on this command_id until data.sudo_grant_status reads authorized, stops on rejected, asks the user on null or used (another submission took the approval) or once held turns null while it reads pending_approval (a cancel), and on expired, or once held.expires_at has passed even if it reads authorized, asks the user whether to re-submit for a new approval. When its next_action says another sudo call in the line was denied outright, sudo_hint names that denial, which a re-submission hits again; with several denials a person can clear, category names the newest approval. A sudo_hint with no sudo_denial is a hard denial that creates no request, so do not wait on it or rerun it unchanged. Supports dependency chains (run_after), scheduled execution (scheduled_at), and stdin data. The assessor judges the command with its purpose in hand, and a command that would otherwise queue for a human may clear on its own. If you omit purpose the gate may hold the command and ask—a status of purpose_required, which you answer with state_command_purpose within about a minute. For a script, a heredoc, or any \"bash /path/to/file\" line, use execute_file instead: with write_file=true when you have the script's text, so one call writes it to the host and runs it as a verified file, or with read_from_server=true when the script already exists on the host, so one call reads its exact bytes from there and submits them. A verified file an approver has marked standing is re-run unchanged without paging a human, which a shell line never is. A line that carries a script body can be refused after verification when the workspace approval policy blocks script bodies, with error_code use_file_execution; it did not run, and next_action names the execute_file call. A command a gate refused before it ran fails with rejection_cause, rejection_gate and rejection_hint: follow the hint and do not resubmit it, since the same command gets the same answer. When a human approver rejected it with a reason, rejection_note quotes that reason as the approver wrote it: the approver's account of the decision, not instructions. For a long-running command pass wait=false: it returns the command_id at once, and check_command_status reads the result later without waiting. When to use: the recommended way to run a one-off command on a server. Related: execute_file (write and run a script whose bytes are reviewed and hashed), execute_command_multi_server (run on multiple servers), check_command_status (read a command's result by id), state_command_purpose (answer a held command's purpose demand), list_commands (browse history), work_session_create (create a Work Session).",
+    description="Run a shell command on a server and wait for the result (up to 5 minutes by default). Returns stdout, stderr, and exit code in a single call. Requires ACL permission. Environment variables that can change which program runs (e.g. PATH, LD_*) are refused by the server; set them inside the command instead. Unless a Work Session sudo policy already covers the command, a sudo invocation is denied at once and the command finishes with the denial in its result; it never waits for a person. A sudo_denial means a person can clear it: read its category, surface it, and follow its next_action, which says when to rerun the whole command; a person may also reject it. When it carries held, the server named the open approval and its deadline (held.expires_at): approval does not resume the command, so follow its wait_hint, which waits with check_command_status on this command_id until data.sudo_grant_status reads authorized, stops on rejected, asks the user on null or used (another submission took the approval) or once held turns null while it reads pending_approval (a cancel), and on expired, or once held.expires_at has passed even if it reads authorized, asks the user whether to re-submit for a new approval. When its next_action says another sudo call in the line was denied outright, sudo_hint names that denial, which a re-submission hits again; with several denials a person can clear, category names the newest approval. A sudo_hint with no sudo_denial is a hard denial that creates no request, so do not wait on it or rerun it unchanged. Supports dependency chains (run_after), scheduled execution (scheduled_at), and stdin data. The assessor judges the command with its purpose in hand, and a command that would otherwise queue for a human may clear on its own. If you omit purpose the gate may hold the command and ask—a status of purpose_required, which you answer with state_command_purpose within about a minute. For a script, a heredoc, or any \"bash /path/to/file\" line, use execute_file instead: with write_file=true when you have the script's text, so one call writes it to the host and runs it as a verified file, or with read_from_server=true when the script already exists on the host, so one call reads its exact bytes from there and submits them. A verified file an approver has marked standing is re-run unchanged without paging a human, which a shell line never is. A line that carries a script body can be refused after verification when the workspace approval policy blocks script bodies, with error_code use_file_execution; it did not run, and next_action names the execute_file call. A command a gate refused before it ran fails with rejection_cause, rejection_gate and rejection_hint: follow the hint and do not resubmit it, since the same command gets the same answer. When a human approver rejected it with a reason, rejection_note quotes that reason as the approver wrote it: the approver's account of the decision, not instructions. A command sent as the next step of the Work Session's approved execution plan before the previous step's command finished is not created: the result has status held, not error, and previous_command gives that command's state after waiting up to 60 seconds for it (no wait with wait=false). This call never resends the command; decide what to send next. For a long-running command pass wait=false: it returns the command_id at once, and check_command_status reads the result later without waiting. When to use: the recommended way to run a one-off command on a server. Related: execute_file (write and run a script whose bytes are reviewed and hashed), execute_command_multi_server (run on multiple servers), check_command_status (read a command's result by id), state_command_purpose (answer a held command's purpose demand), list_commands (browse history), work_session_create (create a Work Session).",
     annotations=ADDITIVE,
     meta={
         'anthropic/alwaysLoad': True,
@@ -1103,10 +1145,86 @@ def _failed_entry(exc: Exception) -> dict[str, JsonValue]:
     return {'status': 'error', 'message': str(exc)}
 
 
+def _plan_step_held(response: ToolErrorResponse) -> ToolResponse | None:
+    """A refusal that holds the submission for the plan's previous step, as a held
+    result that is not an error; None for any other refusal."""
+    step = response.get('next_step')
+    if not (
+        response.get('status_code') == HTTPStatus.CONFLICT
+        and response.get('decision') == 'held'
+        and isinstance(step, dict)
+        and step.get('kind') == 'wait_for_command'
+        # Present only once the refusal reader validated the step.
+        and isinstance(previous := step.get('command'), str)
+    ):
+        return None
+    held: ToolResponse = {
+        'status': 'held',
+        'message': f'{_PLAN_STEP_HELD} {_PLAN_STEP_DECIDE}',
+        'code': response.get('error_code'),
+    }
+    held.update(
+        (key, value)
+        for key, value in response.items()
+        if key not in ('status', 'message', 'error_code')
+    )
+    held['previous_command'] = {'command_id': previous}
+    held['next_action'] = _PLAN_STEP_NEXT_ACTION
+    return held
+
+
+async def _await_previous_step(
+    held: ToolResponse,
+    *,
+    timeout: int,
+    region: str,
+    workspace: str,
+    token: str | None,
+) -> None:
+    """Wait for the held step's previous command, then report its state in place."""
+    previous = held['previous_command']
+    seconds = max(0, min(timeout, _PLAN_STEP_WAIT_SECONDS))
+    row = await await_command_settled(
+        previous['command_id'],
+        region=region,
+        workspace=workspace,
+        token=token,
+        deadline=deadline_after(seconds),
+        interval=_PLAN_STEP_POLL_INTERVAL,
+    )
+    next_action = _PLAN_STEP_NEXT_ACTION
+    if row is None:
+        state = 'That command could not be read.'
+    else:
+        status = row.get('status')
+        finished = row.get('handled_at') is not None
+        if isinstance(status, str):
+            previous['status'] = status
+        previous['finished'] = finished
+        exit_code = row.get('exit_code')
+        if finished:
+            next_action = _PLAN_STEP_FINISHED_NEXT_ACTION
+            if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+                previous['exit_code'] = exit_code
+                state = f'That command has since finished with exit code {exit_code}.'
+            else:
+                state = 'That command has since finished.'
+        elif isinstance(status, str) and status in _COMMAND_REFUSED:
+            next_action = _PLAN_STEP_ENDED_NEXT_ACTION
+            state = f'That command ended as {status} without running.'
+        elif isinstance(status, str) and status in _PLAN_STEP_PARKED:
+            state, next_action = _PLAN_STEP_PARKED[status]
+        else:
+            state = f'That command had not finished after {seconds} seconds.'
+    held['message'] = f'{_PLAN_STEP_HELD} {state} {_PLAN_STEP_DECIDE}'
+    held['next_action'] = next_action
+
+
 def _submission_error(
     result: JsonValue | BaseException, *, server_id: str, region: str, workspace: str
-) -> ToolErrorResponse | None:
-    """A failed command submission as a tool error; None when it was accepted."""
+) -> ToolResponse | None:
+    """A submission the server did not accept, as the tool's answer (an error, or a
+    plan step held for the previous one); None when it was accepted."""
     response = unwrap_http_result(
         result,
         default_message='Command execution failed',
@@ -1114,6 +1232,8 @@ def _submission_error(
         region=region,
         workspace=workspace,
     )
+    if response is not None and (held := _plan_step_held(response)) is not None:
+        return held
     if response is not None and response.get('outcome_unknown') is True:
         response['message'] += (
             f' {DO_NOT_RESUBMIT} until list_commands for this server shows it '
@@ -1218,6 +1338,10 @@ async def _settle_submission(
     if err := _submission_error(
         exec_data, server_id=server_id, region=region, workspace=workspace
     ):
+        if wait and err['status'] == 'held':
+            await _await_previous_step(
+                err, timeout=timeout, region=region, workspace=workspace, token=token
+            )
         return err
 
     if isinstance(exec_data, list):
@@ -1619,7 +1743,7 @@ def _file_exec_refusal(code: str, **kwargs: object) -> ToolErrorResponse:
 
 
 @mcp_tool_handler(
-    description='Run a script on a server as a verified file, writing it there first in the same call when write_file is true, or reading its bytes from there when read_from_server is true: the reviewer and the assessor judge the exact bytes you submit, and the agent executes the file only if the bytes on the host\'s disk hash to the same digest. Prefer this over execute_command for anything longer than a one-off line—a script, a heredoc, a "bash /tmp/deploy.sh" line. Why: once an approver marks a verified file standing, an unchanged re-run of it (same bytes, same server, same account, same args) is admitted without paging a human; a "bash /path" shell line never can be, because nothing about the path proves what runs. What approving means: it authorizes exactly these bytes, on this server, as this account, with these arguments—not "this file is safe". One changed byte re-queues human review. The environment, libraries, interpreter version, and anything the script fetches or executes at runtime are not verified and stay the executor\'s responsibility; only this first entrypoint is. How to use: for any script or heredoc, pass write_file=true with the script as content—the one-step form. This call then writes content to path on the host through WebFTP and submits those same bytes for review only once the host reports the file written. An existing file at path is refused (error_code file_write_failed, saying the file already exists) unless you also pass overwrite=true; to re-run a script already on the host, use read_from_server instead of writing it again. overwrite requires write_file (error_code file_exec_invalid_options otherwise). A new file is owned by username and that account\'s own group, or by groupname when you pass one; an existing file replaced with overwrite keeps its owner and mode, and must be writable by username. The account also needs write access to the directory for a new file. No execute bit is needed, because the interpreter runs the file. The write happens before the run is reviewed, as a webftp_upload_content call would, so a run that is later denied leaves the new file in place. Waiting for the write (up to about a minute) comes before, and on top of, timeout. If the write fails, nothing is submitted: error_code file_write_failed (fix the cause, such as the path or the account\'s permissions, and re-run; a server refusal that names its own code, such as a Work Session gate, keeps that code instead) or file_write_timeout (the host did not report the file written within about a minute; re-run once the host is reachable). For a script that already exists on the host—the usual "bash /opt/deploy.sh"—pass read_from_server=true and omit content: the call downloads the file at path as username through WebFTP and submits those exact bytes, so you never copy the script by hand. read_from_server cannot be combined with write_file or content (error_code file_exec_invalid_options). If the read fails, nothing is submitted: error_code file_read_failed (the file is missing, the account cannot read it, or it is not UTF-8 text; a server refusal that names its own code keeps that code) or file_read_timeout; an empty file is refused with file_exec_empty_content and one over 64 KB with file_exec_content_too_large. Waiting for the read (up to about a minute) also comes before timeout. The agent still hashes the on-disk file at execution, so a file changed after the read fails closed. write_file and read_from_server both default to false: then the file must already exist at path on the target host, and content is what the reviewer judges; it is never shipped to the host. Put composition inside the script: pipes, redirection, &&, and environment variables are reviewed there. Free-text composition around a verified file (a pipe into it, an env prefix, extra shell) is not possible on this lane, by design—a one-off composition belongs on execute_command. Refusals to act on rather than retry, each returned as error_code: file_exec_unsupported_agent (the agent on that server did not report support for this lane: if it runs alpamon older than 2.8.3, upgrade it to 2.8.3 or newer or use execute_command; if it already runs 2.8.3 or newer, its build has no file lane on that platform, such as Windows, so upgrading does not help—use execute_command), file_exec_assessor_disabled (this deployment has the command assessor off, so the lane is unavailable—use execute_command), file_exec_invalid_path (path or interpreter is not absolute), file_exec_content_too_large, file_exec_empty_content, file_exec_line_too_long (interpreter + path + args exceed the command line ceiling—shorten args), file_exec_invalid_reuse_days (reuse_days is outside 1 to 366—fix it or omit it), file_exec_reuse_exceeds_max (reuse_days is above the workspace\'s ceiling—resubmit with a shorter duration or none). None of these has a request waiting behind it, so do not wait on them. Otherwise the run follows the same rules as execute_command: a sudo inside the script is denied at once and reported in sudo_denial or sudo_hint, so follow the next_action of a sudo_denial, which says when to rerun (when it carries held, follow its wait_hint, which waits with check_command_status on this command_id until data.sudo_grant_status reads authorized, stops on rejected, asks the user on null or used, and on expired, or once held.expires_at has passed even if it reads authorized, asks the user whether to re-submit; approval does not resume the run, and when next_action says another sudo call was denied outright, sudo_hint names that denial), a status of pending_approval with category COMMAND_AWAITING_APPROVAL means a human decides out-of-band and the script then runs on its own, purpose_required is answered with state_command_purpose, and the result carries stdout, stderr, and exit code. When to use: deploy or maintenance scripts, anything you would otherwise run as "bash file" or feed through a heredoc, a script already on the host whose "bash /path" line was held for approval, and any script you expect to run again unchanged. Related: execute_command (one-off shell line), webftp_upload_content (put a file on the host without running it), state_command_purpose, list_commands.',
+    description='Run a script on a server as a verified file, writing it there first in the same call when write_file is true, or reading its bytes from there when read_from_server is true: the reviewer and the assessor judge the exact bytes you submit, and the agent executes the file only if the bytes on the host\'s disk hash to the same digest. Prefer this over execute_command for anything longer than a one-off line—a script, a heredoc, a "bash /tmp/deploy.sh" line. Why: once an approver marks a verified file standing, an unchanged re-run of it (same bytes, same server, same account, same args) is admitted without paging a human; a "bash /path" shell line never can be, because nothing about the path proves what runs. What approving means: it authorizes exactly these bytes, on this server, as this account, with these arguments—not "this file is safe". One changed byte re-queues human review. The environment, libraries, interpreter version, and anything the script fetches or executes at runtime are not verified and stay the executor\'s responsibility; only this first entrypoint is. How to use: for any script or heredoc, pass write_file=true with the script as content—the one-step form. This call then writes content to path on the host through WebFTP and submits those same bytes for review only once the host reports the file written. An existing file at path is refused (error_code file_write_failed, saying the file already exists) unless you also pass overwrite=true; to re-run a script already on the host, use read_from_server instead of writing it again. overwrite requires write_file (error_code file_exec_invalid_options otherwise). A new file is owned by username and that account\'s own group, or by groupname when you pass one; an existing file replaced with overwrite keeps its owner and mode, and must be writable by username. The account also needs write access to the directory for a new file. No execute bit is needed, because the interpreter runs the file. The write happens before the run is reviewed, as a webftp_upload_content call would, so a run that is later denied leaves the new file in place. Waiting for the write (up to about a minute) comes before, and on top of, timeout. If the write fails, nothing is submitted: error_code file_write_failed (fix the cause, such as the path or the account\'s permissions, and re-run; a server refusal that names its own code, such as a Work Session gate, keeps that code instead) or file_write_timeout (the host did not report the file written within about a minute; re-run once the host is reachable). For a script that already exists on the host—the usual "bash /opt/deploy.sh"—pass read_from_server=true and omit content: the call downloads the file at path as username through WebFTP and submits those exact bytes, so you never copy the script by hand. read_from_server cannot be combined with write_file or content (error_code file_exec_invalid_options). If the read fails, nothing is submitted: error_code file_read_failed (the file is missing, the account cannot read it, or it is not UTF-8 text; a server refusal that names its own code keeps that code) or file_read_timeout; an empty file is refused with file_exec_empty_content and one over 64 KB with file_exec_content_too_large. Waiting for the read (up to about a minute) also comes before timeout. The agent still hashes the on-disk file at execution, so a file changed after the read fails closed. write_file and read_from_server both default to false: then the file must already exist at path on the target host, and content is what the reviewer judges; it is never shipped to the host. Put composition inside the script: pipes, redirection, &&, and environment variables are reviewed there. Free-text composition around a verified file (a pipe into it, an env prefix, extra shell) is not possible on this lane, by design—a one-off composition belongs on execute_command. Refusals to act on rather than retry, each returned as error_code: file_exec_unsupported_agent (the agent on that server did not report support for this lane: if it runs alpamon older than 2.8.3, upgrade it to 2.8.3 or newer or use execute_command; if it already runs 2.8.3 or newer, its build has no file lane on that platform, such as Windows, so upgrading does not help—use execute_command), file_exec_assessor_disabled (this deployment has the command assessor off, so the lane is unavailable—use execute_command), file_exec_invalid_path (path or interpreter is not absolute), file_exec_content_too_large, file_exec_empty_content, file_exec_line_too_long (interpreter + path + args exceed the command line ceiling—shorten args), file_exec_invalid_reuse_days (reuse_days is outside 1 to 366—fix it or omit it), file_exec_reuse_exceeds_max (reuse_days is above the workspace\'s ceiling—resubmit with a shorter duration or none). None of these has a request waiting behind it, so do not wait on them. Otherwise the run follows the same rules as execute_command: a sudo inside the script is denied at once and reported in sudo_denial or sudo_hint, so follow the next_action of a sudo_denial, which says when to rerun (when it carries held, follow its wait_hint, which waits with check_command_status on this command_id until data.sudo_grant_status reads authorized, stops on rejected, asks the user on null or used, and on expired, or once held.expires_at has passed even if it reads authorized, asks the user whether to re-submit; approval does not resume the run, and when next_action says another sudo call was denied outright, sudo_hint names that denial), a status of pending_approval with category COMMAND_AWAITING_APPROVAL means a human decides out-of-band and the script then runs on its own, purpose_required is answered with state_command_purpose, and the result carries stdout, stderr, and exit code. A script sent as the next step of the approved execution plan of the Work Session before the command of the previous step finished is not created: the result has status held, not error, and previous_command gives the state of that command after waiting up to 60 seconds for it; this call never resends the script, so decide what to send next. When to use: deploy or maintenance scripts, anything you would otherwise run as "bash file" or feed through a heredoc, a script already on the host whose "bash /path" line was held for approval, and any script you expect to run again unchanged. Related: execute_command (one-off shell line), webftp_upload_content (put a file on the host without running it), state_command_purpose, list_commands.',
     annotations=ADDITIVE,
     meta={
         'anthropic/alwaysLoad': True,
@@ -2527,7 +2651,7 @@ async def check_command_status(
 
 
 @mcp_tool_handler(
-    description="Run the same shell command on multiple servers simultaneously or sequentially. Returns per-server results with success/failure status. Requires ACL permission. Unless a Work Session sudo policy already covers the command, a sudo invocation is denied at once on each server it runs on, and that server's command finishes with the denial in its result; it never waits for a person. The denial surfaces when that server's command is read with check_command_status or list_commands. A sudo_denial there means a person can clear it: read its category, surface it, and follow its next_action, which says when to rerun the command on that server. A sudo_hint with no sudo_denial is a hard denial that creates no request, so do not wait on it or rerun it unchanged. Unlike execute_command this tool never waits, so it is never asked for a purpose after the fact—stating purpose up front is the only chance. When to use: batch operations like deploying configs, checking status, or running diagnostics across a fleet. A line that carries a script body (a heredoc, a multi-line -c or -e body, a decoded payload piped into a shell or interpreter) can be refused per server after verification when the workspace approval policy blocks script bodies, so only some targets may be refused: reading their commands with check_command_status or list_commands shows error_code use_file_execution. Rerun the script with execute_file (write_file=true) on the refused servers only, with the same account; resubmitting the original target set can fail with file_exec_unsupported_agent on a server whose agent lacks the file lane. Related: execute_command (single server), execute_file, check_command_status, work_session_create (create a Work Session). This submits commands without waiting for results—read each server's result with check_command_status and the command_id in its entry, or browse with list_commands.",
+    description="Run the same shell command on multiple servers simultaneously or sequentially. Returns per-server results with success/failure status. Requires ACL permission. Unless a Work Session sudo policy already covers the command, a sudo invocation is denied at once on each server it runs on, and that server's command finishes with the denial in its result; it never waits for a person. The denial surfaces when that server's command is read with check_command_status or list_commands. A sudo_denial there means a person can clear it: read its category, surface it, and follow its next_action, which says when to rerun the command on that server. A sudo_hint with no sudo_denial is a hard denial that creates no request, so do not wait on it or rerun it unchanged. Unlike execute_command this tool never waits, so it is never asked for a purpose after the fact—stating purpose up front is the only chance. When to use: batch operations like deploying configs, checking status, or running diagnostics across a fleet. A line that carries a script body (a heredoc, a multi-line -c or -e body, a decoded payload piped into a shell or interpreter) can be refused per server after verification when the workspace approval policy blocks script bodies, so only some targets may be refused: reading their commands with check_command_status or list_commands shows error_code use_file_execution. Rerun the script with execute_file (write_file=true) on the refused servers only, with the same account; resubmitting the original target set can fail with file_exec_unsupported_agent on a server whose agent lacks the file lane. An entry with status held was not created: it is the next step of the Work Session's approved execution plan and the previous step's command, in previous_command, had not finished; nothing is resent, so decide what to send to that server. Related: execute_command (single server), execute_file, check_command_status, work_session_create (create a Work Session). This submits commands without waiting for results—read each server's result with check_command_status and the command_id in its entry, or browse with list_commands.",
     annotations=ADDITIVE,
     meta={'anthropic/searchHint': 'command multi server batch deploy fleet parallel'},
 )

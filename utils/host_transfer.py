@@ -1,4 +1,5 @@
-"""Wait for a WebFTP transfer the host runs; its URL exists before the file."""
+"""Wait for a host command, or a WebFTP transfer the host runs; its URL exists
+before the file."""
 
 from asyncio import sleep
 from collections.abc import Awaitable, Callable
@@ -119,6 +120,49 @@ async def await_command_handled(
         return Failed(state.get('result')) if state.get('success') is False else None
 
     return await _poll(check, deadline=deadline, interval=interval)
+
+
+#: Statuses that end a command without running it, or park it until a person
+#: or its agent answers; a stuck one may still finish on its own.
+_COMMAND_STOPPED = (COMMAND_NEVER_RAN - {'stuck'}) | {
+    'awaiting_purpose',
+    'awaiting_approval',
+}
+
+
+async def await_command_settled(
+    command_id: str,
+    *,
+    region: str,
+    workspace: str,
+    token: str | None,
+    deadline: float,
+    interval: float,
+) -> dict[str, JsonValue] | None:
+    """Read command_id until it finished, ended without running or waits for an
+    answer, or until ``deadline``; the last row read, or None once a read fails."""
+    last: dict[str, JsonValue] = {}
+
+    async def check() -> dict[str, JsonValue] | _Pending | None:
+        nonlocal last
+        command = await http_client.get(
+            region=region,
+            workspace=workspace,
+            endpoint=f'/api/events/commands/{command_id}/',
+            token=token,
+        )
+        if is_http_error(command) or not isinstance(command, dict):
+            return None
+        last = command
+        status = command.get('status')
+        if command.get('handled_at') is None and not (
+            isinstance(status, str) and status in _COMMAND_STOPPED
+        ):
+            return _PENDING
+        return command
+
+    outcome = await _poll(check, deadline=deadline, interval=interval)
+    return last if isinstance(outcome, TimedOut) else outcome
 
 
 async def await_transfer_success(
