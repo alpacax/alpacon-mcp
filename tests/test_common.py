@@ -27,6 +27,7 @@ from utils.common import (
     build_list_params,
     exclude_none,
     expect_json_object,
+    has_refusal_outcome_fields,
     json_records,
     plan_limit_response,
     resolve_time_window,
@@ -159,6 +160,107 @@ def test_refusal_without_resolved_region_retains_only_metadata(region: object) -
     )
     assert result['next_step'] == _WAIT_STEP
     assert 'next_tool_call' not in result
+
+
+_PLAN_STEP_WAITING: dict[str, object] = {
+    'code': 'command_execution_plan_step_waiting',
+    'decision': 'held',
+    'reason_class': 'execution_order',
+    'next_step': _WAIT_STEP,
+}
+
+
+def _conflict(body: dict[str, object]) -> dict[str, object]:
+    return {
+        'error': 'HTTP Error',
+        'status_code': HTTPStatus.CONFLICT,
+        'response': json.dumps(body),
+    }
+
+
+def test_plan_step_conflict_is_read_as_a_typed_refusal() -> None:
+    envelope = _conflict(_PLAN_STEP_WAITING)
+
+    with patch('server.tool_accepts_arguments', return_value=True):
+        result = _unwrap_error(
+            envelope, default_message='Refused', workspace='demo', region='ap1'
+        )
+
+    assert result['status_code'] == HTTPStatus.CONFLICT
+    assert result['error_code'] == 'command_execution_plan_step_waiting'
+    assert result['decision'] == 'held'
+    assert result['reason_class'] == 'execution_order'
+    assert result['next_step'] == _WAIT_STEP
+    assert result['next_tool_call'] == {
+        'tool': 'check_command_status',
+        'arguments': {
+            'command_id': _WAIT_STEP['command'],
+            'workspace': 'demo',
+            'region': 'ap1',
+        },
+    }
+    assert has_refusal_outcome_fields(envelope)
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        {'code': 'server_pam_install_in_progress'},
+        {
+            key: value
+            for key, value in _PLAN_STEP_WAITING.items()
+            if key != 'reason_class'
+        },
+        {**_PLAN_STEP_WAITING, 'reason_class': 'Execution-Order'},
+        {**_PLAN_STEP_WAITING, 'reason_class': ['execution_order']},
+    ],
+    ids=['unrelated', 'no-reason-class', 'invalid-reason-class', 'list-reason-class'],
+)
+def test_conflict_without_a_reason_class_stays_a_plain_error(
+    body: dict[str, object],
+) -> None:
+    envelope = _conflict(body)
+
+    with patch('server.tool_accepts_arguments', return_value=True):
+        result = _unwrap_error(
+            envelope, default_message='Refused', workspace='demo', region='ap1'
+        )
+
+    assert result == {
+        'status': 'error',
+        'message': 'Refused',
+        'workspace': 'demo',
+        'region': 'ap1',
+        'status_code': HTTPStatus.CONFLICT,
+        'error_code': body['code'],
+    }
+    assert not has_refusal_outcome_fields(envelope)
+
+
+@pytest.mark.parametrize(
+    ('decision', 'expected'),
+    [('denied', {'decision': 'denied'}), ('Held!', {}), (['held'], {})],
+)
+def test_refusal_decision_is_validated_like_the_reason_class(
+    decision: JsonValue, expected: dict[str, JsonValue]
+) -> None:
+    result = _unwrap_error(
+        {
+            'error': 'HTTP Error',
+            'status_code': HTTPStatus.FORBIDDEN,
+            'response': json.dumps(
+                {
+                    'code': 'permission_denied',
+                    'reason_class': 'role',
+                    'decision': decision,
+                }
+            ),
+        },
+        default_message='Refused',
+    )
+
+    assert {key: result[key] for key in ('decision',) if key in result} == expected
+    assert result['reason_class'] == 'role'
 
 
 def test_server_reach_error_names_admin_without_obsolete_owner():

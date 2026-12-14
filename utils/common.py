@@ -1051,8 +1051,23 @@ _OUTCOME_STATUS_CODES = (
     HTTPStatus.PAYMENT_REQUIRED,
     HTTPStatus.FORBIDDEN,
     HTTPStatus.METHOD_NOT_ALLOWED,
+    HTTPStatus.CONFLICT,
     HTTPStatus.TOO_MANY_REQUESTS,
 )
+
+
+def _outcome_identifier(body: Mapping[str, JsonValue], name: str) -> str | None:
+    value = body.get(name)
+    if isinstance(value, str) and _OUTCOME_IDENTIFIER.fullmatch(value):
+        return value
+    return None
+
+
+def _carries_outcome(body: Mapping[str, JsonValue], status_code: object) -> bool:
+    # Other conflicts are plain errors; only a 409 with a reason class is typed.
+    if status_code == HTTPStatus.CONFLICT:
+        return _outcome_identifier(body, 'reason_class') is not None
+    return status_code in _OUTCOME_STATUS_CODES
 
 
 def _refusal_outcome(
@@ -1065,14 +1080,14 @@ def _refusal_outcome(
         body is None
         or not code
         or body.get('code') != code
-        or status_code not in _OUTCOME_STATUS_CODES
+        or not _carries_outcome(body, status_code)
     ):
         return {}
 
     outcome: dict[str, JsonValue] = {}
-    reason_class = body.get('reason_class')
-    if isinstance(reason_class, str) and _OUTCOME_IDENTIFIER.fullmatch(reason_class):
-        outcome['reason_class'] = reason_class
+    for name in ('reason_class', 'decision'):
+        if (value := _outcome_identifier(body, name)) is not None:
+            outcome[name] = value
 
     step = body.get('next_step')
     if not isinstance(step, dict):
@@ -1128,10 +1143,12 @@ def _apply_refusal_outcome(
 
 
 def has_refusal_outcome_fields(result: Mapping[str, object]) -> bool:
-    if result.get('status_code') not in _OUTCOME_STATUS_CODES:
-        return False
     body = _parse_error_body(result)
-    return body is not None and not _OUTCOME_FIELD_NAMES.isdisjoint(body)
+    return (
+        body is not None
+        and _carries_outcome(body, result.get('status_code'))
+        and not _OUTCOME_FIELD_NAMES.isdisjoint(body)
+    )
 
 
 def legacy_command_poll_details(result: dict[str, JsonValue]) -> dict[str, JsonValue]:
