@@ -46,11 +46,15 @@ probe() {
   [ "$mlkem" != yes ] || set -- "$@" -groups '?X25519MLKEM768:?X25519:?P-256:?P-384:?P-521'
   out=$(to openssl "$@" </dev/null 2>&1); rc=$?
   w="src=tls addr=$pa port=$pp name=$pn"
+  if [ "$rc" -eq 124 ] || [ "$rc" -gt 128 ]; then
+    printf '%s\n' "tls $w result=timeout process=$pr"
+    case $out in (*'-----BEGIN CERTIFICATE-----'*) certs "$w" "$out" tls ;; esac
+    return
+  fi
   case $out in
     (*'-----BEGIN CERTIFICATE-----'*) ;;
     (*'SSL alert number'*) printf '%s\n' "tls $w result=refused process=$pr"; return ;;
-    (*) if [ "$rc" -eq 124 ] || [ "$rc" -gt 128 ]; then r=timeout; else r="no_handshake listed=$listed"; fi
-      printf '%s\n' "tls $w result=$r process=$pr"; return ;;
+    (*) printf '%s\n' "tls $w result=no_handshake listed=$listed process=$pr"; return ;;
   esac
   g=$(printf '%s\n' "$out" | awk '/^Negotiated TLS1.3 group: / {print $NF; exit}
     /^[A-Za-z]+ Temp Key: / {sub(/^[A-Za-z]+ Temp Key: (ECDH, )?/, ""); sub(/,.*/, ""); print; exit}')
@@ -61,8 +65,9 @@ probe() {
 }
 mine() {
   case $1 in (127.0.0.1|'[::1]') return 0 ;; esac
-  h=${1#\[}; h=${h%\]}; h=${h%%\%*}
-  printf '%s\n' "$locals" | grep -qxF -e "$h" -e "${h#::ffff:}"
+  h=${1#\[}; h=${h%\]}
+  case $h in (*%*) ;; (*) h=${h#::ffff:} ;; esac
+  printf '%s\n' "$locals" | grep -qxF -e "$h"
 }
 tls() {
   command -v openssl >/dev/null 2>&1 || { echo "tls result=unknown reason=no-openssl"; return; }
@@ -74,7 +79,7 @@ tls() {
     else if (a == "::") t = "[::1]"; else if (a ~ /:/) t = "[" a (z == "" ? "" : "%" z) "]"; else t = a
     n = "-"; if (match($0, /users:\(\("[^"]*"/)) n = substr($0, RSTART + 9, RLENGTH - 10)
     print p, t, n}' | sort -u)
-  locals=$(ip -o addr show 2>/dev/null | awk '{a = $4; sub(/\/.*/, "", a); print a}')
+  locals=$(ip -o addr show 2>/dev/null | awk '{a = $4; sub(/\/.*/, "", a); i = $2; sub(/@.*/, "", i); print a; print a "%" i}')
   if [ "$tls_ports" = all ]; then listed=no; ports=$(printf '%s\n' "$listeners" | awk '$2 != "-" {print $1}' | sort -nu)
   else listed=yes; ports=$tls_ports; fi
   for port in $ports; do
@@ -174,7 +179,7 @@ printf '%s\n' "$out" | awk '
 It prints these lines:
 
 - `openssl`: the host's `openssl` binary and its version, with `mlkem=yes` when `openssl list -tls-groups` names `X25519MLKEM768`, which OpenSSL offers from 3.5 on; `name=none` when there is none. A service linked to this OpenSSL can offer ML-KEM key exchange only from 3.5 on; a service built with its own TLS library does not depend on it.
-- `tls`: one line per address a probed port listens on and per name, each a handshake from the host to itself: `127.0.0.1` for an IPv4 or dual-stack wildcard, `[::1]` for an IPv6 one, otherwise the bound address. `result=handshake` gives the `group` the handshake negotiated and `hybrid`: `yes` for an ML-KEM group, `no` for any other, a TLS 1.2 key exchange included, and `untestable` when the host's OpenSSL could not offer the hybrid, which says nothing about whether the service supports it. `refused` means the port answered with a TLS alert instead of a certificate, as a site that serves only the host names it knows does; it is an unknown. `no_handshake` means neither came back: the port does not speak TLS, or starts TLS only after a plain-text exchange (STARTTLS); it is an unknown only for a port listed in `tls_ports`. `timeout` means the handshake did not finish within 10 seconds; it is an unknown. `unverified_address` means the port listens on an address that `ip -o addr` does not list as the host's own, or `ip` is missing; it gets no handshake and is an unknown. `not_listening` and `loopback_only` ports get no handshake. `result=unknown` with a `reason` when `openssl` or `ss` is missing or `ss` fails. `process` is the listening program, `-` when the account cannot see it; an ordinary account sees only its own.
+- `tls`: one line per address a probed port listens on and per name, each a handshake from the host to itself: `127.0.0.1` for an IPv4 or dual-stack wildcard, `[::1]` for an IPv6 one, otherwise the bound address. `result=handshake` gives the `group` the handshake negotiated and `hybrid`: `yes` for an ML-KEM group, `no` for any other, a TLS 1.2 key exchange included, and `untestable` when the host's OpenSSL could not offer the hybrid, which says nothing about whether the service supports it. `refused` means the port answered with a TLS alert instead of a certificate, as a site that serves only the host names it knows does; it is an unknown. `no_handshake` means neither came back: the port does not speak TLS, or starts TLS only after a plain-text exchange (STARTTLS); it is an unknown only for a port listed in `tls_ports`. `timeout` means `openssl s_client` did not exit within 10 seconds; the group is not read and it is an unknown, but any certificate it printed is still read. `unverified_address` means the port listens on an address that `ip -o addr` does not list as the host's own, on the same interface for a scoped IPv6 address, or `ip` is missing; it gets no handshake and is an unknown. `not_listening` and `loopback_only` ports get no handshake. `result=unknown` with a `reason` when `openssl` or `ss` is missing or `ss` fails. `process` is the listening program, `-` when the account cannot see it; an ordinary account sees only its own.
 - `cert`: one line per certificate, from a served chain (`src=tls`, where `index=0` is the server's own certificate and every later one a CA) or from a CA file (`src=file`, a CA when its basic constraints say `CA:TRUE` or its subject is its issuer). It gives `key` (`EC`, `RSA`, `ED25519`, or the name OpenSSL prints), `bits`, `curve`, `not_after` as a UTC date, and `subject`, last because it can hold spaces. Only the key and the basic constraints are read: the certificate's other extensions are left out, and names print with their control characters escaped, so text a certificate carries cannot pose as a field. `flag=yes` marks an elliptic curve other than P-384 and P-521, and EdDSA; a flagged CA is a `ca_key` finding, and any other flagged certificate, served or read from a file, a `server_key` finding. `key=unreadable` is an unknown.
 - `ssh`: `version` is the `ssh` client's, from `ssh -V`. `sshd=read` gives `kexalgorithms` from `sshd -T`, the hybrids among them in `pq` (`mlkem768x25519-sha256`, `sntrup761x25519-sha512@openssh.com`, `sntrup761x25519-sha512`), and `hybrid=no` when there is none. `sshd=failed` gives sshd's last error line; run by an account other than root, `sshd -T` fails with `no hostkeys available`, because it loads the host's private keys. `sshd=none` when no `sshd` is installed, which leaves nothing to check.
 - `ssh_key`: `use=host` for each host key `sshd -T` names whose file exists, read from the `.pub` file beside it, or from the key file itself when there is no `.pub` file, with `path` naming the `.pub` file either way, or for each `/etc/ssh/ssh_host_*_key.pub` when `sshd -T` failed; `use=user_ca` for each key in the `TrustedUserCAKeys` file, which signs the user certificates this server accepts. `type` and `bits` come from `ssh-keygen -lf`. `flag=yes` marks `ED25519` and 256-bit `ECDSA` (`nistp256`), security-key variants included. `type=unreadable`, or `type=unknown` without `ssh-keygen`, is an unknown.

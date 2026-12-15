@@ -478,6 +478,18 @@ class TestTls:
         assert keys['verdict'] == 'unknown'
         assert keys['unknowns'] == 'tls:443:unverified_address'
 
+    def test_a_scoped_address_needs_its_interface(self, tmp_path: Path, shell: str):
+        keys, rows, calls = _check(
+            tmp_path, shell, SS_OUT=_ss('LISTEN 0 511 [fe80::1%eth1]:8443 [::]:*')
+        )
+
+        assert calls == []
+        assert (
+            'tls addr=[fe80::1%eth1] port=8443 result=unverified_address process=-'
+            in rows
+        )
+        assert keys['unknowns'] == 'tls:8443:unverified_address'
+
     def test_a_listed_port_without_a_handshake_is_unknown(
         self, tmp_path: Path, shell: str
     ):
@@ -532,6 +544,22 @@ class TestTls:
         assert (
             'tls src=tls addr=127.0.0.1 port=443 name=- result=timeout process=nginx'
         ) in rows
+
+    def test_a_timeout_after_the_chain_is_unknown_and_reads_the_chain(
+        self, tmp_path: Path, shell: str
+    ):
+        keys, rows, _ = _check(
+            tmp_path,
+            shell,
+            {('127.0.0.1:443', '-'): _served(_chain('P-256', 'RSA'), HYBRID)},
+            SS_OUT=_ss(NGINX),
+            S_CLIENT_EXIT='124',
+        )
+
+        assert keys['verdict'] == 'server_key'
+        assert keys['findings'] == 'server_key:tls:443'
+        assert keys['unknowns'] == 'tls:443:timeout'
+        assert not [row for row in rows if 'result=handshake' in row]
 
     def test_probes_each_named_site_with_its_server_name(
         self, tmp_path: Path, shell: str
