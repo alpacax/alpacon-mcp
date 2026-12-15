@@ -620,7 +620,7 @@ async def _poll_command_result(
 async def _command_status_response(
     command_id: str, region: str, workspace: str, token: str | None
 ) -> ToolResponse:
-    """Read one command's row once and report it as check_command_status does."""
+    """Read one command's row once, without waiting, and report its state."""
     result = await _get_command_result(
         command_id=command_id,
         region=region,
