@@ -370,13 +370,14 @@ The `security_audit` prompt helps pick between these lenses when the question is
 
 ## 🖥️ Bringing a new host in
 
-1. `create_registration_token(workspace, name="batch-2026-08")`—save the `key` in the response; no later call returns it
-2. `get_registration_guide(token_id, workspace, platform="debian", server_name="web-04")`—returns the commands to run on the host; `register_command` has `<REGISTRATION_TOKEN>` where the key goes, so replace it with the key from step 1. Valid platforms: `debian`, `rhel`, `suse`, `darwin`, `windows`
-3. The host appears in `list_servers` once the agent registers
-4. `update_server(server_id, workspace, name=..., description=...)` to label it, `star_server` to pin it for yourself
-5. `delete_registration_token(token_id, workspace)` once the batch is done
+1. `list_iam_groups(workspace)` to find the group the new servers should join—use the `id` of a row whose `permissions.update` is true, or pass `name="web-admins"` to look up one group by its exact name. Results are paginated, so read every page before deciding that none or only one qualifies. The group decides who can reach the servers, so when several qualify the assistant asks you which one. If none does, ask a workspace admin to make you an owner or manager of one. If the call is refused with `api_token_scope_missing`, your personal API token cannot list groups: give the assistant the group UUID yourself and go on to step 2
+2. `create_registration_token(workspace, name="batch-2026-08", allowed_groups=["<group-uuid>"])`—save the `key` in the response; no later call returns it. Only an admin may leave `allowed_groups` out, and the servers are then reachable by admins only
+3. `get_registration_guide(token_id, workspace, platform="debian", server_name="web-04")`—returns the commands to run on the host; `register_command` has `<REGISTRATION_TOKEN>` where the key goes, so replace it with the key from step 2. Valid platforms: `debian`, `rhel`, `suse`, `darwin`, `windows`
+4. The host appears in `list_servers` once the agent registers
+5. `update_server(server_id, workspace, name=..., description=...)` to label it, `star_server` to pin it for yourself
+6. `delete_registration_token(token_id, workspace)` once the batch is done
 
-`unregister_server(server_id, workspace)` reverses step 3: the workspace forgets the host, the agent stays installed, and coming back needs a fresh registration token.
+`unregister_server(server_id, workspace)` reverses step 4: the workspace forgets the host, the agent stays installed, and coming back needs a fresh registration token.
 
 ---
 

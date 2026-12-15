@@ -20,6 +20,7 @@ GROUP_NAME_PATTERN = re.compile(r'^[a-z0-9_-]+$')
 _GROUP_NAME_DESCRIPTION = (
     'Group name: lowercase letters, digits, hyphens, and underscores only.'
 )
+_GROUP_FILTER_DESCRIPTION = 'Exact group name to look up; omit it to list every group.'
 _MEMBERSHIP_GROUP_DESCRIPTION = 'Filter by group ID to list the members of one group.'
 _ROLE_DESCRIPTION = 'member, manager or owner; default member.'
 _SERVICE_TYPE_DESCRIPTION = (
@@ -245,7 +246,7 @@ async def delete_iam_user(
 
 
 @mcp_tool_handler(
-    description='List all IAM permission groups in a workspace. Returns group names, descriptions, and member information. Supports pagination for large group lists. Related: create_iam_group, list_system_groups (OS-level groups, not IAM).',
+    description="List all IAM permission groups in a workspace, or look one up by name. Returns group IDs, names, display names, member information, and the caller's `permissions` on each group: `permissions.update` is true on a group the caller may assign, such as in create_registration_token `allowed_groups`. Supports pagination for large group lists. Related: create_registration_token, create_iam_group, list_system_groups (OS-level groups, not IAM).",
     annotations=READ_ONLY,
     meta={'anthropic/searchHint': 'iam groups list workspace'},
 )
@@ -254,6 +255,7 @@ async def list_iam_groups(
     region: str = '',
     page: int | None = None,
     page_size: int | None = None,
+    name: Annotated[str | None, Field(description=_GROUP_FILTER_DESCRIPTION)] = None,
     **kwargs: str,
 ) -> ToolResponse:
     """List all IAM groups in workspace.
@@ -263,13 +265,14 @@ async def list_iam_groups(
         region: Region (ap1, us1). Auto-detected if not provided
         page: Page number for pagination (optional)
         page_size: Number of groups per page (optional)
+        name: Filter by exact group name (optional)
 
     Returns:
         IAM groups list response
     """
     token = kwargs.get('token')
 
-    params = build_list_params(page=page, page_size=page_size)
+    params = build_list_params(page=page, page_size=page_size, name=name)
 
     return await http_call_response(
         http_client.get,
