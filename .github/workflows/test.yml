@@ -63,9 +63,14 @@ jobs:
 
     - name: Test with pytest
       run: |
-        uv run --no-sync pytest tests/ -n auto -v --tb=short --cov=. --cov-report=term-missing --cov-fail-under=60
+        # Coverage on the last matrix leg only: the newest Python, while the version list stays ascending.
+        cov=()
+        if [ "$JOB_INDEX" -eq "$((JOB_TOTAL - 1))" ]; then cov=(--cov=. --cov-report=term-missing --cov-fail-under=60); fi
+        uv run --no-sync pytest tests/ -n auto --dist worksteal -v --tb=short "${cov[@]}"
       env:
         PYTHONPATH: .
+        JOB_INDEX: ${{ strategy.job-index }}
+        JOB_TOTAL: ${{ strategy.job-total }}
 
     - name: Entry point smoke tests
       run: uv run --no-sync pytest -m smoke tests/test_entry_point_smoke.py -v --tb=short
