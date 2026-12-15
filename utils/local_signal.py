@@ -1014,7 +1014,12 @@ def signal_result(
                 _string(arguments, 'workspace'),
                 _string(arguments, 'region'),
             )
-        admission: AdmissionState | None = result.get('admission_state')
+        # A queued change asks for an approval of its own, whatever opened the session.
+        admission: AdmissionState | None = (
+            None
+            if result.get('category') == 'WORK_SESSION_MOD_PENDING'
+            else result.get('admission_state')
+        )
         if admission is not None and tool_name.startswith('work_session_'):
             session = data if isinstance(data, dict) else {}
             admission = _limiter.admission_change(

@@ -130,8 +130,8 @@ def attach_admission_state(response: ToolResponse) -> ToolResponse:
     response['admission_state'] = state
     if state in _NEXT_ACTIONS:
         response['next_action'] = _NEXT_ACTIONS[state]
-    if state == 'approval_pending':
-        response['requires_human_approval'] = True
+    if state in ('risk_band_pending', 'approval_pending'):
+        response['requires_human_approval'] = state == 'approval_pending'
     return response
 
 

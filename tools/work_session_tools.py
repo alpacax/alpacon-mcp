@@ -445,7 +445,7 @@ async def work_session_update(
 
     # Queued modification (server 202): http_client hides 2xx status codes, so branch on the body marker (ADR 0015).
     if isinstance(result, dict) and result.get('pending_modification_request'):
-        return pending_approval_response(
+        queued = pending_approval_response(
             'This update was queued as a modification request and is pending '
             'human approval. A human must approve it out-of-band (Alpacon web '
             'console or Slack) before the requested changes apply. Poll '
@@ -457,6 +457,9 @@ async def work_session_update(
             region=region,
             workspace=workspace,
         )
+        if (state := admission_state(result)) is not None:
+            queued['admission_state'] = state
+        return queued
 
     return attach_admission_state(
         success_response(

@@ -223,7 +223,7 @@ class TestGet:
 
         assert 'No approver has been asked yet' in result['next_action']
         assert 'to change its rating' in result['next_action']
-        assert 'requires_human_approval' not in result
+        assert result['requires_human_approval'] is False
 
     @pytest.mark.asyncio
     async def test_tells_the_model_an_approver_decides(
@@ -311,7 +311,36 @@ class TestUpdateAndList:
 
         assert result['status'] == 'success'
         assert result['admission_state'] == 'risk_band_pending'
+        assert result['requires_human_approval'] is False
         assert 'No approver has been asked yet' in result['next_action']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('scenario', 'state'),
+        [
+            ('opened_by_rule_after_rating', 'opened_by_rule'),
+            ('approved_by_person', 'approved_by_person'),
+        ],
+    )
+    async def test_a_queued_edit_names_how_the_session_opened(
+        self, mock_http_client, mock_token_manager, scenario, state
+    ):
+        mock_http_client.patch.return_value = recorded(
+            scenario, pending_modification_request={'id': 'request-1'}
+        )
+
+        result = await work_session_update(
+            session_id=SESSION_ID,
+            workspace='testworkspace',
+            servers=[SERVER_ID],
+            region='ap1',
+        )
+
+        assert result['admission_state'] == state
+        assert result['status'] == 'pending_approval'
+        assert result['category'] == 'WORK_SESSION_MOD_PENDING'
+        assert result['requires_human_approval'] is True
+        assert 'queued as a modification request' in result['message']
 
     @pytest.mark.asyncio
     async def test_an_applied_edit_is_not_to_be_sent_again(
@@ -629,6 +658,10 @@ class TestLocalSignal:
         assert [title for title, _ in await signals()] == [
             'Alpacon: risk rating pending',
             'Alpacon: approval pending',
+        ]
+        await get(mock_http_client, queued)
+        assert [title for title, _ in (await signals())[2:]] == [
+            'Alpacon: session opened by a rule'
         ]
 
     @pytest.mark.asyncio
