@@ -202,6 +202,14 @@ Things the code will not tell you at a glance:
   Over stdio only (`prepare()` turns it on), a request whose `clientInfo` names
   no agent is declared from the CLI's environment markers instead
   (`utils/agent_environment.py`).
+- **Every test must pass under `pytest -n auto`.** CI runs the suite with
+  pytest-xdist, so a test shares the machine with other workers and runs in any
+  order. Bind port 0, never a fixed port. Write only under `tmp_path`, never the
+  home directory, the checkout or a fixed `/tmp` name; the one exception is the
+  logger's `logs/alpacon-mcp.log`, which `SharedRotatingFileHandler` locks per
+  record. Depend on no state another test leaves behind; module-level state is
+  per worker, not shared. A test that makes a directory unreadable restores its
+  mode (the `locked_dir` fixture), or pytest cannot remove it.
 
 ## Language and writing style
 
