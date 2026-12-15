@@ -171,7 +171,7 @@ They run through a Work Session and `execute_command`—see "Keeping hosts curre
 - `list_registration_tokens`: `workspace`, `region` (`ap1` or `us1`, optional), `page`, `page_size`
 - `create_registration_token`: `workspace`, `name`, `description` (optional), `region` (`ap1` or `us1`, optional)
 - `delete_registration_token`: `token_id`, `workspace`, `region` (`ap1` or `us1`, optional)
-- `get_registration_guide`: `token_id`, `workspace`, `platform` (`debian`, `rhel`, `suse`, `darwin`, `windows`), `server_name` (optional), `region` (`ap1` or `us1`, optional). Returns the platform-specific install command
+- `get_registration_guide`: `token_id`, `workspace`, `platform` (`debian`, `rhel`, `suse`, `darwin`, `windows`), `server_name` (optional), `region` (`ap1` or `us1`, optional). Returns the platform-specific `install_commands` and `register_command`; `register_command` carries `<REGISTRATION_TOKEN>` in place of the key; replace it with the `key` that `create_registration_token` returned, the only response that carries it
 
 ---
 

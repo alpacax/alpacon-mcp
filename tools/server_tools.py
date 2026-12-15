@@ -648,7 +648,7 @@ async def star_server(
 @mcp_tool_handler(
     description=(
         'List Alpamon registration tokens issued in this workspace—credentials '
-        'embedded in the install script to authenticate a host on first run. '
+        'the install script uses to authenticate a host on first run. '
         'Returns token IDs, names, and creation metadata. Use before issuing new '
         'tokens or rotating compromised ones. '
         'Related: create_registration_token, delete_registration_token, get_registration_guide.'
@@ -692,8 +692,9 @@ async def list_registration_tokens(
 @mcp_tool_handler(
     description=(
         'Mint a new Alpamon registration token for installing the agent on a new '
-        'host. The returned token is embedded in the install script '
-        '(get_registration_guide). Name the token per cohort/batch '
+        'host. The response is the only place its `key` appears: save it, because '
+        'the `register_command` from get_registration_guide carries '
+        '`<REGISTRATION_TOKEN>` in its place. Name the token per cohort/batch '
         '(e.g., `prod-web-2026-q2`) for clean rotation later. '
         'Related: list_registration_tokens, delete_registration_token, get_registration_guide.'
     ),
@@ -760,7 +761,9 @@ async def delete_registration_token(
     description=(
         'Get the platform-specific Alpamon install script for a registration token. '
         'Returns the exact shell commands an Operator runs on the target host to '
-        "bring it under Alpacon's control plane. "
+        "bring it under Alpacon's control plane. `register_command` carries "
+        '`<REGISTRATION_TOKEN>`, never the key: replace it with the `key` that '
+        'create_registration_token returned. '
         'Related: list_registration_tokens (get token ID), create_registration_token.'
     ),
     annotations=READ_ONLY,
