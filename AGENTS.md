@@ -36,6 +36,7 @@ python main.py              # stdio transport (default MCP mode)
 python main_http.py         # streamable-http; needs AUTH0_ALPACON_* configured
 
 pytest                      # test suite
+pytest -n auto              # test suite in parallel (pytest-xdist), faster
 ruff check .                # lint
 ruff format --check .       # formatting check
 mypy .                      # type check
