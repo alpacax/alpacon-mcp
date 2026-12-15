@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `work_session_preview_update` previews a Work Session modification that carries an execution plan without applying or storing it, and returns the server's answer unchanged in `data`: each step's evaluation, `sudo_gaps` naming the exact sudo pattern each uncovered run needs, `advice`, and an advisory `next_step` of kind `amend_purpose` when either list is not empty. A 400 refusal keeps the server's `error_code` and carries its whole body in `details`, so the refused steps and the reason stay visible. It **requires an Alpacon server release that serves the preview and accepts execution plans**. Existing tools and results are unchanged; a client calling the new tool reads `decision`, `steps`, `sudo_gaps`, `advice` and the optional `next_step`, and the optional `details` on a refusal.
+- `create_registration_token` accepts `allowed_groups`, the IAM group UUIDs that servers registered with the token join, so a workspace member who is not an admin can create a token by naming a group they may assign that also lets them reach the new servers (#549). `list_iam_groups` accepts `name`, an exact-match filter for finding that group's id; a blank name is refused locally. Both arguments are optional and the response shapes are unchanged, so a client parsing them has nothing new to handle.
 
 ### Removed
 

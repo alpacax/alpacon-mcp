@@ -41,6 +41,16 @@ _PURGE_DESCRIPTION = (
 _PLATFORM_DESCRIPTION = f'One of {_PLATFORM_LIST_STR}.'
 _SERVER_NAME_DESCRIPTION = 'Pre-names the host.'
 _STAR_STATUS_DESCRIPTION = 'True pins the server, False unpins it.'
+_ALLOWED_GROUPS_DESCRIPTION = (
+    'IAM group UUIDs that servers registered with the token join. A non-admin must '
+    'name at least one group they may assign: list_iam_groups gives the ids, in '
+    'rows whose `permissions.update` is true; read every page before deciding '
+    'that none or only one qualifies. At least one named group must also let them '
+    'reach the new servers; on `registration_token_no_access_path`, ask the user '
+    'for a group that meets both conditions. If list_iam_groups is refused with '
+    '`api_token_scope_missing`, ask the user for the group UUID. Without a group, '
+    'which only an admin may choose, those servers are reachable by admins only.'
+)
 
 # Mirrors Note.content max_length; a longer body is a guaranteed 400.
 NOTE_CONTENT_MAX_LENGTH = 512
@@ -695,8 +705,10 @@ async def list_registration_tokens(
         'host. The response is the only place its `key` appears: save it, because '
         'the `register_command` from get_registration_guide carries '
         '`<REGISTRATION_TOKEN>` in its place. Name the token per cohort/batch '
-        '(e.g., `prod-web-2026-q2`) for clean rotation later. '
-        'Related: list_registration_tokens, delete_registration_token, get_registration_guide.'
+        '(e.g., `prod-web-2026-q2`) for clean rotation later. `allowed_groups` '
+        'decides who can reach the new servers: when several groups qualify, ask '
+        'the user which one instead of picking. '
+        'Related: list_iam_groups (find group IDs), list_registration_tokens, delete_registration_token, get_registration_guide.'
     ),
     annotations=ADDITIVE,
     meta={
@@ -707,13 +719,24 @@ async def create_registration_token(
     workspace: str,
     name: str,
     description: str | None = None,
+    allowed_groups: Annotated[
+        list[str] | None, Field(description=_ALLOWED_GROUPS_DESCRIPTION)
+    ] = None,
     region: str = '',
     **kwargs: str,
 ) -> ToolResponse:
     """Create a server registration token."""
     token = kwargs.get('token')
 
-    data: dict[str, object] = {'name': name, **exclude_none(description=description)}
+    for group_id in allowed_groups or []:
+        err = uuid_field_error('allowed_groups', group_id)
+        if err:
+            return err
+
+    data: dict[str, object] = {
+        'name': name,
+        **exclude_none(description=description, allowed_groups=allowed_groups),
+    }
 
     return await http_call_response(
         http_client.post,

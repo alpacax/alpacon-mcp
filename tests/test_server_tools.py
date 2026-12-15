@@ -34,6 +34,8 @@ SECOND_SERVER_ID = '550e8400-e29b-41d4-a716-446655440456'
 MISSING_SERVER_ID = '99999999-9999-9999-9999-999999999999'
 MENTIONED_USER_ID = '550e8400-e29b-41d4-a716-446655440999'
 REGISTRATION_TOKEN_ID = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890'
+GROUP_ID = '11111111-1111-1111-1111-111111111111'
+SECOND_GROUP_ID = '22222222-2222-2222-2222-222222222222'
 
 mock_http_client = http_client_fixture('tools.server_tools')
 
@@ -1170,6 +1172,73 @@ class TestCreateRegistrationToken:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('allowed_groups', [[GROUP_ID, SECOND_GROUP_ID], []])
+    async def test_create_registration_token_sends_allowed_groups_as_given(
+        self, mock_http_client, mock_token_manager, allowed_groups
+    ):
+        """An explicit empty list is sent too, for the server to judge."""
+        mock_http_client.post.return_value = {'id': 'tok-123', 'name': 'my-token'}
+
+        result = await create_registration_token(
+            workspace='testworkspace',
+            name='my-token',
+            allowed_groups=allowed_groups,
+            region='ap1',
+        )
+
+        assert result['status'] == 'success'
+        mock_http_client.post.assert_called_once_with(
+            region='ap1',
+            workspace='testworkspace',
+            endpoint='/api/servers/registration-tokens/',
+            token='test-token',
+            data={'name': 'my-token', 'allowed_groups': allowed_groups},
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'allowed_groups, refused',
+        [
+            (['web-admins'], 'web-admins'),
+            ([GROUP_ID, 'web-admins'], 'web-admins'),
+            ([GROUP_ID, ''], ''),
+        ],
+    )
+    async def test_create_registration_token_refuses_a_malformed_group_id(
+        self, mock_http_client, mock_token_manager, allowed_groups, refused
+    ):
+        result = await create_registration_token(
+            workspace='testworkspace',
+            name='my-token',
+            allowed_groups=allowed_groups,
+            region='ap1',
+        )
+
+        assert result['status'] == 'error'
+        assert result['error_code'] == 'validation'
+        assert result['field'] == 'allowed_groups'
+        assert result['value'] == refused
+        mock_http_client.post.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_create_registration_token_reports_the_no_access_path_refusal(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.post.return_value = {
+            'error': 'HTTP Error',
+            'status_code': HTTPStatus.BAD_REQUEST,
+            'response': '{"code":"registration_token_no_access_path"}',
+        }
+
+        result = await create_registration_token(
+            workspace='testworkspace', name='my-token', allowed_groups=[], region='ap1'
+        )
+
+        assert result['status'] == 'error'
+        assert result['status_code'] == HTTPStatus.BAD_REQUEST
+        assert result['error_code'] == 'registration_token_no_access_path'
+
+    @pytest.mark.asyncio
     async def test_create_registration_token_no_token(
         self, mock_http_client, mock_token_manager
     ):
@@ -1459,6 +1528,19 @@ async def test_registration_guide_argument_rule_lives_on_the_parameter(
     # Then the parameter states the rule and the tool no longer does
     assert phrase in on_parameter
     assert gone not in on_tool
+
+
+@pytest.mark.asyncio
+async def test_allowed_groups_guidance_is_published():
+    on_parameter, on_tool = await published_rule(
+        'create_registration_token', 'allowed_groups'
+    )
+
+    assert 'non-admin must name at least one group' in on_parameter
+    assert 'list_iam_groups' in on_parameter
+    assert '`permissions.update` is true' in on_parameter
+    assert '`api_token_scope_missing`, ask the user' in on_parameter
+    assert 'ask the user which one' in on_tool
 
 
 if __name__ == '__main__':

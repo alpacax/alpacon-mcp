@@ -169,7 +169,7 @@ They run through a Work Session and `execute_command`—see "Keeping hosts curre
 ### Registration tokens (Alpamon)
 
 - `list_registration_tokens`: `workspace`, `region` (`ap1` or `us1`, optional), `page`, `page_size`
-- `create_registration_token`: `workspace`, `name`, `description` (optional), `region` (`ap1` or `us1`, optional)
+- `create_registration_token`: `workspace`, `name`, `description` (optional), `allowed_groups` (list of IAM group UUIDs, optional), `region` (`ap1` or `us1`, optional). Servers registered with the token join `allowed_groups`, so the choice decides who can reach them. A non-admin must name at least one group they may assign; `list_iam_groups` gives the ids, in rows whose `permissions.update` is true, so read every page before deciding that none or only one qualifies. A personal API token without the `group:read` scope gets 403 `api_token_scope_missing` from `list_iam_groups`; the assistant then asks the user for the group UUID, which `allowed_groups` accepts without that scope. When several groups qualify, the assistant asks the user which one; the tool never picks a group. An admin may omit the argument, and the servers are then reachable by admins only. If any group UUID is malformed, the tool rejects it locally and skips the registration POST. The server refuses a group the caller may not assign, and answers 400 `registration_token_no_access_path` when a non-admin names no group, or only groups that would not let them reach the new servers; the assistant then asks the user for a group that meets both conditions
 - `delete_registration_token`: `token_id`, `workspace`, `region` (`ap1` or `us1`, optional)
 - `get_registration_guide`: `token_id`, `workspace`, `platform` (`debian`, `rhel`, `suse`, `darwin`, `windows`), `server_name` (optional), `region` (`ap1` or `us1`, optional). Returns the platform-specific `install_commands` and `register_command`; `register_command` carries `<REGISTRATION_TOKEN>` in place of the key; replace it with the `key` that `create_registration_token` returned, the only response that carries it
 
@@ -976,15 +976,16 @@ Archiving requires Debian- and RHEL-family Linux with `openat2`. If the kernel l
 ### Group management
 
 #### `list_iam_groups`
-List all IAM groups in workspace with pagination support.
+List all IAM groups in workspace with pagination support, or look one up by its exact name.
 
 **Parameters:**
 - `workspace` (string): Workspace name
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `page` (integer, optional): Page number
 - `page_size` (integer, optional): Groups per page
+- `name` (string, optional): Exact group name to look up; omit it to list every group. A blank name is refused locally, since the server would ignore it and list every group
 
-**Returns:** List of groups with member counts and permission summaries.
+**Returns:** List of groups with `id`, `name`, `display_name`, member counts, and the caller's `permissions` on each group. `permissions.update` is true on a group the caller may assign, such as in the `allowed_groups` of `create_registration_token`.
 
 #### `create_iam_group`
 Create a new IAM group.
