@@ -201,6 +201,8 @@ def explain_refused_wait(refusal: ToolResponse, session: object) -> None:
         return
     if state is not None:
         refusal['admission_state'] = state
+    if state == 'rejected_by_rule':
+        refusal['rejection_gate'] = session['rejection_gate']
     refusal['message'] = f'{prefix}{message}'
     refusal['requires_human_approval'] = approval
     refusal['next_action'] = next_action

@@ -1024,13 +1024,10 @@ def signal_result(
             if result.get('category') == 'WORK_SESSION_MOD_PENDING'
             else result.get('admission_state')
         )
-        session_tool = tool_name.startswith('work_session_')
-        # A refused operation in a waiting session always signals that wait.
-        if admission is not None and (
-            session_tool or admission not in _ADMISSION_WAITS
-        ):
+        if admission is not None:
+            session_tool = tool_name.startswith('work_session_')
             session = data if isinstance(data, dict) else {}
-            admission = _limiter.admission_change(
+            change = _limiter.admission_change(
                 _raw_string(session, 'id')
                 if session_tool
                 else resolve_work_session_id(_raw_string(arguments, 'work_session_id'))
@@ -1040,6 +1037,9 @@ def signal_result(
                 _string(arguments, 'region'),
                 created=tool_name == 'work_session_create',
             )
+            # A refused operation in a waiting session always signals that wait.
+            if session_tool or admission not in _ADMISSION_WAITS:
+                admission = change
         link = console_links.get(id(result)) if console_links else None
         signal = _from_result(
             result, arguments, tool_name, link[1] if link else '', admission

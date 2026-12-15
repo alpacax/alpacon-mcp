@@ -610,9 +610,15 @@ def with_error_handling[**P, R](
 
             if isinstance(result, dict):
                 if refusals := _inactive_session_refusals(result):
-                    await _attach_refused_session_wait(
-                        refusals, call_arguments(*args, **kwargs)
-                    )
+                    try:
+                        await _attach_refused_session_wait(
+                            refusals, call_arguments(*args, **kwargs)
+                        )
+                    except MfaStepUpRequired:
+                        # The step-up is recorded, so the wrapper still asks for it. A
+                        # fleet result goes with it: it names the accepted commands.
+                        if result.get('deploy_shell_results') is None:
+                            raise
                 return enrich_error_response(result, tool_name=func_name)
             if isinstance(result, CallToolResult):
                 return cast(ToolResult[R], _enriched_call_result(result, func_name))

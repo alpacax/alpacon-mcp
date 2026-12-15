@@ -596,6 +596,7 @@ async def _refusing_child():
 SERVER_A = '550e8400-e29b-41d4-a716-446655440000'
 SERVER_B = '550e8400-e29b-41d4-a716-446655440001'
 SERVER_C = '550e8400-e29b-41d4-a716-446655440002'
+SESSION = '550e8400-e29b-41d4-a716-446655440020'
 STEP_UP_BODY = {'code': 'auth_mfa_required', 'source': 'command'}
 
 
@@ -624,6 +625,15 @@ def _answer(request: httpx.Request, refused: set[str]) -> httpx.Response:
     if server in refused:
         return httpx.Response(401, json=STEP_UP_BODY)
     return httpx.Response(201, json={'id': f'cmd-{server}', 'server': server})
+
+
+def _session_read_needs_mfa(request: httpx.Request) -> httpx.Response:
+    """SERVER_B is refused for a session that is not active, and reading it needs MFA."""
+    if request.url.path.startswith('/api/work-sessions/'):
+        return httpx.Response(401, json=STEP_UP_BODY)
+    if json.loads(request.content or b'{}').get('server') == SERVER_B:
+        return httpx.Response(400, json={'code': 'work_session_not_active'})
+    return _answer(request, refused=set())
 
 
 class TestRealStack:
@@ -670,6 +680,40 @@ class TestRealStack:
         if not parallel:
             assert SERVER_C not in posted
             assert entries[SERVER_C]['status'] == 'mfa_required'
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('parallel', [False, True], ids=['sequential', 'parallel'])
+    async def test_a_refused_session_read_keeps_the_accepted_command(
+        self, remote, parallel
+    ):
+        with _real_stack(_session_read_needs_mfa):
+            result = await command_tools.execute_command_multi_server(
+                [SERVER_A, SERVER_B],
+                'uptime',
+                'acme',
+                region='ap1',
+                parallel=parallel,
+                work_session_id=SESSION,
+            )
+
+        assert result['status'] == 'mfa_required'
+        assert result['mfa_url'] == LINK
+        entries = result['partial_result']['deploy_shell_results']
+        assert entries[SERVER_A]['command_id'] == f'cmd-{SERVER_A}'
+        assert entries[SERVER_B]['category'] == 'WORK_SESSION_PENDING'
+
+    @pytest.mark.asyncio
+    async def test_a_refused_session_read_retries_a_command_that_did_not_run(
+        self, remote
+    ):
+        with _real_stack(_session_read_needs_mfa):
+            result = await command_tools.execute_command(
+                SERVER_B, 'uptime', 'acme', region='ap1', work_session_id=SESSION
+            )
+
+        assert result['status'] == 'mfa_required'
+        assert 'partial_result' not in result
+        assert 'already_sent' not in result
 
     @pytest.mark.asyncio
     async def test_execute_file_refused_at_the_upload_asks_for_the_same_call(

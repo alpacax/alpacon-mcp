@@ -698,6 +698,42 @@ class TestRefusedWhileTheSessionWaits:
         assert result['admission_state'] == 'risk_band_pending'
         assert result['requires_human_approval'] is False
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('scenario', 'state', 'step'),
+        [
+            ('opened_by_rule_after_rating', 'opened_by_rule', 'retry this operation'),
+            ('rejected_by_rule', 'rejected_by_rule', 'Stop'),
+        ],
+    )
+    async def test_a_file_transfer_refused_before_the_decision_follows_it(
+        self, mock_http_client, mock_token_manager, tmp_path, scenario, state, step
+    ):
+        mock_http_client.post.return_value = _GATE_ENVELOPE_NOT_ACTIVE
+        mock_http_client.get.return_value = recorded(scenario)
+
+        result = await webftp_download_file(
+            server_id=SERVER_ID,
+            remote_file_path='/etc/hosts',
+            local_file_path=str(tmp_path / 'hosts'),
+            workspace='testworkspace',
+            region='ap1',
+            work_session_id=SESSION_ID,
+        )
+
+        assert result['status'] == 'error'
+        assert result['admission_state'] == state
+        assert result['requires_human_approval'] is False
+        assert step in result['next_action']
+
+    @pytest.mark.asyncio
+    async def test_a_rule_rejection_names_its_gate(
+        self, mock_http_client, mock_token_manager
+    ):
+        result = await run_refused(mock_http_client, recorded('rejected_by_rule'))
+
+        assert result['rejection_gate'] == 'approval'
+
 
 async def drain_signals() -> None:
     if local_signal._tasks:
@@ -861,8 +897,26 @@ class TestLocalSignal:
     @pytest.mark.parametrize(
         ('scenario', 'ended'),
         [
-            ('rejected_by_rule', 'Alpacon: session rejected by a rule'),
-            ('opened_by_rule_after_rating', 'Alpacon: session opened by a rule'),
+            (
+                'rejected_by_rule',
+                (
+                    'Alpacon: session rejected by a rule',
+                    (
+                        f'Work Session {SESSION_ID} was rejected by a workspace rule '
+                        'at the approval gate.'
+                    ),
+                ),
+            ),
+            (
+                'opened_by_rule_after_rating',
+                (
+                    'Alpacon: session opened by a rule',
+                    (
+                        f'Work Session {SESSION_ID} was opened by a workspace rule. '
+                        'No person approved it.'
+                    ),
+                ),
+            ),
         ],
     )
     async def test_a_refusal_that_finds_the_decision_announces_it_once(
@@ -871,10 +925,27 @@ class TestLocalSignal:
         await create(mock_http_client, recorded('created_waiting_for_rating'))
         assert len(await signals()) == 1
         await run_refused(mock_http_client, recorded(scenario))
-        assert [title for title, _ in (await signals())[1:]] == [ended]
+        assert (await signals())[1:] == [ended]
 
         await run_refused(mock_http_client, recorded(scenario))
         await get(mock_http_client, recorded(scenario))
+        assert len(await signals()) == 2
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_that_finds_an_approver_asked_is_not_announced_again(
+        self, mock_http_client, mock_token_manager, signals
+    ):
+        await create(mock_http_client, recorded('created_waiting_for_rating'))
+        assert len(await signals()) == 1
+        await run_refused(mock_http_client, recorded('rated_waiting_for_approver'))
+        assert [title for title, _ in (await signals())[1:]] == [
+            'Alpacon: approval pending'
+        ]
+
+        # As once the window that drops a repeated signal is over.
+        local_signal._limiter._pending.clear()
+        local_signal._limiter._windows.clear()
+        await get(mock_http_client, recorded('rated_waiting_for_approver'))
         assert len(await signals()) == 2
 
     @pytest.mark.asyncio
