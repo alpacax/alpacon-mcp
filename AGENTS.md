@@ -100,7 +100,9 @@ Things the code will not tell you at a glance:
   a person, so `with_error_handling` reads the session named by
   `work_session_id` and `explain_refused_wait` (`utils/session_admission.py`)
   rewrites the guidance. Do not answer it from an earlier result: the wait may
-  have moved on since.
+  have moved on since, and only a session that still waits stays a
+  `pending_approval`. A read that fails must leave the result as it is: a fleet
+  result also holds the ids of the commands that were accepted.
 - **`AlpaconHTTPClient` never caches a response, deliberately.** Every read worth
   caching—the server list, process info, IAM users and groups—comes back filtered
   by the calling token's permissions, and nothing in this process sees a grant

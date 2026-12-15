@@ -19,6 +19,9 @@ from tools.work_session_tools import (
     work_session_update,
 )
 from utils import local_signal
+from utils.common import work_session_gate_response
+from utils.decorators import _attach_refused_session_wait
+from utils.error_handler import MfaStepUpRequired, UpstreamAuthError
 from utils.session_admission import admission_state
 from utils.types import ToolResponse
 
@@ -59,6 +62,13 @@ def recorded(scenario: str, **fields: object) -> dict[str, object]:
 
 def from_older_server(scenario: str) -> dict[str, object]:
     return {k: v for k, v in recorded(scenario).items() if k not in NEW_FIELDS}
+
+
+# An admitted session whose decision is not in the shape the server documents.
+MALFORMED = recorded(
+    'opened_by_rule_after_rating',
+    admission_decision={'layer': 'custom', 'clamps': [None]},
+)
 
 
 async def create(mock_http_client, body: dict[str, object]) -> ToolResponse:
@@ -395,6 +405,59 @@ class TestUpdateAndList:
         assert 'admission_states' not in result
 
 
+class TestMalformedDecision:
+    """A decision that cannot be read names no state and keeps the result."""
+
+    @pytest.mark.parametrize('clamps', [[None], ['advisory'], {'kind': 'advisory'}, 3])
+    def test_names_no_state(self, clamps):
+        session = recorded(
+            'opened_by_rule_after_rating',
+            admission_decision={
+                'layer': 'custom',
+                'lane': 'auto_approve',
+                'clamps': clamps,
+            },
+        )
+
+        assert admission_state(session) is None
+
+    @pytest.mark.asyncio
+    async def test_a_created_session_keeps_its_id(
+        self, mock_http_client, mock_token_manager
+    ):
+        result = await create(mock_http_client, MALFORMED)
+
+        assert result['status'] == 'success'
+        assert result['data']['id'] == SESSION_ID
+
+    @pytest.mark.asyncio
+    async def test_a_read_and_an_edit_succeed(
+        self, mock_http_client, mock_token_manager
+    ):
+        assert (await get(mock_http_client, MALFORMED))['status'] == 'success'
+
+        mock_http_client.patch.return_value = MALFORMED
+        edited = await work_session_update(
+            session_id=SESSION_ID,
+            workspace='testworkspace',
+            title='Restart nginx',
+            region='ap1',
+        )
+        assert edited['status'] == 'success'
+
+    @pytest.mark.asyncio
+    async def test_a_list_names_the_sessions_it_can_read(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.get.return_value = {
+            'results': [MALFORMED, None, recorded('approved_by_person', id='session-2')]
+        }
+
+        result = await work_session_list(workspace='testworkspace', region='ap1')
+
+        assert result['admission_states'] == {'session-2': 'approved_by_person'}
+
+
 class TestRefusedWhileTheSessionWaits:
     """A refusal that says the session is not active yet names the same wait."""
 
@@ -432,10 +495,12 @@ class TestRefusedWhileTheSessionWaits:
         'session',
         [
             from_older_server('waiting_for_rating'),
+            from_older_server('opened_by_rule_after_rating'),
+            from_older_server('rejected_by_rule'),
             {'error': 'HTTP Error', 'status_code': 404},
             None,
         ],
-        ids=['older-server', 'unreadable', 'empty'],
+        ids=['older-server', 'older-active', 'older-rejected', 'unreadable', 'empty'],
     )
     async def test_an_unknown_wait_keeps_the_refusal(
         self, mock_http_client, mock_token_manager, session
@@ -445,6 +510,134 @@ class TestRefusedWhileTheSessionWaits:
         assert 'admission_state' not in result
         assert result['requires_human_approval'] is True
         assert 'A human must approve' in result['message']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('scenario', 'state'),
+        [
+            ('opened_by_rule_after_rating', 'opened_by_rule'),
+            ('approved_by_person', 'approved_by_person'),
+            ('opened_under_advisory', None),
+        ],
+    )
+    async def test_a_session_opened_since_the_refusal_asks_only_for_a_retry(
+        self, mock_http_client, mock_token_manager, scenario, state
+    ):
+        result = await run_refused(mock_http_client, recorded(scenario))
+
+        assert result.get('admission_state') == state
+        assert result['status'] == 'error'
+        assert result['code'] == 'work_session_not_active'
+        assert 'category' not in result
+        assert result['requires_human_approval'] is False
+        assert 'A human must approve' not in result['message'] + result['next_action']
+        assert 'retry' in result['next_action']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('session', 'state'),
+        [
+            (recorded('rejected_by_rule'), 'rejected_by_rule'),
+            (recorded('rejected_by_person'), None),
+            (recorded('waiting_for_rating', status='cancelled'), None),
+            (recorded('approved_by_person', status='expired'), 'approved_by_person'),
+        ],
+        ids=['by-rule', 'by-person', 'cancelled', 'expired'],
+    )
+    async def test_a_session_ended_since_the_refusal_stops_the_model(
+        self, mock_http_client, mock_token_manager, session, state
+    ):
+        result = await run_refused(mock_http_client, session)
+
+        assert result.get('admission_state') == state
+        assert result['status'] == 'error'
+        assert 'category' not in result
+        assert result['requires_human_approval'] is False
+        assert 'A human must approve' not in result['message'] + result['next_action']
+        assert f'is {session["status"]}' in result['message']
+        assert result['next_action'].startswith('Stop')
+
+    @pytest.mark.asyncio
+    async def test_a_session_paused_since_the_refusal_waits_for_a_person_to_resume(
+        self, mock_http_client, mock_token_manager
+    ):
+        result = await run_refused(
+            mock_http_client, recorded('approved_by_person', status='paused')
+        )
+
+        assert result['status'] == 'error'
+        assert result['requires_human_approval'] is True
+        assert 'A human must approve' not in result['message'] + result['next_action']
+        assert 'Only a person can resume' in result['next_action']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'read',
+        [
+            {'return_value': MALFORMED},
+            {'return_value': ['unexpected']},
+            {'side_effect': RuntimeError('unreadable')},
+        ],
+        ids=['malformed', 'not-a-session', 'raises'],
+    )
+    async def test_a_failed_read_keeps_what_each_server_answered(
+        self, mock_http_client, mock_token_manager, read
+    ):
+        accepted, refused = SERVER_ID, '550e8400-e29b-41d4-a716-446655440002'
+        mock_http_client.post.side_effect = [
+            {'id': 'command-1'},
+            _GATE_ENVELOPE_NOT_ACTIVE,
+        ]
+        mock_http_client.get.configure_mock(**read)
+
+        result = await execute_command_multi_server(
+            server_ids=[accepted, refused],
+            command='ls',
+            workspace='testworkspace',
+            region='ap1',
+            parallel=False,
+            work_session_id=SESSION_ID,
+        )
+
+        entries = result['deploy_shell_results']
+        assert result['successful_count'] == 1
+        assert entries[accepted]['command_id'] == 'command-1'
+        assert entries[refused]['message']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'required',
+        [
+            MfaStepUpRequired('command'),
+            UpstreamAuthError(mfa_required=False, source='command'),
+        ],
+        ids=['mfa', 'login'],
+    )
+    async def test_a_read_that_needs_a_login_still_asks_for_it(
+        self, mock_http_client, required
+    ):
+        mock_http_client.get.side_effect = required
+
+        with pytest.raises(type(required)):
+            await _attach_refused_session_wait(
+                [work_session_gate_response('work_session_not_active')],
+                {
+                    'workspace': 'testworkspace',
+                    'region': 'ap1',
+                    'work_session_id': SESSION_ID,
+                },
+            )
+
+    @pytest.mark.asyncio
+    async def test_a_raising_read_keeps_the_refusal(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.get.side_effect = RuntimeError('unreadable')
+
+        result = await run_refused(mock_http_client, None)
+
+        assert result['status'] == 'pending_approval'
+        assert result['requires_human_approval'] is True
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('session_id', ['', '../../iam/users'])
@@ -663,6 +856,34 @@ class TestLocalSignal:
         assert [title for title, _ in (await signals())[2:]] == [
             'Alpacon: session opened by a rule'
         ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('scenario', 'ended'),
+        [
+            ('rejected_by_rule', 'Alpacon: session rejected by a rule'),
+            ('opened_by_rule_after_rating', 'Alpacon: session opened by a rule'),
+        ],
+    )
+    async def test_a_refusal_that_finds_the_decision_announces_it_once(
+        self, mock_http_client, mock_token_manager, signals, scenario, ended
+    ):
+        await create(mock_http_client, recorded('created_waiting_for_rating'))
+        assert len(await signals()) == 1
+        await run_refused(mock_http_client, recorded(scenario))
+        assert [title for title, _ in (await signals())[1:]] == [ended]
+
+        await run_refused(mock_http_client, recorded(scenario))
+        await get(mock_http_client, recorded(scenario))
+        assert len(await signals()) == 2
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_in_a_session_decided_elsewhere_asks_for_no_approval(
+        self, mock_http_client, mock_token_manager, signals
+    ):
+        await run_refused(mock_http_client, recorded('rejected_by_rule'))
+
+        assert await signals() == []
 
     @pytest.mark.asyncio
     async def test_an_older_server_keeps_the_approval_signal_only(

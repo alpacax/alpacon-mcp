@@ -916,7 +916,11 @@ def _from_result(
     if result.get('category') == 'SUDO_POLICY_REQUEST_PENDING':
         target = 'sudo_policy'
         pending_id = _raw_string(row, 'id') or _raw_string(result, 'request_id')
-    elif work_session_wait or tool_name.startswith('work_session_'):
+    elif (
+        work_session_wait
+        or admission is not None
+        or tool_name.startswith('work_session_')
+    ):
         target = 'work_session'
         pending_id = session_id
     else:
@@ -1020,10 +1024,17 @@ def signal_result(
             if result.get('category') == 'WORK_SESSION_MOD_PENDING'
             else result.get('admission_state')
         )
-        if admission is not None and tool_name.startswith('work_session_'):
+        session_tool = tool_name.startswith('work_session_')
+        # A refused operation in a waiting session always signals that wait.
+        if admission is not None and (
+            session_tool or admission not in _ADMISSION_WAITS
+        ):
             session = data if isinstance(data, dict) else {}
             admission = _limiter.admission_change(
-                _raw_string(session, 'id'),
+                _raw_string(session, 'id')
+                if session_tool
+                else resolve_work_session_id(_raw_string(arguments, 'work_session_id'))
+                or '',
                 admission,
                 _string(arguments, 'workspace'),
                 _string(arguments, 'region'),

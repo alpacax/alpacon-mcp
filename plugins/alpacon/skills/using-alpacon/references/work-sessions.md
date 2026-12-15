@@ -60,7 +60,7 @@ A command or transfer the session does not cover fails before it runs with `stat
 - `work_session_server_not_allowed`: the server is not in the session. Add it with `work_session_update(servers=[...])`, keeping the existing servers.
 - `work_session_assignee_mismatch`: the session belongs to someone else. Use your own.
 
-`work_session_not_active` is reported as `pending_approval` with `category="WORK_SESSION_PENDING"`, with the same `admission_state` when the server reports it: wait for the session as above.
+`work_session_not_active` is reported as `pending_approval` with `category="WORK_SESSION_PENDING"`, with the same `admission_state` when the server reports it: wait for the session as above. With `status="error"` instead, the session was decided right after the refusal: follow `next_action`.
 
 ## A paused session
 

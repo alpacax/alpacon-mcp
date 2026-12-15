@@ -563,7 +563,9 @@ async def _attach_refused_session_wait(
 ) -> None:
     """Read the Work Session the refusals are about, to say what it waits for.
 
-    A refusal does not say, and an earlier answer may be out of date by now.
+    A refusal does not say, and an earlier answer may be out of date by now. A read
+    that fails leaves the result as it is: in a fleet command it also holds the ids
+    of the commands that were accepted.
     """
     explicit = arguments.get('work_session_id')
     # work_session_create has no such argument and describes its own session.
@@ -573,14 +575,19 @@ async def _attach_refused_session_wait(
     if session_id is None or validate_path_identifier('work_session_id', session_id):
         return
     kwargs = arguments.get('kwargs')
-    session = await http_client.get(
-        region=str(arguments.get('region')),
-        workspace=str(arguments.get('workspace')),
-        endpoint=f'/api/work-sessions/sessions/{session_id}/',
-        token=kwargs.get('token') if isinstance(kwargs, dict) else None,
-    )
-    for refusal in refusals:
-        explain_refused_wait(refusal, session)
+    try:
+        session = await http_client.get(
+            region=str(arguments.get('region')),
+            workspace=str(arguments.get('workspace')),
+            endpoint=f'/api/work-sessions/sessions/{session_id}/',
+            token=kwargs.get('token') if isinstance(kwargs, dict) else None,
+        )
+        for refusal in refusals:
+            explain_refused_wait(refusal, session)
+    except (UpstreamAuthError, MfaStepUpRequired):
+        raise
+    except Exception:
+        logger.warning('Could not read what a refused session waits for', exc_info=True)
 
 
 def with_error_handling[**P, R](

@@ -105,6 +105,15 @@ async def test_a_prompt_waits_for_a_person_only_when_one_must_approve(name):
 
 
 @pytest.mark.asyncio
+async def test_incident_response_asks_for_approval_only_of_a_pending_session():
+    """An active session can carry no admission_state, and needs no approval."""
+    text = ' '.join(
+        (await _render('incident_response', {'server_id': 'srv-1'})).split()
+    )
+    assert 'While it is `pending`, ask a human to approve it only when' in text
+
+
+@pytest.mark.asyncio
 async def test_security_audit_tells_the_model_to_check_walk_completeness():
     text = await _render('security_audit', {'work_session_id': 'sess-9'})
 

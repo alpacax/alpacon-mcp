@@ -118,9 +118,10 @@ def incident_response(server_id: str = '', workspace: str = '') -> str:
 
 2. If remediation requires running commands, do not execute directly. Open a Work Session
    via the `work_session_workflow`: scope it to the affected server(s) only, with the
-   `command` scope, and poll `work_session_get` until `data.status` is `active`. Ask a
-   human to approve it when `admission_state` is `approval_pending` or absent, not while
-   it is `risk_band_pending`, and stop if the session ends instead of activating.
+   `command` scope, and poll `work_session_get` until `data.status` is `active`, whatever
+   `admission_state` says. While it is `pending`, ask a human to approve it only when
+   `admission_state` is `approval_pending` or absent, not when it is `risk_band_pending`.
+   Stop if the session ends instead of activating.
 
 3. Execute remediation under the `guarded_execution` workflow. Risky remediation
    (restarts, destructive commands) is held for a human—surface it and wait, and treat

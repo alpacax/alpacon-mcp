@@ -9,7 +9,7 @@ clients in sync.
 
 from typing import Literal
 
-from utils.common import WORK_SESSION_NOT_ACTIVE
+from utils.common import WORK_SESSION_NOT_ACTIVE, WORK_SESSION_PAUSED_NEXT_ACTION
 from utils.types import ToolResponse
 
 type AdmissionState = Literal[
@@ -74,6 +74,8 @@ _ADMITTED_STATUSES = (
     'revoked',
 )
 
+_ENDED_STATUSES = ('rejected', 'cancelled', 'completed', 'expired', 'revoked')
+
 
 def _rule_allowed(decision: object) -> bool:
     """Whether the recorded decision is a rule's own Allow.
@@ -85,6 +87,8 @@ def _rule_allowed(decision: object) -> bool:
     if not isinstance(decision, dict) or not decision.get('layer'):
         return False
     clamps = decision.get('clamps') or []
+    if not isinstance(clamps, list) or not all(isinstance(c, dict) for c in clamps):
+        return False  # unreadable, so it names no rule
     if any(clamp.get('kind') == 'advisory' for clamp in clamps):
         return False
     lane = clamps[-1].get('to') if clamps else decision.get('lane')
@@ -140,10 +144,11 @@ def attach_admission_states(response: ToolResponse) -> ToolResponse:
     data = response.get('data')
     if response.get('status') != 'success' or not isinstance(data, dict):
         return response
+    sessions = data.get('results')
     states = {
         session['id']: state
-        for session in data.get('results') or []
-        if (state := admission_state(session)) is not None
+        for session in (sessions if isinstance(sessions, list) else ())
+        if (state := admission_state(session)) is not None and 'id' in session
     }
     if states:
         response['admission_states'] = states
@@ -151,24 +156,55 @@ def attach_admission_states(response: ToolResponse) -> ToolResponse:
 
 
 def explain_refused_wait(refusal: ToolResponse, session: object) -> None:
-    """Say what ``session`` waits for in a refusal that says it is not active yet.
+    """Say where ``session`` stands in a refusal that says it is not active yet.
 
-    That refusal asks for a person's approval whatever the session waits for, and no
-    person has been asked while the server rates it. A session that does not say
-    leaves the refusal as it is.
+    That refusal asks for a person's approval whatever the session waits for, and the
+    decision may have been made since. Only a session that still waits stays a
+    ``pending_approval``. A session that does not say leaves the refusal as it is.
     """
-    state = admission_state(session)
-    if state not in ('risk_band_pending', 'approval_pending'):
+    if not isinstance(session, dict) or 'risk_band_pending' not in session:
         return
-    refusal['admission_state'] = state
+    state, status = admission_state(session), session.get('status')
+    prefix = refusal['message'].partition(WORK_SESSION_NOT_ACTIVE)[0]
+    approval = False
+    if state == 'approval_pending':
+        refusal['admission_state'] = state
+        return
     if state == 'risk_band_pending':
-        prefix = refusal['message'].partition(WORK_SESSION_NOT_ACTIVE)[0]
-        refusal['message'] = (
-            f'{prefix}{WORK_SESSION_NOT_ACTIVE} It waits for its AI risk rating, and '
+        message = (
+            f'{WORK_SESSION_NOT_ACTIVE} It waits for its AI risk rating, and '
             'no approver has been asked yet: once it is rated, a workspace rule opens '
             'it, sends it to an approver, or rejects it.'
         )
-        refusal['requires_human_approval'] = False
-        refusal['next_action'] = (
-            f'{RISK_BAND_PENDING_NEXT_ACTION} Then retry this operation.'
+        next_action = f'{RISK_BAND_PENDING_NEXT_ACTION} Then retry this operation.'
+    elif status in ('approved', 'active'):
+        message = (
+            'The attached Work Session was not active yet, so this operation did not '
+            'run. The session has been admitted since and waits for no approval.'
         )
+        next_action = (
+            'Call work_session_get, and retry this operation once data.status is '
+            'active. Do not ask for an approval or open another session.'
+        )
+    elif status == 'paused':
+        approval = True
+        message = 'The attached Work Session is paused, so this operation did not run.'
+        next_action = WORK_SESSION_PAUSED_NEXT_ACTION
+    elif status in _ENDED_STATUSES:
+        message = f'The attached Work Session is {status} and never becomes active.'
+        next_action = (
+            'Stop: do not retry this operation in this Work Session, and do not '
+            'recreate or reword a rejected one to change its rating. Tell the user; '
+            'work_session_get shows how the session ended.'
+        )
+    else:
+        return
+    if state is not None:
+        refusal['admission_state'] = state
+    refusal['message'] = f'{prefix}{message}'
+    refusal['requires_human_approval'] = approval
+    refusal['next_action'] = next_action
+    if state != 'risk_band_pending':
+        refusal['status'] = 'error'
+        refusal['code'] = 'work_session_not_active'
+        refusal.pop('category', None)
