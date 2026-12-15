@@ -22,10 +22,8 @@ ONE_FS: Filesystems = {'/': ('/', 10_000_000, 500_000, 400_000)}
 WITH_BOOT: Filesystems = {**ONE_FS, '/boot': ('/boot', 50_000, 9, 9)}
 PREFLIGHT_FAKES = {
     'df': """[ "$2" != "$DF_MISSING" ] || exit 1
-row=$(awk -F '\\t' -v p="$2" '$1 == p' "$DF_TABLE"); [ -n "$row" ] || exit 1
-field() { printf '%s\\n' "$row" | cut -f "$1"; }
-[ "$(field 3)" != missing ] || exit 1; echo header
-if [ "$1" = -Pk ]; then echo "${DF_SOURCE:-$(field 7)} 1 1 $(field 2) 1% $(field 3)"; else echo "${DF_SOURCE:-$(field 7)} $(field 4) 1 $(field 5) 1% $(field 3)"; fi""",
+exec awk -F '\\t' -v p="$2" -v k="$1" '$1 == p && $3 != "missing" { s = ENVIRON["DF_SOURCE"]; if (s == "") s = $7; print "header"
+  if (k == "-Pk") print s, 1, 1, $2, "1%", $3; else print s, $4, 1, $5, "1%", $3; found = 1; exit } END { exit !found }' "$DF_TABLE\"""",  # one process per call
     'apt-get': """case "$1 $2" in
 -s*) printf '%s\\n' "$SIMULATION"; exit "${SIM_EXIT:-0}" ;;
 *--print-uris*) printf '%s\\n' "$URIS"; exit "${URIS_EXIT:-0}" ;;
@@ -82,6 +80,7 @@ def _listed(keys: dict[str, str], key: str) -> list[str]:
 
 def _preflight(
     tmp_path: Path,
+    bin_dir: Path,
     distro: str,
     shell: str = 'sh',
     filesystems: Filesystems = ONE_FS,
@@ -129,10 +128,9 @@ def _preflight(
     block = block.replace('/proc/mounts', str(tmp_path / 'mounts'))
     block = block.replace('/proc/meminfo', str(tmp_path / 'meminfo'))
     block = block.replace('/etc/dnf/dnf.conf', str(tmp_path / 'dnf.conf'))
-    install_fakes(tmp_path / 'bin', PREFLIGHT_FAKES)
     result = run_with_fakes(
         [shutil.which(shell) or shell, '-c', block],
-        tmp_path / 'bin',
+        bin_dir,
         **{
             'DF_TABLE': str(tmp_path / 'df-table'),
             'SIMULATION': DEB_SIM,
@@ -146,13 +144,21 @@ def _preflight(
     return keys, result
 
 
+@pytest.fixture(scope='module')
+def fake_bin(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The fakes, written once: macOS checks each new executable on its first run, which costs tens of ms."""
+    bin_dir = tmp_path_factory.mktemp('preflight-bin')
+    install_fakes(bin_dir, PREFLIGHT_FAKES)
+    return bin_dir
+
+
 class TestDebianPreflight:
     # happy path
     @pytest.mark.parametrize('shell', ['sh', 'bash'])
     def test_reports_the_facts_and_the_preview_of_a_healthy_server(
-        self, tmp_path: Path, shell: str
+        self, tmp_path: Path, fake_bin: Path, shell: str
     ):
-        keys, result = _preflight(tmp_path, 'deb', shell)
+        keys, result = _preflight(tmp_path, fake_bin, 'deb', shell)
 
         assert result.returncode == 0, result.stderr
         assert keys['transaction'] == 'changes'
@@ -167,8 +173,12 @@ class TestDebianPreflight:
         assert keys['unreadable'] == 'none'
         assert result.stdout.rstrip().endswith(DEB_SIM)
 
-    def test_needs_nothing_on_an_already_fixed_server(self, tmp_path: Path):
-        keys, result = _preflight(tmp_path, 'deb', SIMULATION=DEB_EMPTY, URIS=DEB_EMPTY)
+    def test_needs_nothing_on_an_already_fixed_server(
+        self, tmp_path: Path, fake_bin: Path
+    ):
+        keys, result = _preflight(
+            tmp_path, fake_bin, 'deb', SIMULATION=DEB_EMPTY, URIS=DEB_EMPTY
+        )
 
         assert result.returncode == 0
         assert keys['transaction'] == 'empty'
@@ -188,22 +198,31 @@ class TestDebianPreflight:
     def test_names_each_factual_anomaly(
         self,
         tmp_path: Path,
+        fake_bin: Path,
         filesystems: Filesystems,
         options: dict[str, str] | None,
         audit: str,
         anomaly: str,
     ):
         keys, result = _preflight(
-            tmp_path, 'deb', filesystems=filesystems, options=options, AUDIT=audit
+            tmp_path,
+            fake_bin,
+            'deb',
+            filesystems=filesystems,
+            options=options,
+            AUDIT=audit,
         )
 
         assert result.returncode == 0, result.stderr
         assert keys['anomaly'] == anomaly
         assert keys['unreadable'] == 'none'
 
-    def test_names_every_anomaly_it_finds_on_one_line(self, tmp_path: Path):
+    def test_names_every_anomaly_it_finds_on_one_line(
+        self, tmp_path: Path, fake_bin: Path
+    ):
         keys, _ = _preflight(
             tmp_path,
+            fake_bin,
             'deb',
             filesystems={'/': ('/', 10_000_000, 500, 0)},
             options={'/': 'ro,relatime'},
@@ -213,10 +232,10 @@ class TestDebianPreflight:
         assert keys['anomaly'] == 'dpkg_audit,inode_root,ro_root'
 
     def test_marks_a_failed_preview_unreadable_and_keeps_its_status(
-        self, tmp_path: Path
+        self, tmp_path: Path, fake_bin: Path
     ):
         keys, result = _preflight(
-            tmp_path, 'deb', SIM_EXIT='100', SIMULATION='E: broken'
+            tmp_path, fake_bin, 'deb', SIM_EXIT='100', SIMULATION='E: broken'
         )
 
         assert result.returncode == 100
@@ -246,26 +265,31 @@ class TestDebianPreflight:
     def test_reports_a_value_it_could_not_read_as_unreadable(
         self,
         tmp_path: Path,
+        fake_bin: Path,
         env: dict[str, str],
         filesystems: Filesystems,
         unreadable: str,
     ):
         keys, _ = _preflight(
-            tmp_path, 'deb', 'sh', filesystems, None, None, None, **env
+            tmp_path, fake_bin, 'deb', 'sh', filesystems, None, None, None, **env
         )
 
         assert unreadable in _listed(keys, 'unreadable')
         assert keys['anomaly'] == 'none'
 
     def test_a_device_number_that_cannot_be_read_off_dev_is_unreadable(
-        self, tmp_path: Path
+        self, tmp_path: Path, fake_bin: Path
     ):
-        keys, _ = _preflight(tmp_path, 'deb', DF_SOURCE='tmpfs', STAT_FAILS='1')
+        keys, _ = _preflight(
+            tmp_path, fake_bin, 'deb', DF_SOURCE='tmpfs', STAT_FAILS='1'
+        )
 
         assert 'disk_var' in _listed(keys, 'unreadable')
 
-    def test_a_missing_mount_table_leaves_every_mount_unreadable(self, tmp_path: Path):
-        keys, _ = _preflight(tmp_path, 'deb', NO_MOUNTS='1')
+    def test_a_missing_mount_table_leaves_every_mount_unreadable(
+        self, tmp_path: Path, fake_bin: Path
+    ):
+        keys, _ = _preflight(tmp_path, fake_bin, 'deb', NO_MOUNTS='1')
 
         assert keys['mount_root'] == 'unreadable'
         assert keys['unreadable'] == 'mount_root'
@@ -276,25 +300,29 @@ class TestDebianPreflight:
         ('free', 'anomaly'), [(DEB_NEED, 'none'), (DEB_NEED - 1, 'disk_root')]
     )
     def test_free_space_equal_to_the_need_is_enough(
-        self, tmp_path: Path, free: int, anomaly: str
+        self, tmp_path: Path, fake_bin: Path, free: int, anomaly: str
     ):
-        keys, _ = _preflight(tmp_path, 'deb', filesystems=_root(free))
+        keys, _ = _preflight(tmp_path, fake_bin, 'deb', filesystems=_root(free))
 
         assert keys['anomaly'] == anomaly
 
-    def test_judges_each_filesystem_against_its_own_share(self, tmp_path: Path):
+    def test_judges_each_filesystem_against_its_own_share(
+        self, tmp_path: Path, fake_bin: Path
+    ):
         filesystems = {'/': ('/', 10_000_000, 9, 9), '/var': ('/var', 2000, 9, 9)}
 
-        keys, _ = _preflight(tmp_path, 'deb', filesystems=filesystems)
+        keys, _ = _preflight(tmp_path, fake_bin, 'deb', filesystems=filesystems)
 
         assert keys['disk_need_var'] == '2048'
         assert keys['disk_need_root'] == '3000'
         assert keys['anomaly'] == 'disk_var'
 
-    def test_judges_the_download_on_the_package_cache_filesystem(self, tmp_path: Path):
+    def test_judges_the_download_on_the_package_cache_filesystem(
+        self, tmp_path: Path, fake_bin: Path
+    ):
         filesystems = {**ONE_FS, '/var/cache/apt/archives': ('/var/cache', 1000, 9, 9)}
 
-        keys, _ = _preflight(tmp_path, 'deb', filesystems=filesystems)
+        keys, _ = _preflight(tmp_path, fake_bin, 'deb', filesystems=filesystems)
 
         assert keys['disk_need_var_cache'] == '2048'
         assert keys['disk_need_root'] == '3000'
@@ -304,7 +332,7 @@ class TestDebianPreflight:
         ('apt_cache', 'label'), [('/srv/cache/', 'srv_cache'), ('', 'var_cache')]
     )
     def test_reads_the_package_cache_apt_is_configured_with(
-        self, tmp_path: Path, apt_cache: str, label: str
+        self, tmp_path: Path, fake_bin: Path, apt_cache: str, label: str
     ):
         filesystems = {
             **ONE_FS,
@@ -313,29 +341,31 @@ class TestDebianPreflight:
         }
 
         keys, _ = _preflight(
-            tmp_path, 'deb', filesystems=filesystems, APT_CACHE=apt_cache
+            tmp_path, fake_bin, 'deb', filesystems=filesystems, APT_CACHE=apt_cache
         )
 
         assert keys[f'disk_need_{label}'] == '2048'
 
     def test_a_bind_mount_of_one_filesystem_is_judged_as_one_space(
-        self, tmp_path: Path
+        self, tmp_path: Path, fake_bin: Path
     ):
         filesystems = {'/': ('/', 4000, 9, 9), '/var': ('/var', 4000, 9, 9)}
 
         keys, _ = _preflight(
-            tmp_path, 'deb', filesystems=filesystems, devices={'/var': '/'}
+            tmp_path, fake_bin, 'deb', filesystems=filesystems, devices={'/var': '/'}
         )
 
         assert keys['disk_need_root'] == str(DEB_NEED)
         assert 'disk_need_var' not in keys
         assert keys['anomaly'] == 'disk_root'
 
-    def test_btrfs_subvolumes_of_one_pool_are_judged_as_one_space(self, tmp_path: Path):
+    def test_btrfs_subvolumes_of_one_pool_are_judged_as_one_space(
+        self, tmp_path: Path, fake_bin: Path
+    ):
         filesystems = {'/': ('/', 4000, 0, 0), '/var': ('/var', 4000, 0, 0)}
 
         keys, _ = _preflight(
-            tmp_path, 'deb', filesystems=filesystems, sources={'/var': '/'}
+            tmp_path, fake_bin, 'deb', filesystems=filesystems, sources={'/var': '/'}
         )
 
         assert keys['disk_need_root'] == str(DEB_NEED)
@@ -348,6 +378,7 @@ class TestDebianPreflight:
     def test_groups_a_filesystem_outside_dev_by_its_device_number(
         self,
         tmp_path: Path,
+        fake_bin: Path,
         devices: dict[str, str] | None,
         need_root: str,
         anomaly: str,
@@ -355,7 +386,12 @@ class TestDebianPreflight:
         filesystems = {'/': ('/', 4000, 9, 9), '/var': ('/var', 4000, 9, 9)}
 
         keys, _ = _preflight(
-            tmp_path, 'deb', filesystems=filesystems, devices=devices, DF_SOURCE='tmpfs'
+            tmp_path,
+            fake_bin,
+            'deb',
+            filesystems=filesystems,
+            devices=devices,
+            DF_SOURCE='tmpfs',
         )
 
         assert keys['disk_need_root'] == need_root
@@ -373,43 +409,57 @@ class TestDebianPreflight:
         ],
     )
     def test_reads_a_shrinking_upgrade_and_larger_units(
-        self, tmp_path: Path, after: str, need: int
+        self, tmp_path: Path, fake_bin: Path, after: str, need: int
     ):
         uris = DEB_URIS.replace(DEB_URIS.splitlines()[1], after)
 
-        keys, _ = _preflight(tmp_path, 'deb', URIS=uris)
+        keys, _ = _preflight(tmp_path, fake_bin, 'deb', URIS=uris)
 
         assert keys['disk_need_root'] == str(need)
         assert keys['unreadable'] == 'none'
 
     def test_a_full_filesystem_is_an_anomaly_even_when_its_need_is_unknown(
-        self, tmp_path: Path
+        self, tmp_path: Path, fake_bin: Path
     ):
         filesystems = {**ONE_FS, '/boot': ('/boot', 0, 9, 9)}
 
         keys, _ = _preflight(
-            tmp_path, 'deb', filesystems=filesystems, SIMULATION=DEB_KERNEL_SIM
+            tmp_path,
+            fake_bin,
+            'deb',
+            filesystems=filesystems,
+            SIMULATION=DEB_KERNEL_SIM,
         )
 
         assert keys['disk_need_boot'] == 'unknown'
         assert keys['anomaly'] == 'disk_boot'
 
-    def test_a_mount_point_with_a_space_is_read_whole(self, tmp_path: Path):
+    def test_a_mount_point_with_a_space_is_read_whole(
+        self, tmp_path: Path, fake_bin: Path
+    ):
         filesystems = {**ONE_FS, '/var': ('/srv/package cache', 10_000_000, 9, 9)}
 
-        keys, _ = _preflight(tmp_path, 'deb', filesystems=filesystems)
+        keys, _ = _preflight(tmp_path, fake_bin, 'deb', filesystems=filesystems)
 
         assert keys['mount_srv_package_cache'] == 'rw'
         assert keys['unreadable'] == 'none'
 
-    def test_checks_boot_only_when_a_kernel_is_in_the_transaction(self, tmp_path: Path):
+    def test_checks_boot_only_when_a_kernel_is_in_the_transaction(
+        self, tmp_path: Path, fake_bin: Path
+    ):
         (tmp_path / 'kernel').mkdir()
         (tmp_path / 'plain').mkdir()
 
         keys, _ = _preflight(
-            tmp_path / 'kernel', 'deb', filesystems=WITH_BOOT, SIMULATION=DEB_KERNEL_SIM
+            tmp_path / 'kernel',
+            fake_bin,
+            'deb',
+            filesystems=WITH_BOOT,
+            SIMULATION=DEB_KERNEL_SIM,
         )
-        plain, _ = _preflight(tmp_path / 'plain', 'deb', filesystems=WITH_BOOT)
+        plain, _ = _preflight(
+            tmp_path / 'plain', fake_bin, 'deb', filesystems=WITH_BOOT
+        )
 
         assert keys['mount_boot'] == 'rw'
         assert keys['disk_need_boot'] == 'unknown'
@@ -423,9 +473,15 @@ class TestDebianPreflight:
             'Inst linux-modules-6.8.0-50-generic (6.8.0-50.51 noble [amd64])',
         ],
     )
-    def test_every_kernel_package_line_brings_boot_in(self, tmp_path: Path, line: str):
+    def test_every_kernel_package_line_brings_boot_in(
+        self, tmp_path: Path, fake_bin: Path, line: str
+    ):
         keys, _ = _preflight(
-            tmp_path, 'deb', filesystems=WITH_BOOT, SIMULATION=f'{DEB_SIM}\n{line}'
+            tmp_path,
+            fake_bin,
+            'deb',
+            filesystems=WITH_BOOT,
+            SIMULATION=f'{DEB_SIM}\n{line}',
         )
 
         assert keys['mount_boot'] == 'rw'
@@ -438,9 +494,9 @@ class TestDebianPreflight:
         ],
     )
     def test_counts_a_pending_configure_or_a_removal_as_a_change(
-        self, tmp_path: Path, simulation: str
+        self, tmp_path: Path, fake_bin: Path, simulation: str
     ):
-        keys, _ = _preflight(tmp_path, 'deb', SIMULATION=simulation)
+        keys, _ = _preflight(tmp_path, fake_bin, 'deb', SIMULATION=simulation)
 
         assert keys['transaction'] == 'changes'
 
@@ -451,9 +507,9 @@ class TestRpmPreflight:
         ('output', 'need'), [(DNF4, DNF4_NEED), (DNF5, str(DNF5_NEED))]
     )
     def test_reports_the_sizes_dnf_prints_for_a_healthy_server(
-        self, tmp_path: Path, output: str, need: str
+        self, tmp_path: Path, fake_bin: Path, output: str, need: str
     ):
-        keys, result = _preflight(tmp_path, 'rpm', DNF_OUT=output)
+        keys, result = _preflight(tmp_path, fake_bin, 'rpm', DNF_OUT=output)
 
         assert result.returncode == 1  # dnf --assumeno answers no by design
         assert keys['transaction'] == 'changes'
@@ -462,9 +518,12 @@ class TestRpmPreflight:
         assert keys['anomaly'] == 'none'
         assert keys['unreadable'] == 'none'
 
-    def test_needs_nothing_when_dnf_has_nothing_to_do(self, tmp_path: Path):
+    def test_needs_nothing_when_dnf_has_nothing_to_do(
+        self, tmp_path: Path, fake_bin: Path
+    ):
         keys, _ = _preflight(
             tmp_path,
+            fake_bin,
             'rpm',
             DNF_OUT='Dependencies resolved.\nNothing to do.\nComplete!',
             DNF_EXIT='0',
@@ -476,15 +535,20 @@ class TestRpmPreflight:
     # unhappy paths
     @pytest.mark.parametrize(('output', 'free'), [(DNF4, 5000), (DNF5, 2000)])
     def test_names_a_filesystem_too_small_for_the_sizes_dnf_prints(
-        self, tmp_path: Path, output: str, free: int
+        self, tmp_path: Path, fake_bin: Path, output: str, free: int
     ):
-        keys, _ = _preflight(tmp_path, 'rpm', filesystems=_root(free), DNF_OUT=output)
+        keys, _ = _preflight(
+            tmp_path, fake_bin, 'rpm', filesystems=_root(free), DNF_OUT=output
+        )
 
         assert keys['anomaly'] == 'disk_root'
 
-    def test_marks_a_failed_preview_unreadable(self, tmp_path: Path):
+    def test_marks_a_failed_preview_unreadable(self, tmp_path: Path, fake_bin: Path):
         keys, _ = _preflight(
-            tmp_path, 'rpm', DNF_OUT='Error: Failed to download metadata for repo'
+            tmp_path,
+            fake_bin,
+            'rpm',
+            DNF_OUT='Error: Failed to download metadata for repo',
         )
 
         assert keys['transaction'] == 'unreadable'
@@ -497,8 +561,10 @@ class TestRpmPreflight:
             DNF4.replace('5.6 M', '5.6 X'),
         ],
     )
-    def test_leaves_a_size_it_cannot_read_unreadable(self, tmp_path: Path, output: str):
-        keys, _ = _preflight(tmp_path, 'rpm', DNF_OUT=output)
+    def test_leaves_a_size_it_cannot_read_unreadable(
+        self, tmp_path: Path, fake_bin: Path, output: str
+    ):
+        keys, _ = _preflight(tmp_path, fake_bin, 'rpm', DNF_OUT=output)
 
         assert keys['disk_need_root'] == 'unreadable'
         assert 'disk_need_root' in _listed(keys, 'unreadable')
@@ -509,20 +575,22 @@ class TestRpmPreflight:
         [('[main]\ncachedir = cache\n', '4.14.0'), ('[main]\n', '')],
     )
     def test_leaves_a_cache_it_cannot_place_unreadable(
-        self, tmp_path: Path, conf: str, version: str
+        self, tmp_path: Path, fake_bin: Path, conf: str, version: str
     ):
         keys, _ = _preflight(
-            tmp_path, 'rpm', DNF_OUT=DNF4, DNF_CONF=conf, DNF_VERSION=version
+            tmp_path, fake_bin, 'rpm', DNF_OUT=DNF4, DNF_CONF=conf, DNF_VERSION=version
         )
 
         assert 'package_cache' in _listed(keys, 'unreadable')
 
     # edge cases
-    def test_needs_no_download_when_dnf4_has_every_package_cached(self, tmp_path: Path):
+    def test_needs_no_download_when_dnf4_has_every_package_cached(
+        self, tmp_path: Path, fake_bin: Path
+    ):
         output = DNF4.replace('Total download size: 5.6 M', 'Total size: 600 M')
 
         keys, _ = _preflight(
-            tmp_path, 'rpm', filesystems=_root(500 * 1024), DNF_OUT=output
+            tmp_path, fake_bin, 'rpm', filesystems=_root(500 * 1024), DNF_OUT=output
         )
 
         assert keys['disk_need_root'] == '0+unknown'
@@ -546,9 +614,9 @@ class TestRpmPreflight:
         ],
     )
     def test_reads_every_way_dnf5_writes_the_growth(
-        self, tmp_path: Path, output: str, need: int
+        self, tmp_path: Path, fake_bin: Path, output: str, need: int
     ):
-        keys, _ = _preflight(tmp_path, 'rpm', DNF_OUT=output)
+        keys, _ = _preflight(tmp_path, fake_bin, 'rpm', DNF_OUT=output)
 
         assert keys['disk_need_root'] == str(need)
         assert keys['unreadable'] == 'none'
@@ -562,7 +630,7 @@ class TestRpmPreflight:
         ],
     )
     def test_judges_the_download_on_the_cache_dnf_uses(
-        self, tmp_path: Path, version: str, conf: str, cache: str
+        self, tmp_path: Path, fake_bin: Path, version: str, conf: str, cache: str
     ):
         filesystems = {
             **ONE_FS,
@@ -574,6 +642,7 @@ class TestRpmPreflight:
 
         keys, _ = _preflight(
             tmp_path,
+            fake_bin,
             'rpm',
             filesystems=filesystems,
             DNF_OUT=DNF4,
@@ -585,9 +654,12 @@ class TestRpmPreflight:
         assert keys[f'disk_need_{label}'] == '5735'
         assert keys['anomaly'] == f'disk_{label}'
 
-    def test_falls_back_to_the_nearest_existing_cache_parent(self, tmp_path: Path):
+    def test_falls_back_to_the_nearest_existing_cache_parent(
+        self, tmp_path: Path, fake_bin: Path
+    ):
         keys, _ = _preflight(
             tmp_path,
+            fake_bin,
             'rpm',
             DNF_OUT=DNF5,
             DNF_VERSION=DNF5_VERSION,
@@ -600,17 +672,23 @@ class TestRpmPreflight:
     @pytest.mark.parametrize(
         'kernel', ['kernel-core', 'kernel-rt-core', 'kernel-debug-core', 'kernel']
     )
-    def test_reads_boot_for_every_kernel_flavor(self, tmp_path: Path, kernel: str):
+    def test_reads_boot_for_every_kernel_flavor(
+        self, tmp_path: Path, fake_bin: Path, kernel: str
+    ):
         output = DNF4.replace(
             'Total download',
             f' {kernel}  x86_64  5.14.0-503.el9   baseos      18 M\nTotal download',
         )
 
-        keys, _ = _preflight(tmp_path, 'rpm', filesystems=WITH_BOOT, DNF_OUT=output)
+        keys, _ = _preflight(
+            tmp_path, fake_bin, 'rpm', filesystems=WITH_BOOT, DNF_OUT=output
+        )
 
         assert keys['mount_boot'] == 'rw'
 
-    def test_never_runs_dpkg_audit(self, tmp_path: Path):
-        keys, _ = _preflight(tmp_path, 'rpm', DNF_OUT=DNF4, AUDIT='half-configured\n')
+    def test_never_runs_dpkg_audit(self, tmp_path: Path, fake_bin: Path):
+        keys, _ = _preflight(
+            tmp_path, fake_bin, 'rpm', DNF_OUT=DNF4, AUDIT='half-configured\n'
+        )
 
         assert 'dpkg_audit' not in _listed(keys, 'anomaly')
