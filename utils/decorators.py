@@ -24,6 +24,7 @@ from utils.client_surfaces import apps_declaration
 from utils.common import (
     error_response,
     is_auth_enabled,
+    resolve_work_session_id,
     token_error_response,
     validate_token,
 )
@@ -43,7 +44,8 @@ from utils.logger import describe_for_log, get_logger
 from utils.notification_context import ConsoleLinks, capture_console_links
 from utils.recovery_hints import enrich_error_response
 from utils.response_warning import with_response_warning
-from utils.types import JsonValue, ToolErrorResponse, ToolResult
+from utils.session_admission import explain_refused_wait
+from utils.types import JsonValue, ToolErrorResponse, ToolResponse, ToolResult
 from utils.workspace_resolver import resolve_workspace
 
 logger = get_logger('decorators')
@@ -545,6 +547,42 @@ def _enriched_call_result(result: CallToolResult, tool_name: str) -> CallToolRes
     return result.model_copy(update={'structured_content': enriched, 'content': [text]})
 
 
+def _inactive_session_refusals(result: dict[str, object]) -> list[ToolResponse]:
+    """The refusals in ``result``, one per server in a fleet command, that say the
+    Work Session is not active yet."""
+    batch = result.get('deploy_shell_results')
+    return [
+        entry
+        for entry in (result, *(batch.values() if isinstance(batch, dict) else ()))
+        if isinstance(entry, dict) and entry.get('category') == 'WORK_SESSION_PENDING'
+    ]
+
+
+async def _attach_refused_session_wait(
+    refusals: list[ToolResponse], arguments: Mapping[str, object]
+) -> None:
+    """Read the Work Session the refusals are about, to say what it waits for.
+
+    A refusal does not say, and an earlier answer may be out of date by now.
+    """
+    explicit = arguments.get('work_session_id')
+    # work_session_create has no such argument and describes its own session.
+    if 'work_session_id' not in arguments or not isinstance(explicit, str | None):
+        return
+    session_id = resolve_work_session_id(explicit)
+    if session_id is None or validate_path_identifier('work_session_id', session_id):
+        return
+    kwargs = arguments.get('kwargs')
+    session = await http_client.get(
+        region=str(arguments.get('region')),
+        workspace=str(arguments.get('workspace')),
+        endpoint=f'/api/work-sessions/sessions/{session_id}/',
+        token=kwargs.get('token') if isinstance(kwargs, dict) else None,
+    )
+    for refusal in refusals:
+        explain_refused_wait(refusal, session)
+
+
 def with_error_handling[**P, R](
     func: Callable[P, Awaitable[R]], *, read_only: bool = False
 ) -> Callable[P, Awaitable[ToolResult[R]]]:
@@ -564,6 +602,10 @@ def with_error_handling[**P, R](
             result = await func(*args, **kwargs)
 
             if isinstance(result, dict):
+                if refusals := _inactive_session_refusals(result):
+                    await _attach_refused_session_wait(
+                        refusals, call_arguments(*args, **kwargs)
+                    )
                 return enrich_error_response(result, tool_name=func_name)
             if isinstance(result, CallToolResult):
                 return cast(ToolResult[R], _enriched_call_result(result, func_name))

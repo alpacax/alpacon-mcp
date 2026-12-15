@@ -7,19 +7,27 @@ from pathlib import Path
 
 import pytest
 
+from tests.command_support import _GATE_ENVELOPE_NOT_ACTIVE, HTTP_CLIENT_MODULES
 from tests.conftest import http_client_fixture, tool_descriptions
+from tools.command_tools import execute_command, execute_command_multi_server
+from tools.webftp_tools import webftp_download_file
 from tools.work_session_tools import (
     work_session_create,
+    work_session_extend,
     work_session_get,
     work_session_list,
     work_session_update,
 )
 from utils import local_signal
-from utils.common import work_session_gate_response
 from utils.session_admission import admission_state
 from utils.types import ToolResponse
 
-mock_http_client = http_client_fixture('tools.work_session_tools')
+mock_http_client = http_client_fixture(
+    'tools.work_session_tools',
+    'tools.webftp_tools',
+    'utils.decorators',
+    *HTTP_CLIENT_MODULES,
+)
 
 # Session bodies the Alpacon API returned to an MCP credential, by scenario, cut to
 # the fields that identify the session and say how it was admitted; ids are replaced.
@@ -69,6 +77,23 @@ async def get(mock_http_client, body: dict[str, object]) -> ToolResponse:
     mock_http_client.get.return_value = body
     return await work_session_get(
         session_id=SESSION_ID, workspace='testworkspace', region='ap1'
+    )
+
+
+async def run_refused(
+    mock_http_client,
+    session: dict[str, object] | None,
+    work_session_id: str = SESSION_ID,
+) -> ToolResponse:
+    """Run a command the server refuses because ``session`` is not active yet."""
+    mock_http_client.post.return_value = _GATE_ENVELOPE_NOT_ACTIVE
+    mock_http_client.get.return_value = session
+    return await execute_command(
+        server_id=SERVER_ID,
+        command='ls',
+        workspace='testworkspace',
+        region='ap1',
+        work_session_id=work_session_id,
     )
 
 
@@ -208,6 +233,7 @@ class TestGet:
 
         assert result['requires_human_approval'] is True
         assert 'A human must approve this Work Session' in result['next_action']
+        assert 'retry' not in result['next_action']
 
     @pytest.mark.asyncio
     async def test_a_rule_rejection_returns_the_gate_and_the_next_step(
@@ -288,6 +314,23 @@ class TestUpdateAndList:
         assert 'No approver has been asked yet' in result['next_action']
 
     @pytest.mark.asyncio
+    async def test_an_applied_edit_is_not_to_be_sent_again(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.patch.return_value = recorded('rated_waiting_for_approver')
+
+        result = await work_session_update(
+            session_id=SESSION_ID,
+            workspace='testworkspace',
+            servers=[SERVER_ID],
+            region='ap1',
+        )
+
+        assert result['admission_state'] == 'approval_pending'
+        assert 'work_session_get' in result['next_action']
+        assert 'retry' not in result['next_action']
+
+    @pytest.mark.asyncio
     async def test_a_list_names_the_state_of_each_session(
         self, mock_http_client, mock_token_manager
     ):
@@ -321,6 +364,117 @@ class TestUpdateAndList:
         result = await work_session_list(workspace='testworkspace', region='ap1')
 
         assert 'admission_states' not in result
+
+
+class TestRefusedWhileTheSessionWaits:
+    """A refusal that says the session is not active yet names the same wait."""
+
+    @pytest.mark.asyncio
+    async def test_a_command_refused_during_the_rating_asks_for_no_person(
+        self, mock_http_client, mock_token_manager
+    ):
+        result = await run_refused(mock_http_client, recorded('waiting_for_rating'))
+
+        assert result['status'] == 'pending_approval'
+        assert result['category'] == 'WORK_SESSION_PENDING'
+        assert result['admission_state'] == 'risk_band_pending'
+        assert result['requires_human_approval'] is False
+        assert 'A human must approve' not in result['message'] + result['next_action']
+        assert 'no approver has been asked yet' in result['message']
+        assert 'to change its rating' in result['next_action']
+        assert 'retry' in result['next_action']
+
+    @pytest.mark.asyncio
+    async def test_a_command_refused_after_the_rating_asks_for_a_person(
+        self, mock_http_client, mock_token_manager
+    ):
+        await run_refused(mock_http_client, recorded('waiting_for_rating'))
+        result = await run_refused(
+            mock_http_client, recorded('rated_waiting_for_approver')
+        )
+
+        assert result['admission_state'] == 'approval_pending'
+        assert result['requires_human_approval'] is True
+        assert 'A human must approve' in result['message']
+        assert 'A human must approve' in result['next_action']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'session',
+        [
+            from_older_server('waiting_for_rating'),
+            {'error': 'HTTP Error', 'status_code': 404},
+            None,
+        ],
+        ids=['older-server', 'unreadable', 'empty'],
+    )
+    async def test_an_unknown_wait_keeps_the_refusal(
+        self, mock_http_client, mock_token_manager, session
+    ):
+        result = await run_refused(mock_http_client, session)
+
+        assert 'admission_state' not in result
+        assert result['requires_human_approval'] is True
+        assert 'A human must approve' in result['message']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('session_id', ['', '../../iam/users'])
+    async def test_reads_no_session_without_a_usable_id(
+        self, mock_http_client, mock_token_manager, monkeypatch, session_id
+    ):
+        monkeypatch.delenv('ALPACON_WORK_SESSION', raising=False)
+
+        result = await run_refused(
+            mock_http_client,
+            recorded('waiting_for_rating'),
+            work_session_id=session_id,
+        )
+
+        assert result['status'] == 'pending_approval'
+        assert 'admission_state' not in result
+        mock_http_client.get.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_each_server_of_a_fleet_command_names_the_wait_from_one_read(
+        self, mock_http_client, mock_token_manager
+    ):
+        servers = [SERVER_ID, '550e8400-e29b-41d4-a716-446655440002']
+        mock_http_client.post.return_value = _GATE_ENVELOPE_NOT_ACTIVE
+        mock_http_client.get.return_value = recorded('waiting_for_rating')
+
+        result = await execute_command_multi_server(
+            server_ids=servers,
+            command='ls',
+            workspace='testworkspace',
+            region='ap1',
+            work_session_id=SESSION_ID,
+        )
+
+        entries = result['deploy_shell_results']
+        assert [entries[s]['admission_state'] for s in servers] == [
+            'risk_band_pending',
+            'risk_band_pending',
+        ]
+        mock_http_client.get.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_refused_file_transfer_names_the_wait_too(
+        self, mock_http_client, mock_token_manager, tmp_path
+    ):
+        mock_http_client.post.return_value = _GATE_ENVELOPE_NOT_ACTIVE
+        mock_http_client.get.return_value = recorded('waiting_for_rating')
+
+        result = await webftp_download_file(
+            server_id=SERVER_ID,
+            remote_file_path='/etc/hosts',
+            local_file_path=str(tmp_path / 'hosts'),
+            workspace='testworkspace',
+            region='ap1',
+            work_session_id=SESSION_ID,
+        )
+
+        assert result['admission_state'] == 'risk_band_pending'
+        assert result['requires_human_approval'] is False
 
 
 async def drain_signals() -> None:
@@ -402,11 +556,17 @@ class TestLocalSignal:
         self, mock_http_client, mock_token_manager, signals, scenario, title, body
     ):
         await create(mock_http_client, recorded('created_waiting_for_rating'))
+        # Each signal is sent from its own thread: let the first one land.
+        created = await signals()
+        assert [sent for sent, _ in created] == ['Alpacon: risk rating pending']
         await get(mock_http_client, recorded('waiting_for_rating'))
         await get(mock_http_client, recorded(scenario))
         await get(mock_http_client, recorded(scenario))
 
-        assert (await signals())[1:] == [(title, f'Work Session {SESSION_ID} {body}')]
+        assert await signals() == [
+            *created,
+            (title, f'Work Session {SESSION_ID} {body}'),
+        ]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('scenario', [*STATES, *UNNAMED])
@@ -430,18 +590,45 @@ class TestLocalSignal:
         self, mock_http_client, mock_token_manager, signals
     ):
         await create(mock_http_client, recorded('created_waiting_for_rating'))
-        local_signal.signal_result(
-            work_session_gate_response('work_session_not_active'),
-            {
-                'work_session_id': SESSION_ID,
-                'workspace': 'testworkspace',
-                'region': 'ap1',
-            },
-            tool_name='execute_command',
-        )
+        assert len(await signals()) == 1
+        await run_refused(mock_http_client, recorded('waiting_for_rating'))
 
         assert [title for title, _ in await signals()] == [
             'Alpacon: risk rating pending'
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('change', ['modification', 'extension'])
+    async def test_a_later_change_request_still_asks_for_approval(
+        self, mock_http_client, mock_token_manager, signals, change
+    ):
+        await create(mock_http_client, recorded('created_waiting_for_rating'))
+        assert len(await signals()) == 1
+        queued = recorded(
+            'opened_by_rule_after_rating',
+            **{f'pending_{change}_request': {'id': 'request-1'}},
+        )
+        if change == 'modification':
+            mock_http_client.patch.return_value = queued
+            await work_session_update(
+                session_id=SESSION_ID,
+                workspace='testworkspace',
+                servers=[SERVER_ID],
+                region='ap1',
+            )
+        else:
+            mock_http_client.post.return_value = queued
+            await work_session_extend(
+                session_id=SESSION_ID,
+                workspace='testworkspace',
+                expires_at='2026-12-15T14:00:00+00:00',
+                reason='More time',
+                region='ap1',
+            )
+
+        assert [title for title, _ in await signals()] == [
+            'Alpacon: risk rating pending',
+            'Alpacon: approval pending',
         ]
 
     @pytest.mark.asyncio

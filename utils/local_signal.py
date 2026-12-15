@@ -408,10 +408,6 @@ class RateLimiter:
                 self._admission_waits.popitem(last=False)
         return state if state != known else None
 
-    def awaits_rating(self, session_id: str, workspace: str, region: str) -> bool:
-        key = (session_id[:128], workspace, region)
-        return self._admission_waits.get(key) == 'risk_band_pending'
-
     def observe_session(
         self, session_id: str, status: object, workspace: str, region: str
     ) -> None:
@@ -923,11 +919,6 @@ def _from_result(
     elif work_session_wait or tool_name.startswith('work_session_'):
         target = 'work_session'
         pending_id = session_id
-        # A command refused meanwhile asks for no approver either.
-        if kind == 'approval_pending' and _limiter.awaits_rating(
-            session_id, _string(arguments, 'workspace'), _string(arguments, 'region')
-        ):
-            kind = 'risk_band_pending'
     else:
         if tool_name.startswith('webftp_'):
             target = 'file_transfer'
@@ -1024,9 +1015,10 @@ def signal_result(
                 _string(arguments, 'region'),
             )
         admission: AdmissionState | None = result.get('admission_state')
-        if admission is not None and isinstance(data, dict):
+        if admission is not None and tool_name.startswith('work_session_'):
+            session = data if isinstance(data, dict) else {}
             admission = _limiter.admission_change(
-                _raw_string(data, 'id'),
+                _raw_string(session, 'id'),
                 admission,
                 _string(arguments, 'workspace'),
                 _string(arguments, 'region'),

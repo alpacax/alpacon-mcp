@@ -86,7 +86,7 @@ Personal API tokens, MCP OAuth and browser callers use an active, approved Work 
 5. work_session_close(session_id, workspace)
 ```
 
-The create result's `next_action` names `work_session_update` and this session's ID: if more servers are needed mid-task, widen this session with the full server list instead of creating another one. A pending result still requires human approval before any command or file transfer runs.
+The create result's `next_action` names `work_session_update` and this session's ID: if more servers are needed mid-task, widen this session with the full server list instead of creating another one. No command or file transfer runs while the session is pending: a person approves it, or a workspace rule opens it after its risk rating, and `admission_state` says which one it waits for.
 
 Ask for the narrowest scope that does the job: `command`, `webftp`, `tunnel`, and `sudo` are the scopes an agent may request. A session scoped to one server and one purpose is approved faster and audits cleanly.
 
@@ -98,7 +98,7 @@ The gate answers in a structured way. Each code has one right move:
 
 | Result | Meaning | Next step |
 |---|---|---|
-| `work_session_not_active` (`status="pending_approval"`) | The session awaits human approval | Surface it to a person; retry after approval |
+| `work_session_not_active` (`status="pending_approval"`) | The session is not active yet; `admission_state` says what it waits for | On `risk_band_pending`, wait for the rating; otherwise surface it to a person. Retry once it is active |
 | `work_session_required` | No session at all | `work_session_create` |
 | `work_session_scope_not_allowed` | Session lacks the scope this call needs | `work_session_update` to add it, or open a fitting session |
 | `work_session_server_not_allowed` | Server is outside the session | `work_session_update` the server list |

@@ -9,7 +9,7 @@ clients in sync.
 
 from typing import Literal
 
-from utils.common import WORK_SESSION_PENDING_NEXT_ACTION
+from utils.common import WORK_SESSION_NOT_ACTIVE
 from utils.types import ToolResponse
 
 type AdmissionState = Literal[
@@ -43,6 +43,15 @@ RISK_BAND_PENDING_NEXT_ACTION = (
     'change its rating.'
 )
 
+# Unlike the next action of a refused operation, this names nothing to retry: the
+# read or the edit it comes with already succeeded.
+APPROVAL_PENDING_NEXT_ACTION = (
+    'A human must approve this Work Session out-of-band (Alpacon web console or '
+    'Slack) before it activates. You cannot approve it yourself. Do not open another '
+    'session. Call work_session_get again, and proceed only once data.status is '
+    'active; stop if it is rejected, cancelled, expired, revoked, or completed.'
+)
+
 REJECTED_BY_RULE_NEXT_ACTION = (
     'A workspace rule rejected this Work Session; data.rejection_gate names the gate. '
     'Stop: it never becomes active and no approver can be asked. Do not recreate or '
@@ -51,7 +60,7 @@ REJECTED_BY_RULE_NEXT_ACTION = (
 
 _NEXT_ACTIONS: dict[AdmissionState, str] = {
     'risk_band_pending': RISK_BAND_PENDING_NEXT_ACTION,
-    'approval_pending': WORK_SESSION_PENDING_NEXT_ACTION,
+    'approval_pending': APPROVAL_PENDING_NEXT_ACTION,
     'rejected_by_rule': REJECTED_BY_RULE_NEXT_ACTION,
 }
 
@@ -139,3 +148,27 @@ def attach_admission_states(response: ToolResponse) -> ToolResponse:
     if states:
         response['admission_states'] = states
     return response
+
+
+def explain_refused_wait(refusal: ToolResponse, session: object) -> None:
+    """Say what ``session`` waits for in a refusal that says it is not active yet.
+
+    That refusal asks for a person's approval whatever the session waits for, and no
+    person has been asked while the server rates it. A session that does not say
+    leaves the refusal as it is.
+    """
+    state = admission_state(session)
+    if state not in ('risk_band_pending', 'approval_pending'):
+        return
+    refusal['admission_state'] = state
+    if state == 'risk_band_pending':
+        prefix = refusal['message'].partition(WORK_SESSION_NOT_ACTIVE)[0]
+        refusal['message'] = (
+            f'{prefix}{WORK_SESSION_NOT_ACTIVE} It waits for its AI risk rating, and '
+            'no approver has been asked yet: once it is rated, a workspace rule opens '
+            'it, sends it to an approver, or rejects it.'
+        )
+        refusal['requires_human_approval'] = False
+        refusal['next_action'] = (
+            f'{RISK_BAND_PENDING_NEXT_ACTION} Then retry this operation.'
+        )

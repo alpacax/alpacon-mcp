@@ -43,8 +43,9 @@ WORK_SESSION_PURPOSE_APPROVAL_HINT = (
     'queued for human approval even for an admin or group manager, unless the workspace '
     'uses advisory execution control. Wait until the change applies before retrying.'
 )
+WORK_SESSION_NOT_ACTIVE = 'The attached Work Session is not active yet.'
 _WORK_SESSION_NOT_ACTIVE_MESSAGE = (
-    'The attached Work Session is not active yet. A human must approve '
+    f'{WORK_SESSION_NOT_ACTIVE} A human must approve '
     'it out-of-band (Alpacon web console or Slack)'
 )
 
@@ -55,13 +56,6 @@ _SCOPE_NOT_ALLOWED_NEXT_ACTION = (
     'The attached Work Session does not include the scope for this operation. '
     'Add the scope with work_session_update or create a new session with the '
     'right scope. ' + WORK_SESSION_PURPOSE_APPROVAL_HINT
-)
-
-WORK_SESSION_PENDING_NEXT_ACTION = (
-    'A human must approve this Work Session out-of-band (Alpacon web console '
-    'or Slack) before it activates. You cannot approve it yourself. Do not open '
-    'another session. Check work_session_get: once data.status is active, retry '
-    'the action; if it is rejected, cancelled, expired, revoked, or completed, stop.'
 )
 
 # The human-resolvable next action differs by category: SUDO_APPROVAL_REQUIRED /
@@ -85,7 +79,12 @@ _NEXT_ACTION_BY_CATEGORY: dict[str, str] = {
         'You cannot approve it yourself. Wait for approval, then retry; do not '
         'repeatedly resubmit.'
     ),
-    'WORK_SESSION_PENDING': WORK_SESSION_PENDING_NEXT_ACTION,
+    'WORK_SESSION_PENDING': (
+        'A human must approve this Work Session out-of-band (Alpacon web console '
+        'or Slack) before it activates. You cannot approve it yourself. Do not open '
+        'another session. Check work_session_get: once data.status is active, retry '
+        'the action; if it is rejected, cancelled, expired, revoked, or completed, stop.'
+    ),
     'COMMAND_AWAITING_APPROVAL': (
         'A human must approve this command out-of-band (Alpacon web console or '
         'Slack); it then runs automatically. You cannot approve it yourself. '

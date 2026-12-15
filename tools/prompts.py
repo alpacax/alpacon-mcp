@@ -29,9 +29,12 @@ must belong to an approved Work Session. Follow this order.
    - Scope to the specific target servers only—do not request workspace-wide access.
 
 2. Handle the result by status:
-   - `pending_approval`: you cannot approve your own work—an agent has no presence (MFA),
-     so the session routes to a human approver. Surface the request to a human and wait
-     for the decision. One request per action is enough; resubmitting only creates
+   - `pending_approval`: the session is not active yet, and `admission_state` says what it
+     waits for when the server reports it. On `risk_band_pending` the server is still
+     rating the session's risk and has asked no approver, so wait for the rating. On
+     `approval_pending`, or when it is absent, a human must decide: you cannot approve
+     your own work, since an agent has no presence (MFA). Surface the request to a human
+     and wait for the decision. One request per action is enough; resubmitting only creates
      duplicates. Use `explain_approval_decision` (pass `workspace`) to relay why a human
      must act out-of-band. Check `work_session_get` and read `data.status`: continue to
      step 3 once it is `active`; stop if it is `rejected`, `cancelled`, `expired`,
@@ -115,7 +118,9 @@ def incident_response(server_id: str = '', workspace: str = '') -> str:
 
 2. If remediation requires running commands, do not execute directly. Open a Work Session
    via the `work_session_workflow`: scope it to the affected server(s) only, with the
-   `command` scope, and wait for human approval.
+   `command` scope, and poll `work_session_get` until `data.status` is `active`. Ask a
+   human to approve it when `admission_state` is `approval_pending` or absent, not while
+   it is `risk_band_pending`, and stop if the session ends instead of activating.
 
 3. Execute remediation under the `guarded_execution` workflow. Risky remediation
    (restarts, destructive commands) is held for a human—surface it and wait, and treat
