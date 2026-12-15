@@ -1,6 +1,7 @@
 """Unit tests for command tools module."""
 
 import json
+from contextlib import ExitStack
 from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import ANY, MagicMock, patch
@@ -8,7 +9,11 @@ from unittest.mock import ANY, MagicMock, patch
 import httpx
 import pytest
 
-from tests.command_support import _GATE_ENVELOPE_NOT_ACTIVE, _GATE_ENVELOPE_REQUIRED
+from tests.command_support import (
+    _GATE_ENVELOPE_NOT_ACTIVE,
+    _GATE_ENVELOPE_REQUIRED,
+    HTTP_CLIENT_MODULES,
+)
 from tests.command_support import mock_http_client as mock_http_client
 from tests.conftest import VALID_SERVER_ID, published_rule, tool_descriptions
 from tools.command.results import DO_NOT_RESUBMIT
@@ -1031,10 +1036,9 @@ async def lost_command_posts():
 
     client = AlpaconHTTPClient(transport=httpx.MockTransport(answer))
     client.retry_delay = 0
-    with (
-        patch('tools.command.submission.http_client', client),
-        patch('tools.command.host_file.http_client', client),
-    ):
+    with ExitStack() as stack:
+        for module in HTTP_CLIENT_MODULES:
+            stack.enter_context(patch(f'{module}.http_client', client))
         yield posts
     await client.close()
 
