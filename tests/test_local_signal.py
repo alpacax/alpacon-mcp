@@ -24,6 +24,7 @@ from mcp.types import CallToolResult, TextContent
 import server
 from tests.conftest import streamable_http_client
 from tools import command_tools, work_session_tools
+from tools.command import results
 from utils import local_signal, mfa_step_up
 from utils.common import (
     WorkSessionGateCode,
@@ -1249,7 +1250,7 @@ def test_no_opt_out_or_tty_gate():
         'utils/local_signal.py': None,
         'utils/notification_context.py': None,
         'utils/common.py': {'unwrap_http_result'},
-        'tools/command_tools.py': {'_poll_command_result'},
+        'tools/command/results.py': {'_poll_command_result'},
         'utils/decorators.py': {'with_error_handling'},
         'server.py': {'run'},
     }
@@ -1262,7 +1263,7 @@ def test_no_opt_out_or_tty_gate():
             'ALPACON_WORK_SESSION',
             'REMOTE_LEDGER_ENV',
         },
-        'tools/command_tools.py': set(),
+        'tools/command/results.py': set(),
         'utils/decorators.py': set(),
         'server.py': {
             'ALPACON_MCP_HOST',
@@ -2429,16 +2430,14 @@ async def test_pending_command_row_link_preserves_tool_response(
 ):
     url = 'https://example.ap1.alpacon.io/commands/1'
     monkeypatch.setattr(
-        command_tools,
+        results,
         '_get_command_result',
         AsyncMock(return_value={'status': 'awaiting_approval', 'console_url': url}),
     )
 
     @with_error_handling
     async def execute_command(workspace='example', region='ap1'):
-        return await command_tools._poll_command_result(
-            'cmd-1', 'example', 1, 'ap1', None
-        )
+        return await results._poll_command_result('cmd-1', 'example', 1, 'ap1', None)
 
     baseline = json.dumps(await execute_command()).encode()
     with local_signal.stdio_transport():
@@ -2463,18 +2462,14 @@ async def test_completed_sudo_pending_row_preserves_result_and_rate_limit(
         'username': 'operator',
         'work_session': 'session-1',
     }
-    monkeypatch.setattr(
-        command_tools, '_get_command_result', AsyncMock(return_value=row)
-    )
+    monkeypatch.setattr(results, '_get_command_result', AsyncMock(return_value=row))
     now = [0.0]
     monkeypatch.setattr(local_signal, 'monotonic', lambda: now[0])
     deliver = AsyncMock()
     monkeypatch.setattr(local_signal, '_deliver', deliver)
 
     async def poll(workspace='example', region='ap1'):
-        return await command_tools._poll_command_result(
-            'cmd-1', workspace, 1, region, None
-        )
+        return await results._poll_command_result('cmd-1', workspace, 1, region, None)
 
     poll.__name__ = tool_name
     tool = with_error_handling(poll)
@@ -3370,14 +3365,10 @@ async def test_held_command_notification_by_lane(
     }
     if lane is not None:
         row['approval_lane'] = lane
-    monkeypatch.setattr(
-        command_tools, '_get_command_result', AsyncMock(return_value=row)
-    )
+    monkeypatch.setattr(results, '_get_command_result', AsyncMock(return_value=row))
 
     async def poll(workspace='example', region='ap1', command_id='cmd-1'):
-        return await command_tools._poll_command_result(
-            'cmd-1', 'example', 1, 'ap1', None
-        )
+        return await results._poll_command_result('cmd-1', 'example', 1, 'ap1', None)
 
     # The hook reads the tool name at decoration.
     poll.__name__ = tool_name

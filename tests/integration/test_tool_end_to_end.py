@@ -11,7 +11,8 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
 from server import mcp
-from tools.command_tools import DO_NOT_RESUBMIT, execute_command
+from tools.command.results import DO_NOT_RESUBMIT
+from tools.command_tools import execute_command
 from tools.events_tools import list_events
 from tools.iam_tools import (
     create_iam_user,
