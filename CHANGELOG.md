@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Split the command toolset's helpers out of `tools/command_tools.py` into a `tools/command/` package grouped by responsibility: command submission, result polling, sudo denial guidance, verified-file guidance, WebFTP script transfer, and Work Session pause guidance. The six command tools stay in `tools/command_tools.py` under the same toolset, and their names, parameters, descriptions, annotations and response shapes are unchanged. Clients need no change.
+
 ### Removed
 
 - **Breaking:** Removed `issue_ledger_entries`, `enable_ledger_entry`, and `grant_ledger_admin` because adding or re-enabling a pre-approved command and granting the Command ACL admin role require a person with a recent MFA sign-in. A Command ACL admin adds or re-enables commands under Pre-approved commands on the service token's page in the web console, and a person with permission to grant the role does so in Workspace settings → Command ACL. The seven other ledger tools still check capability, list entries and admins, disable or revoke entries, and revoke admin grants with the same inputs and response shapes.
