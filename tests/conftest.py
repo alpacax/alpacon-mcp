@@ -3,7 +3,7 @@ Autouse fixtures keep tests off the real TokenManager and its token.json.
 """
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
@@ -143,8 +143,8 @@ def _reset_request_signal():
     request_signal.end_request()
 
 
-def http_client_fixture(module_name: str):
-    """Build a `mock_http_client` fixture patching the tool module's `http_client`."""
+def http_client_fixture(module_name: str, *additional_modules: str):
+    """Build a fixture patching the HTTP client in each named module."""
 
     @pytest.fixture
     def _mock_http_client():
@@ -152,10 +152,12 @@ def http_client_fixture(module_name: str):
         for verb in HTTP_VERBS:  # patch() alone leaves these un-awaitable
             setattr(mock_client, verb, AsyncMock())
         # The host-transfer waits poll through their own module's reference.
-        with (
-            patch(f'{module_name}.http_client', mock_client),
-            patch('utils.host_transfer.http_client', mock_client),
-        ):
+        modules = dict.fromkeys(
+            (module_name, *additional_modules, 'utils.host_transfer')
+        )
+        with ExitStack() as stack:
+            for module in modules:
+                stack.enter_context(patch(f'{module}.http_client', mock_client))
             yield mock_client
 
     return _mock_http_client

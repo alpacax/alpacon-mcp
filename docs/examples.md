@@ -370,8 +370,8 @@ The `security_audit` prompt helps pick between these lenses when the question is
 
 ## 🖥️ Bringing a new host in
 
-1. `create_registration_token(workspace, name="batch-2026-08")`
-2. `get_registration_guide(token_id, workspace, platform="debian", server_name="web-04")`—returns the install command to run on the host. Valid platforms: `debian`, `rhel`, `suse`, `darwin`, `windows`
+1. `create_registration_token(workspace, name="batch-2026-08")`—save the `key` in the response; no later call returns it
+2. `get_registration_guide(token_id, workspace, platform="debian", server_name="web-04")`—returns the commands to run on the host; `register_command` has `<REGISTRATION_TOKEN>` where the key goes, so replace it with the key from step 1. Valid platforms: `debian`, `rhel`, `suse`, `darwin`, `windows`
 3. The host appears in `list_servers` once the agent registers
 4. `update_server(server_id, workspace, name=..., description=...)` to label it, `star_server` to pin it for yourself
 5. `delete_registration_token(token_id, workspace)` once the batch is done
