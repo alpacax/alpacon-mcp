@@ -57,6 +57,13 @@ _SCOPE_NOT_ALLOWED_NEXT_ACTION = (
     'right scope. ' + WORK_SESSION_PURPOSE_APPROVAL_HINT
 )
 
+WORK_SESSION_PENDING_NEXT_ACTION = (
+    'A human must approve this Work Session out-of-band (Alpacon web console '
+    'or Slack) before it activates. You cannot approve it yourself. Do not open '
+    'another session. Check work_session_get: once data.status is active, retry '
+    'the action; if it is rejected, cancelled, expired, revoked, or completed, stop.'
+)
+
 # The human-resolvable next action differs by category: SUDO_APPROVAL_REQUIRED /
 # WORK_SESSION_PENDING need an out-of-band approval, while SUDO_PRESENCE_REQUIRED
 # is an MFA step-up—neither of which the agent can perform itself.
@@ -78,12 +85,7 @@ _NEXT_ACTION_BY_CATEGORY: dict[str, str] = {
         'You cannot approve it yourself. Wait for approval, then retry; do not '
         'repeatedly resubmit.'
     ),
-    'WORK_SESSION_PENDING': (
-        'A human must approve this Work Session out-of-band (Alpacon web console '
-        'or Slack) before it activates. You cannot approve it yourself. Do not open '
-        'another session. Check work_session_get: once data.status is active, retry '
-        'the action; if it is rejected, cancelled, expired, revoked, or completed, stop.'
-    ),
+    'WORK_SESSION_PENDING': WORK_SESSION_PENDING_NEXT_ACTION,
     'COMMAND_AWAITING_APPROVAL': (
         'A human must approve this command out-of-band (Alpacon web console or '
         'Slack); it then runs automatically. You cannot approve it yourself. '

@@ -20,6 +20,16 @@ A new session that needs approval comes back as `status="pending_approval"` with
 
 The top-level `status` of `work_session_get` is `success` on any good read; the session state is `data.status`.
 
+When the server reports it, the top-level `admission_state` says what a session waits for or how it was decided:
+
+- `risk_band_pending`: the server is rating the session's risk and has asked no approver yet. Wait and poll; do not tell the person to approve it.
+- `approval_pending`: a person must approve it. Tell the person, then poll.
+- `opened_by_rule`: a workspace rule opened it and no person approved it.
+- `approved_by_person`: a person approved it.
+- `rejected_by_rule`: a workspace rule rejected it. Stop, and tell the person the gate in `data.rejection_gate`.
+
+Never close, recreate or reword a session to change its rating. `data.ai_suggestion.risk_level` carries the rating only once the server returns it, after the decision; do not guess one before that.
+
 ## Changing a session
 
 - `work_session_update` with `servers` replaces the whole list, and so does `scopes`. Pass every server and scope the session keeps, not only the new one.

@@ -24,6 +24,14 @@ from utils.cursor_pagination import (
 from utils.decorators import mcp_tool_handler
 from utils.error_handler import format_validation_error
 from utils.http_client import http_client
+from utils.session_admission import (
+    ADMISSION_STATE_DESCRIPTION,
+    RISK_BAND_PENDING_MESSAGE,
+    RISK_BAND_PENDING_NEXT_ACTION,
+    admission_state,
+    attach_admission_state,
+    attach_admission_states,
+)
 from utils.tool_annotations import ADDITIVE, DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY
 from utils.types import OptionalServerIds, ServerIds, SessionId, ToolResponse
 from utils.unreached_targets import (
@@ -141,9 +149,13 @@ _SESSION_DESCRIPTION = (
         'Service tokens retain their endpoint-specific authorization rules. '
         'A new session usually lands in pending: this tool then returns '
         'status="pending_approval", and no command or file transfer runs in it until a '
-        'human approves out-of-band (Alpacon web console or Slack). Do not open another '
+        'human approves out-of-band (Alpacon web console or Slack) or, after the risk '
+        'rating, a workspace rule opens it. Do not open another '
         'session; call work_session_get and proceed once data.status is active, or stop '
         'if it is rejected, cancelled, expired, revoked, or completed, since those never become active. '
+        + ADMISSION_STATE_DESCRIPTION
+        + 'While it is risk_band_pending, wait; do not close, recreate or reword a '
+        'session to change its rating. '
         'Use work_session_update to add servers to an existing session (pass every '
         'server it keeps; the list replaces the current one) instead of creating a '
         'new one. '
@@ -201,10 +213,14 @@ async def work_session_create(
     # transfer) is allowed (ADR 0015). Surface that as a structured
     # pending-approval signal so the agent waits/escalates instead of proceeding
     # to run commands against a session that is not yet active.
+    state = admission_state(result)
     if isinstance(result, dict) and result.get('status') == 'pending':
         session_id = result.get('id')
+        awaits_rating = state == 'risk_band_pending'
         response = pending_approval_response(
-            'This Work Session was created but is pending human approval. A '
+            RISK_BAND_PENDING_MESSAGE
+            if awaits_rating
+            else 'This Work Session was created but is pending human approval. A '
             'human must approve it out-of-band (Alpacon web console or Slack) '
             'before any command or file transfer in this session will run. Call '
             'work_session_get and proceed only once data.status is active; stop if '
@@ -215,8 +231,14 @@ async def work_session_create(
             region=region,
             workspace=workspace,
         )
+        if awaits_rating:
+            # A rule may still open the session, so no person is asked for yet.
+            response['requires_human_approval'] = False
+            response['next_action'] = RISK_BAND_PENDING_NEXT_ACTION
     else:
         response = success_response(data=result, region=region, workspace=workspace)
+    if state is not None:
+        response['admission_state'] = state
 
     if (
         isinstance(result, dict)
@@ -272,6 +294,9 @@ async def work_session_close(
 @mcp_tool_handler(
     description=(
         'Get details of a Work Session: status, scopes, servers, requester_type, expires_at. '
+        + ADMISSION_STATE_DESCRIPTION
+        + 'data.ai_suggestion.risk_level is the rating, present only once the server '
+        'returns it after the decision; never guess one. '
         'Related: work_session_list (list all sessions), work_session_timeline '
         '(chronological activity), work_session_close (end session). '
     )
@@ -297,6 +322,7 @@ async def work_session_get(
         default_message='Failed to get Work Session',
         session_id=session_id,
     )
+    response = attach_admission_state(response)
     data = response.get('data')
     if isinstance(data, dict) and data.get('status') == WORK_SESSION_STATUS_PAUSED:
         response['requires_human_approval'] = True
@@ -306,7 +332,8 @@ async def work_session_get(
 
 @mcp_tool_handler(
     description=(
-        'List Work Sessions in a workspace. '
+        'List Work Sessions in a workspace. When the server reports it, admission_states '
+        'maps a session id to its admission_state (see work_session_get). '
         'Related: work_session_create (create session), work_session_get (single session detail). '
     )
     + SESSION_TARGETS_DESCRIPTION,
@@ -339,7 +366,7 @@ async def work_session_list(
         default_message='Failed to list Work Sessions',
         params=params,
     )
-    return attach_hidden_targets_note(response, SESSION_PAGE)
+    return attach_hidden_targets_note(attach_admission_states(response), SESSION_PAGE)
 
 
 # IDEMPOTENT_WRITE: repeated PATCH cannot stack approval requests (server WORK_SESSION_MOD_ALREADY_PENDING guard).
@@ -431,8 +458,10 @@ async def work_session_update(
             workspace=workspace,
         )
 
-    return success_response(
-        data=result, session_id=session_id, region=region, workspace=workspace
+    return attach_admission_state(
+        success_response(
+            data=result, session_id=session_id, region=region, workspace=workspace
+        )
     )
 
 

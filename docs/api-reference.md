@@ -1046,6 +1046,18 @@ Open a session. **Parameters:** `workspace`, `scopes` (array; agents may request
 
 A session that needs human approval comes back with `status="pending_approval"`, and no command or file transfer runs in it until a human approves it out-of-band (Alpacon web console or Slack). Surface it to a person, then call `work_session_get` and proceed once `data.status` is `active`; stop if it is `rejected`, `cancelled`, `expired`, `revoked`, or `completed`, since those never become active.
 
+On an Alpacon server that reports how a session is admitted, the result also carries `admission_state` beside `status`:
+
+| `admission_state` | Meaning | What to do |
+|---|---|---|
+| `risk_band_pending` | The server is still rating the session's risk and has asked no approver. | Wait, then read the session again. |
+| `approval_pending` | The session waits for a person. | Tell the person, then wait. |
+| `opened_by_rule` | A workspace rule opened the session; no person approved it. | Proceed once `data.status` is `active`. |
+| `approved_by_person` | A person approved the session. | Proceed once `data.status` is `active`. |
+| `rejected_by_rule` | A workspace rule rejected the session. `data.rejection_gate` names the gate and `data.next_step` the next step. | Stop and tell the person. |
+
+A session waiting for its rating keeps `status="pending_approval"` and `category="WORK_SESSION_PENDING"`, with `requires_human_approval: false` because a rule may still open it without a person. Do not close, recreate or reword a session to change its rating. The rating itself is `data.ai_suggestion.risk_level`, passed through when the server returns it; the server returns it to this client after a rule or a person admits the session, or after a person rejects it, and the client never fills it in. `admission_state` is absent when the server does not report these fields, and when none of the five applies: a person rejected the session, or it opened without either a rule or an approval deciding it.
+
 When the created session is `pending`, `approved`, or `active`, the result's `next_action` names `work_session_update` and the returned session ID: use it, with every server the session keeps, to widen this session if more servers are needed instead of creating another one. For a pending session, this guidance follows the existing human-approval and status-check instructions. Refusal and error results do not gain this guidance.
 
 ### `work_session_get` / `work_session_list`
@@ -1054,6 +1066,12 @@ A paused `work_session_get` result adds top-level `requires_human_approval: true
 `next_action` to wait for a person to resume or end the session in the web console.
 Continue only when `data.status` is `active`; stop polling when it ends or expires
 (`completed`, `revoked`, `expired`, `rejected` or `cancelled`). Reading status does not notify.
+
+`work_session_get` adds the same top-level `admission_state` as [`work_session_create`](#work_session_create),
+with a `next_action` for `risk_band_pending`, `approval_pending` and `rejected_by_rule`, and
+`requires_human_approval: true` for `approval_pending`. `work_session_update` adds them when
+the change applies at once. `work_session_list` adds `admission_states`, a map from session id
+to state that leaves out sessions without one. `data` stays as the server sent it.
 
 Read one session (`session_id`) or list them (`status`, `requester_type`, `limit` filters). A session names only the servers and clusters the caller reaches; see [Servers you do not reach](#servers-you-do-not-reach).
 
@@ -1408,6 +1426,8 @@ A server `hint` is appended to `message` and replaces every local hint: the per-
 ### Local desktop signals
 
 When the MCP server runs locally over stdio, a command or file-transfer refusal raises `Alpacon: command denied` or `Alpacon: file transfer denied`, a result awaiting human approval raises `Alpacon: approval pending` (`Alpacon: confirmation pending` when its `approval_lane` is `assignee`, with a body that reads `<command> needs your own confirmation.`, names the session, and says `Confirm or reject it in the Alpacon web console.`, followed by the console link, under the same rate limit), and a refusal with code `session_paused`, or a command result marked `work_session_paused: true` or carrying the denial code `session_paused` or `superseded_by_pause` whose current Work Session is still paused, raises `Alpacon: session paused`; reading a paused session's status does not. A denial alone does not indicate a paused session. Approvals and session recovery still require a human; the notification does not grant access or retry an operation. `explain_approval_decision` only explains how a human decides and never notifies. Sudo policy requests are described as sudo policy requests waiting for approval, rather than Work Session waits.
+
+A Work Session created while the server rates its risk raises `Alpacon: risk rating pending` instead of an approval signal. When this process announced a Work Session's wait, the first `work_session_get` or `work_session_update` that finds the wait over announces the result once: `Alpacon: approval pending` when the rating sent it to an approver, `Alpacon: session opened by a rule`, `Alpacon: session approved`, or `Alpacon: session rejected by a rule` with the gate. A session that opened at creation, or whose wait this process did not announce, raises none of these.
 
 Refusal notifications are limited to `execute_command`, `execute_command_multi_server`, `execute_file`, `check_command_status`, `state_command_purpose`, `webftp_upload_file`, `webftp_upload_content`, `webftp_download_file`, `webftp_bulk_upload`, `webftp_bulk_download`, `restart_agent`, `upgrade_agent`, `install_pam`, and `update_information` (`DENIAL_TOOLS` in `utils/local_signal.py`), and the gates `server_reach`, `command_preapproval`, `command_acl`, `file_acl`, `risk`, `approval`, `sudo`, `work_session`, and `block`. Approval expiry, cancellation or rule change, authentication and MFA errors, and missing presence, role, token scope, or authentication do not raise refusal notifications. Reading history through a `list_*` tool never notifies, including entries with sudo approval guidance. A pending `sudo_denial` read through `check_command_status`, `execute_command`, `execute_command_multi_server`, `execute_file`, or `state_command_purpose` does notify.
 

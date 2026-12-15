@@ -32,10 +32,11 @@ from utils.common import (
 from utils.http_client import http_client
 from utils.logger import get_logger
 from utils.notification_context import ConsoleLinks
+from utils.session_admission import AdmissionState
 
 logger = get_logger('local_signal')
 
-type SignalKind = Literal['denied', 'approval_pending', 'paused']
+type SignalKind = Literal['denied', 'paused'] | AdmissionState
 type SignalTarget = Literal['command', 'file_transfer', 'work_session', 'sudo_policy']
 type PendingKey = tuple[SignalKind, SignalTarget, str, str, str]
 type PauseKey = tuple[str, str, str, str]
@@ -96,6 +97,7 @@ _SESSION_ID = re.compile(r'[A-Za-z0-9_-]{1,64}')
 _WORD_SPACE = ' \t\n\r'
 _MAX_BODY = 256
 _PENDING_TTL = 10 * 60
+_ADMISSION_WAITS = frozenset({'risk_band_pending', 'approval_pending'})
 _PAUSE_COMMAND_PREFIX = 'command:'
 _PAUSE_SESSION_PREFIX = 'session:'
 # Cloud console links use the built-in domain, never an inferred API parent.
@@ -305,6 +307,26 @@ class Signal:
                 f'{subject} is waiting for approval. '
                 'Open the approval or wait for an approver.'
             )
+        elif self.kind not in ('approval_pending', 'denied'):
+            title, outcome = {
+                'risk_band_pending': (
+                    'Alpacon: risk rating pending',
+                    'is waiting for its AI risk rating. No approver has been asked yet.',
+                ),
+                'opened_by_rule': (
+                    'Alpacon: session opened by a rule',
+                    'was opened by a workspace rule. No person approved it.',
+                ),
+                'approved_by_person': (
+                    'Alpacon: session approved',
+                    'was approved by a person.',
+                ),
+                'rejected_by_rule': (
+                    'Alpacon: session rejected by a rule',
+                    f'was rejected by a workspace rule at the {self.gate} gate.',
+                ),
+            }[self.kind]
+            body = f'Work Session {self.session} {outcome}'
         else:
             subject = (
                 'File transfer'
@@ -359,6 +381,36 @@ class RateLimiter:
         )
         self._pause_sessions: OrderedDict[WindowKey, tuple[str, str]] = OrderedDict()
         self._pause_counter = 0
+        # The wait last announced for a Work Session that is not decided yet.
+        self._admission_waits: OrderedDict[tuple[str, str, str], AdmissionState] = (
+            OrderedDict()
+        )
+
+    def admission_change(
+        self,
+        session_id: str,
+        state: AdmissionState,
+        workspace: str,
+        region: str,
+        *,
+        created: bool,
+    ) -> AdmissionState | None:
+        """The state to announce: the wait a new session starts with, then how a wait
+        this process announced ended. A plain read of any other session is silent."""
+        key = (session_id[:128], workspace, region)
+        known = self._admission_waits.pop(key, None)
+        waits = state in _ADMISSION_WAITS
+        if known is None and not (created and waits):
+            return None
+        if waits:
+            self._admission_waits[key] = state
+            if len(self._admission_waits) > 256:
+                self._admission_waits.popitem(last=False)
+        return state if state != known else None
+
+    def awaits_rating(self, session_id: str, workspace: str, region: str) -> bool:
+        key = (session_id[:128], workspace, region)
+        return self._admission_waits.get(key) == 'risk_band_pending'
 
     def observe_session(
         self, session_id: str, status: object, workspace: str, region: str
@@ -596,7 +648,7 @@ class RateLimiter:
         pending_key: PendingKey | None = None
         if kind == 'paused' and (pause_id or pause_command_id):
             pending_key = episode
-        elif kind in ('approval_pending', 'denied') and pending_id:
+        elif kind != 'paused' and pending_id:
             pending_key = (kind, target, pending_id, workspace, region)
             if pending_key in self._pending:
                 return None
@@ -771,6 +823,7 @@ def _from_result(
     arguments: Mapping[str, object],
     tool_name: str,
     console_url: str = '',
+    admission: AdmissionState | None = None,
 ) -> Signal | None:
     if tool_name.startswith('list_') or tool_name == 'explain_approval_decision':
         return None
@@ -824,6 +877,8 @@ def _from_result(
                 return None
     if (status == 'error' and code in PAUSE_DENIAL_CODES) or pause_marked:
         kind: SignalKind = 'paused'
+    elif admission is not None:
+        kind = admission
     elif approval_pending:
         kind = 'approval_pending'
     elif (
@@ -868,6 +923,11 @@ def _from_result(
     elif work_session_wait or tool_name.startswith('work_session_'):
         target = 'work_session'
         pending_id = session_id
+        # A command refused meanwhile asks for no approver either.
+        if kind == 'approval_pending' and _limiter.awaits_rating(
+            session_id, _string(arguments, 'workspace'), _string(arguments, 'region')
+        ):
+            kind = 'risk_band_pending'
     else:
         if tool_name.startswith('webftp_'):
             target = 'file_transfer'
@@ -963,8 +1023,19 @@ def signal_result(
                 _string(arguments, 'workspace'),
                 _string(arguments, 'region'),
             )
+        admission: AdmissionState | None = result.get('admission_state')
+        if admission is not None and isinstance(data, dict):
+            admission = _limiter.admission_change(
+                _raw_string(data, 'id'),
+                admission,
+                _string(arguments, 'workspace'),
+                _string(arguments, 'region'),
+                created=tool_name == 'work_session_create',
+            )
         link = console_links.get(id(result)) if console_links else None
-        signal = _from_result(result, arguments, tool_name, link[1] if link else '')
+        signal = _from_result(
+            result, arguments, tool_name, link[1] if link else '', admission
+        )
         if signal is not None:
             folded = _limiter.take(
                 signal.session_id,
