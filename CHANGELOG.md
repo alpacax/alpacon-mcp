@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `create_registration_token` accepts `allowed_groups`, the IAM group UUIDs that servers registered with the token join, so a workspace member who is not an admin can create a token by naming a group they may assign that also lets them reach the new servers (#549). `list_iam_groups` accepts `name`, an exact-match filter for finding that group's id; a blank name is refused locally. Both arguments are optional and the response shapes are unchanged, so a client parsing them has nothing new to handle.
+
 ### Removed
 
 - **Breaking:** Removed `issue_ledger_entries`, `enable_ledger_entry`, and `grant_ledger_admin` because adding or re-enabling a pre-approved command and granting the Command ACL admin role require a person with a recent MFA sign-in. A Command ACL admin adds or re-enables commands under Pre-approved commands on the service token's page in the web console, and a person with permission to grant the role does so in Workspace settings → Command ACL. The seven other ledger tools still check capability, list entries and admins, disable or revoke entries, and revoke admin grants with the same inputs and response shapes.
