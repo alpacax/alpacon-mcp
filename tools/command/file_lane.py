@@ -48,23 +48,6 @@ _FILE_PHASE_GENERIC_HINT = (
 )
 
 
-def _file_phase_hint(result: _CommandRecord) -> str | None:
-    """Hint for a file-lane ``error_phase``, or None for any other phase."""
-    phase = result.get('error_phase')
-    if not isinstance(phase, str) or not phase.startswith('file_'):
-        return None
-    return _FILE_PHASE_HINTS.get(phase, _FILE_PHASE_GENERIC_HINT)
-
-
-def _attach_file_phase_hint(
-    target: MutableMapping[str, JsonValue], source: _CommandRecord | None = None
-) -> None:
-    """Attach the file-lane hint for ``source``'s ``error_phase`` onto ``target``."""
-    hint = _file_phase_hint(target if source is None else source)
-    if hint:
-        target['error_phase_hint'] = hint
-
-
 #: Set on the command row after verification, not returned as a submit-time 4xx.
 USE_FILE_EXECUTION = 'use_file_execution'
 
@@ -86,6 +69,62 @@ _STDIN_NOT_CARRIED = (
 _ONLY_REFUSED_SERVERS = (
     ' Rerun only this refused server; do not resubmit the original target set.'
 )
+
+#: Appended to a held shell-lane command's message. The next run of a script
+#: is where the verified-file lane pays off, so this is where it is suggested.
+_FILE_LANE_HINT = (
+    ' If this command runs a script that already exists on the host, run it '
+    "next time with execute_file and read_from_server=true: the file's exact "
+    'bytes are reviewed, and an approver can mark that file standing so an '
+    'unchanged re-run needs no human. This held command stays queued and runs '
+    'if approved: to switch to execute_file now, have a human cancel it in the '
+    'Alpacon console (Commands) first, or the script waits on two approval '
+    'requests. No MCP tool cancels it.'
+)
+
+#: Appended instead of _FILE_LANE_HINT when the server reports that the held
+#: line carries a script body (`script_body_suggestion`).
+_SCRIPT_BODY_HINT = (
+    ' This command line carries a script body. To have the script reviewed by '
+    'its content, move the body into a file and send it with execute_file and '
+    'write_file=true; for code that runs inside a container or pod, put the '
+    'container command and the whole program in one host script (see '
+    '"Multi-step work inside a container" in the using-alpacon skill). An '
+    'approver can then mark that file standing so an unchanged re-run needs no '
+    'human. This held command stays queued and runs if approved: do not '
+    'resubmit it; tell the user, who can cancel it in the Alpacon console '
+    '(Commands) before you send the script. No MCP tool cancels it.'
+)
+
+#: Signals the server may name in `script_body_suggestion`.
+_SCRIPT_BODY_SIGNALS = frozenset({'embedded_script'})
+
+#: A bare interpreter basename such as bash or python3. Kept narrow because it
+#: is echoed into the suggestion's instruction text.
+_BARE_INTERPRETER_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,63}')
+
+
+class _FileExecutionRefusal(TypedDict):
+    message: str
+    error_code: str
+    next_action: str
+
+
+def _file_phase_hint(result: _CommandRecord) -> str | None:
+    """Hint for a file-lane ``error_phase``, or None for any other phase."""
+    phase = result.get('error_phase')
+    if not isinstance(phase, str) or not phase.startswith('file_'):
+        return None
+    return _FILE_PHASE_HINTS.get(phase, _FILE_PHASE_GENERIC_HINT)
+
+
+def _attach_file_phase_hint(
+    target: MutableMapping[str, JsonValue], source: _CommandRecord | None = None
+) -> None:
+    """Attach the file-lane hint for ``source``'s ``error_phase`` onto ``target``."""
+    hint = _file_phase_hint(target if source is None else source)
+    if hint:
+        target['error_phase_hint'] = hint
 
 
 def _rerun_coordinates(result: _CommandRecord) -> dict[str, str]:
@@ -109,12 +148,6 @@ def _rerun_coordinates(result: _CommandRecord) -> dict[str, str]:
 def _stdin_was_fed(result: _CommandRecord, stdin_fed: bool) -> bool:
     """Whether stdin was fed; some rows withhold data, so the caller's word counts."""
     return stdin_fed or bool(result.get('data'))
-
-
-class _FileExecutionRefusal(TypedDict):
-    message: str
-    error_code: str
-    next_action: str
 
 
 def _use_file_execution_refusal(
@@ -151,40 +184,6 @@ def _attach_use_file_execution(entry: MutableMapping[str, JsonValue]) -> None:
     if refusal := _use_file_execution_refusal(entry):
         entry['error_code'] = refusal['error_code']
         entry['next_action'] = refusal['next_action'] + _ONLY_REFUSED_SERVERS
-
-
-#: Appended to a held shell-lane command's message. The next run of a script
-#: is where the verified-file lane pays off, so this is where it is suggested.
-_FILE_LANE_HINT = (
-    ' If this command runs a script that already exists on the host, run it '
-    "next time with execute_file and read_from_server=true: the file's exact "
-    'bytes are reviewed, and an approver can mark that file standing so an '
-    'unchanged re-run needs no human. This held command stays queued and runs '
-    'if approved: to switch to execute_file now, have a human cancel it in the '
-    'Alpacon console (Commands) first, or the script waits on two approval '
-    'requests. No MCP tool cancels it.'
-)
-
-#: Appended instead of _FILE_LANE_HINT when the server reports that the held
-#: line carries a script body (`script_body_suggestion`).
-_SCRIPT_BODY_HINT = (
-    ' This command line carries a script body. To have the script reviewed by '
-    'its content, move the body into a file and send it with execute_file and '
-    'write_file=true; for code that runs inside a container or pod, put the '
-    'container command and the whole program in one host script (see '
-    '"Multi-step work inside a container" in the using-alpacon skill). An '
-    'approver can then mark that file standing so an unchanged re-run needs no '
-    'human. This held command stays queued and runs if approved: do not '
-    'resubmit it; tell the user, who can cancel it in the Alpacon console '
-    '(Commands) before you send the script. No MCP tool cancels it.'
-)
-
-#: Signals the server may name in `script_body_suggestion`.
-_SCRIPT_BODY_SIGNALS = frozenset({'embedded_script'})
-
-#: A bare interpreter basename such as bash or python3. Kept narrow because it
-#: is echoed into the suggestion's instruction text.
-_BARE_INTERPRETER_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,63}')
 
 
 def _attach_file_execution_suggestion(

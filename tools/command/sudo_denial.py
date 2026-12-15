@@ -123,20 +123,9 @@ _SUDO_HUMAN_APPROVAL_CODES = frozenset(
 )
 
 
-def _sudo_denial_codes(result: _CommandRecord) -> list[str]:
-    """The known sudo denial codes in the output, in the order the calls ran."""
-    output = result.get('result') or ''
-    if not isinstance(output, str):
-        return []
-    return [
-        code
-        for code in _SUDO_DENIAL_LINE_RE.findall(output)
-        if code in _SUDO_DENIAL_HINTS
-    ]
-
-
 #: A self-relative path of plain segments, none starting with '.'.
 _HELD_STATUS_PATH_RE = re.compile(r'(/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+/?')
+
 _HELD_STATUS_PATH_MAX_LENGTH = 256
 
 _HELD_WAIT_HINT = (
@@ -150,17 +139,18 @@ _HELD_WAIT_HINT = (
     'ask the user, and a command re-submitted before the decision never shows it. '
     'approval_request is a reference to give the person, not a place to wait.'
 )
+
 _HELD_EXPIRED_HINT = (
     'The approval deadline ({expires_at}) has passed, so an approval given now '
     'cannot be used. Do not re-submit on your own; ask the user whether to '
     're-submit the command, which may request a new approval.'
 )
+
 _HELD_EXPIRED_NEXT_ACTION = (
     'Do not wait on this approval, since its deadline has passed, and do not '
     're-submit on your own: ask the user whether to re-submit the whole '
     'command, which may request a new approval.'
 )
-
 
 #: The denials that file an approval request a person decides.
 _SUDO_APPROVAL_CODES = frozenset({'SUDO_APPROVAL_REQUIRED', 'SUDO_INTENT_DEVIATION'})
@@ -169,27 +159,32 @@ _HELD_HARD_NOTE = (
     'Another sudo call in this command was denied outright ({code}) and is '
     'denied again on a re-submission, so tell the user before re-submitting.'
 )
+
 _OTHER_DENIAL_NOTE = (
     'Another sudo call in this command was denied with {code}, which a person '
     'must clear first ({hint}); a re-submission before that is denied there '
     'again{spent}, so tell the user before re-submitting.'
 )
+
 _NEWEST_GRANT_NOTE = (
     'This command filed more than one approval ({codes}); category, held and '
     'data.sudo_grant_status follow the newest, so a re-submission after it is '
     'approved can stop on another.'
 )
+
 _CANCELLED_GRANT_HINT = (
     'The approval request is no longer pending, since the requester cancelled '
     'it, so no one can decide it. Do not wait; ask the user whether to '
     're-submit the command, which may request a new approval.'
 )
+
 _UNBOUND_GRANT_HINT = (
     'data.sudo_grant_status no longer tracks this approval: another submission '
     'of the line took it, or another sudo call in the line used its own grant, '
     'so reading this command never reports the decision. Do not re-submit on '
     'your own; ask the user.'
 )
+
 #: What a settled grant means on a later read, when held is already null.
 _SETTLED_GRANT_HINTS = {
     'authorized': (
@@ -209,6 +204,18 @@ _SETTLED_GRANT_HINTS = {
         'new approval.'
     ),
 }
+
+
+def _sudo_denial_codes(result: _CommandRecord) -> list[str]:
+    """The known sudo denial codes in the output, in the order the calls ran."""
+    output = result.get('result') or ''
+    if not isinstance(output, str):
+        return []
+    return [
+        code
+        for code in _SUDO_DENIAL_LINE_RE.findall(output)
+        if code in _SUDO_DENIAL_HINTS
+    ]
 
 
 def _held_reference(value: JsonValue) -> str | None:

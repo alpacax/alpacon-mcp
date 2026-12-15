@@ -19,6 +19,16 @@ DEFAULT_INTERPRETER = '/bin/bash'
 type _CommandRecord = Mapping[str, JsonValue]  # one command row, as read
 
 
+#: Statuses of a command still advancing; only these extend the wait.
+_COMMAND_IN_PROGRESS = frozenset(
+    {'running', 'verifying', 'delivered', 'queued', 'scheduled'}
+)
+
+#: Not 'stuck': the server shows it after 10 minutes without a report, yet the
+#: command may still finish, so reading it as a failure invites a rerun.
+_COMMAND_REFUSED = frozenset({'denied', 'rejected', 'cancelled'})
+
+
 def _requester_fields(
     *,
     username: str | None,
@@ -194,12 +204,3 @@ def _purpose_was_truncated(purpose: str | None) -> bool:
     """Whether trimming to PURPOSE_MAX_LENGTH cut anything, so the caller can
     say the assessor judged words it did not write."""
     return len((purpose or '').strip()) > PURPOSE_MAX_LENGTH
-
-
-#: Statuses of a command still advancing; only these extend the wait.
-_COMMAND_IN_PROGRESS = frozenset(
-    {'running', 'verifying', 'delivered', 'queued', 'scheduled'}
-)
-#: Not 'stuck': the server shows it after 10 minutes without a report, yet the
-#: command may still finish, so reading it as a failure invites a rerun.
-_COMMAND_REFUSED = frozenset({'denied', 'rejected', 'cancelled'})
