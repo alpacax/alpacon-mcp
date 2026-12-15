@@ -45,13 +45,18 @@ FAKES = {
     'timeout': 'shift; exec "$@"',
     'openssl': """case $1 in
 (version) printf '%s\\n' "$OPENSSL_VERSION" ;;
+(list) case $OPENSSL_VERSION in
+  ('OpenSSL 3.'[5-9]*|'OpenSSL '[4-9]*) printf '%s\\n' "${OPENSSL_GROUPS-x25519:X25519MLKEM768}" ;;
+  (*) echo 'list: Unknown option: -tls-groups' >&2; exit 1 ;;
+  esac ;;
 (x509) exec "$REAL_OPENSSL" "$@" ;;
 (s_client) printf '%s\\n' "$*" >> "$OPENSSL_LOG"
   prev=; c=; n=-
   for a; do case $prev in (-connect) c=$a ;; (-servername) n=$a ;; esac; prev=$a; done
   f="$HANDSHAKES/$(printf '%s_%s' "$c" "$n" | tr -c 'A-Za-z0-9._-' '_')"
-  if [ -f "$f" ]; then cat "$f"; else echo 'connect:errno=111'; exit 1; fi ;;
+  if [ -f "$f" ]; then cat "$f"; exit "${S_CLIENT_EXIT:-0}"; else echo 'connect:errno=111'; exit 1; fi ;;
 esac""",
+    'ip': 'printf \'%s\\n\' "$IP_ADDR"',
     'ssh': '[ "$1" != -V ] || printf \'%s\\n\' "$SSH_V" >&2',
     'sshd': '[ -z "$SSHD_ERR" ] || { printf \'%s\\n\' "$SSHD_ERR" >&2; exit 1; }; printf \'%s\\n\' "$SSHD_OUT"',
 }
@@ -171,6 +176,11 @@ def _check(
         tmp_path / 'bin',
         **{
             'SS_OUT': SS_HEADER,
+            'IP_ADDR': (
+                '1: lo    inet 127.0.0.1/8 scope host lo\n'
+                '2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global eth0\n'
+                '2: eth0    inet6 fe80::1/64 scope link'
+            ),
             'OPENSSL_VERSION': 'OpenSSL 3.5.1 1 Jul 2025 (Library: OpenSSL 3.5.1)',
             'REAL_OPENSSL': str(REAL_OPENSSL),
             'HANDSHAKES': str(served),
@@ -356,6 +366,23 @@ class TestTls:
         assert keys['unknowns'] == 'tls:443:untestable'
         assert 'group=x?hybrid=yes hybrid=untestable' in _row(rows, 'tls src=tls ')
 
+    def test_a_pem_marker_in_a_served_name_does_not_shift_the_chain(
+        self, tmp_path: Path, shell: str
+    ):
+        served = _served(_chain('P-256', 'RSA'), HYBRID).replace(
+            ' 0 s:CN=x', ' 0 s:CN=-----BEGIN CERTIFICATE-----'
+        )
+
+        keys, rows, _ = _check(
+            tmp_path, shell, {('127.0.0.1:443', '-'): served}, SS_OUT=_ss(NGINX)
+        )
+
+        assert keys['findings'] == 'server_key:tls:443'
+        assert 'role=leaf key=EC bits=256 curve=P-256 flag=yes' in _row(
+            rows, 'cert src=tls addr=127.0.0.1 port=443 name=- index=0 '
+        )
+        assert not [row for row in rows if ' index=2 ' in row]
+
     @pytest.mark.parametrize(
         ('version', 'mlkem'),
         [
@@ -373,6 +400,22 @@ class TestTls:
 
         name, number = version.split()[:2]
         assert f'openssl name={name} version={number} mlkem={mlkem}' in rows
+
+    def test_a_build_without_the_hybrid_group_leaves_it_untestable(
+        self, tmp_path: Path, shell: str
+    ):
+        keys, rows, calls = _check(
+            tmp_path,
+            shell,
+            {('127.0.0.1:443', '-'): _served(_chain('RSA', 'RSA'), X25519)},
+            SS_OUT=_ss(NGINX),
+            OPENSSL_GROUPS='secp256r1:x25519',
+        )
+
+        assert 'openssl name=OpenSSL version=3.5.1 mlkem=no' in rows
+        assert keys['verdict'] == 'unknown'
+        assert keys['unknowns'] == 'tls:443:untestable'
+        assert calls == ['s_client -connect 127.0.0.1:443 -showcerts']
 
     def test_probes_every_listener_beyond_loopback_once_per_address(
         self, tmp_path: Path, shell: str
@@ -418,6 +461,23 @@ class TestTls:
 
         assert [call.split()[2] for call in calls] == ['10.0.0.5:443']
 
+    def test_an_address_ip_does_not_list_is_unknown(self, tmp_path: Path, shell: str):
+        keys, rows, calls = _check(
+            tmp_path,
+            shell,
+            SS_OUT=_ss(
+                'LISTEN 0 511 10.0.0.9:443 0.0.0.0:* users:(("nginx",pid=1200,fd=6))',
+                'LISTEN 0 511 [fe80::1%eth0]:8443 [::]:*',
+            ),
+        )
+
+        assert [call.split()[2] for call in calls] == ['[fe80::1%eth0]:8443']
+        assert (
+            'tls addr=10.0.0.9 port=443 result=unverified_address process=nginx'
+        ) in rows
+        assert keys['verdict'] == 'unknown'
+        assert keys['unknowns'] == 'tls:443:unverified_address'
+
     def test_a_listed_port_without_a_handshake_is_unknown(
         self, tmp_path: Path, shell: str
     ):
@@ -456,6 +516,21 @@ class TestTls:
         assert keys['unknowns'] == 'tls:443:refused'
         assert (
             'tls src=tls addr=127.0.0.1 port=443 name=- result=refused process=ngi?cnx'
+        ) in rows
+
+    def test_a_handshake_that_times_out_is_unknown(self, tmp_path: Path, shell: str):
+        keys, rows, _ = _check(
+            tmp_path,
+            shell,
+            {('127.0.0.1:443', '-'): ''},
+            SS_OUT=_ss(NGINX),
+            S_CLIENT_EXIT='124',
+        )
+
+        assert keys['verdict'] == 'unknown'
+        assert keys['unknowns'] == 'tls:443:timeout'
+        assert (
+            'tls src=tls addr=127.0.0.1 port=443 name=- result=timeout process=nginx'
         ) in rows
 
     def test_probes_each_named_site_with_its_server_name(
@@ -591,6 +666,33 @@ class TestSsh:
         assert not [row for row in rows if 'ssh_host_ecdsa_key' in row]
         assert keys['unknowns'] == f'ssh_key:{etc}/ssh_host_ed25519_key.pub'
 
+    def test_reads_a_host_key_whose_pub_file_is_missing(
+        self, tmp_path: Path, shell: str
+    ):
+        etc = tmp_path / 'etc-ssh'
+        etc.mkdir()
+        private = etc / 'ssh_host_ed25519_key'
+        private.write_bytes(
+            _key('ED25519').private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.OpenSSH,
+                serialization.NoEncryption(),
+            )
+        )
+        private.chmod(0o600)
+
+        keys, rows, _ = _check(
+            tmp_path,
+            shell,
+            SSHD_OUT=f'kexalgorithms mlkem768x25519-sha256\nhostkey {private}',
+        )
+
+        assert keys['findings'] == 'server_key:ssh:ED25519'
+        assert keys['unknowns'] == ''
+        assert 'type=ED25519 bits=256 flag=yes' in _row(
+            rows, f'ssh_key use=host path={private}.pub '
+        )
+
     def test_without_root_sshd_fails_and_host_keys_come_from_etc_ssh(
         self, tmp_path: Path, shell: str
     ):
@@ -669,6 +771,17 @@ class TestCaFiles:
             rows, f'cert src=file path={ca}/issued.pem index=0 '
         )
         assert not [row for row in rows if 'root.key' in row]
+
+    def test_reads_hidden_files_in_a_ca_directory(self, tmp_path: Path, shell: str):
+        ca = tmp_path / 'ca'
+        ca.mkdir()
+        (ca / '.root.pem').write_text(_cert('Root', 'P-256', 'Root', 'P-256', ca=True))
+
+        keys, rows, _ = _check(tmp_path, shell, ca_paths=str(ca))
+
+        assert keys['findings'] == f'ca_key:file:{ca}/.root.pem'
+        assert keys['unknowns'] == ''
+        assert f'ca_dir path={ca} result=read files=1 unreadable=0' in rows
 
     def test_a_self_signed_root_without_basic_constraints_is_a_ca_key(
         self, tmp_path: Path, shell: str
@@ -819,6 +932,22 @@ class TestCaFiles:
 
         assert keys['unknowns'] == f'ca_dir:{locked}'
         assert f'ca_dir path={locked} result=unreadable' in rows
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason='root reads a mode-000 file')
+    def test_a_ca_directory_with_an_unreadable_file_is_unknown(
+        self, locked: Path, tmp_path: Path, shell: str
+    ):
+        locked.mkdir()
+        (locked / 'a.pem').write_text(_cert('Root', 'RSA', 'Root', 'RSA', ca=True))
+        hidden = locked / 'b.pem'
+        hidden.write_text(_cert('Root', 'P-256', 'Root', 'P-256', ca=True))
+        hidden.chmod(0)
+
+        keys, rows, _ = _check(tmp_path, shell, ca_paths=str(locked))
+
+        assert keys['verdict'] == 'unknown'
+        assert keys['unknowns'] == f'ca_dir:{locked}'
+        assert f'ca_dir path={locked} result=read files=1 unreadable=1' in rows
 
     def test_ranks_ca_keys_before_server_keys_before_key_exchange(
         self, tmp_path: Path, shell: str
