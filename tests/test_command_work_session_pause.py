@@ -107,7 +107,7 @@ class TestWorkSessionPause:
             'work_session_id': 'ws-1',
             **fields,
         }
-        with patch('tools.command_tools._get_command_result', return_value=row):
+        with patch('tools.command.results._get_command_result', return_value=row):
             return await check_command_status(
                 command_id='cmd-p1', workspace='testworkspace', region='ap1'
             )

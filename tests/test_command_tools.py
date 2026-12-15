@@ -1705,7 +1705,7 @@ class TestCheckCommandStatus:
     @staticmethod
     async def _check(row: object) -> tuple[ToolResponse, MagicMock]:
         with patch(
-            'tools.command_tools._get_command_result', return_value=row
+            'tools.command.results._get_command_result', return_value=row
         ) as mock_poll:
             result = await check_command_status(
                 command_id='cmd-s1', workspace='testworkspace', region='ap1'
@@ -2129,7 +2129,7 @@ class TestAssigneeLane:
 
     @staticmethod
     async def _check(row: dict[str, object]) -> ToolResponse:
-        with patch('tools.command_tools._get_command_result', return_value=row):
+        with patch('tools.command.results._get_command_result', return_value=row):
             return await check_command_status(
                 command_id='cmd-a1', workspace='testworkspace', region='ap1'
             )

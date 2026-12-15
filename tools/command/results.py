@@ -615,3 +615,74 @@ async def _poll_command_result(
         workspace=workspace,
         **echo,
     )
+
+
+async def _command_status_response(
+    command_id: str, region: str, workspace: str, token: str | None
+) -> ToolResponse:
+    """Read one command's row once and report it as check_command_status does."""
+    result = await _get_command_result(
+        command_id=command_id,
+        region=region,
+        workspace=workspace,
+        token=token,
+    )
+
+    if err := unwrap_http_result(
+        result,
+        default_message='Failed to check command status',
+        command_id=command_id,
+        region=region,
+        workspace=workspace,
+    ):
+        return err
+
+    if not isinstance(result, dict):
+        return error_response(
+            f'Unexpected response format: {type(result).__name__}',
+            command_id=command_id,
+            region=region,
+            workspace=workspace,
+        )
+
+    # The caller knows neither the server nor the line, and cannot say whether
+    # it fed stdin, so this reads the row as state_command_purpose does.
+    if (
+        settled := await _settled_response(
+            result,
+            command_id=command_id,
+            region=region,
+            workspace=workspace,
+            echo={},
+            stdin_fed=False,
+            token=token,
+        )
+    ) is not None:
+        return settled
+
+    status = result.get('status')
+    if status == 'stuck':
+        message = (
+            'The agent has not reported this command for over 10 minutes; it may '
+            f'still finish. Check again later. {DO_NOT_RESUBMIT}: a resubmission '
+            'runs it again.'
+        )
+    elif isinstance(status, str) and status in _COMMAND_IN_PROGRESS:
+        message = f'Command still {status}; check again shortly.'
+    else:
+        message = (
+            f'Command status {status!r} is not one this tool recognizes, and the '
+            'command has reported no result yet; check again shortly.'
+        )
+    response = success_response(
+        message=message,
+        data=result,
+        next_action=_CHECK_AGAIN,
+        command_id=command_id,
+        region=region,
+        workspace=workspace,
+    )
+    await _attach_work_session_pause(
+        response, result, region=region, workspace=workspace, token=token
+    )
+    return response

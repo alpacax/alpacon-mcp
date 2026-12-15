@@ -508,7 +508,7 @@ class TestHeldCommandSuggestsTheFileLane:
             'handled_at': None,
             'script_body_suggestion': {'signal': 'embedded_script'},
         }
-        with patch('tools.command_tools._get_command_result', return_value=row):
+        with patch('tools.command.results._get_command_result', return_value=row):
             result = await check_command_status(
                 command_id='cmd-910', workspace='testworkspace', region='ap1'
             )
