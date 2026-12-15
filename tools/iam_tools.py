@@ -265,7 +265,6 @@ async def list_iam_groups(
         region: Region (ap1, us1). Auto-detected if not provided
         page: Page number for pagination (optional)
         page_size: Number of groups per page (optional)
-        name: Filter by exact group name (optional)
 
     Returns:
         IAM groups list response
