@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - ACL create, update, and bulk add now report a queued service token change as `pending_approval` with `category: "ACL_CHANGE_PENDING"`, `approval_request_id`, and optional `review_url` (#540). Clients should follow `next_action` and verify the result after a person approves it in the Alpacon web console. HTTP 400 refusals with `service_token_expired` or `service_token_update_pending` include recovery guidance in `message`.
+- `get_registration_guide` now sends the token id as `registration_token`, the field the server reads; it sent `token`, which the server ignored, so the guide never checked the token (#537). A token id the caller may not reference now returns 400 `token_not_owned`, and an unknown id returns 400 `invalid_input`, instead of a guide. The response shape is unchanged.
 
 ## [1.30.2] - 2026-12-08
 
