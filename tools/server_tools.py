@@ -791,7 +791,7 @@ async def get_registration_guide(
 
     data: dict[str, object] = {
         'platform': platform,
-        'token': token_id,
+        'registration_token': token_id,
         **exclude_none(server_name=server_name),
     }
 

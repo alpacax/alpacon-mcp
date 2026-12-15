@@ -1122,7 +1122,7 @@ class TestCreateRegistrationToken:
         self, mock_http_client, mock_token_manager
     ):
         """Creates a registration token with required name."""
-        created_token = {'id': 'tok-123', 'name': 'my-token', 'token': 'abc123xyz'}
+        created_token = {'id': 'tok-123', 'name': 'my-token', 'key': 'abc123xyz'}
         mock_http_client.post.return_value = created_token
 
         result = await create_registration_token(
@@ -1247,7 +1247,8 @@ class TestGetRegistrationGuide:
         """Returns installation guide for the specified platform and token."""
         guide = {
             'platform': 'debian',
-            'commands': ['curl -s https://install.sh | bash'],
+            'install_commands': ['curl -s https://install.sh | bash'],
+            'register_command': "sudo alpamon register --token '<REGISTRATION_TOKEN>'",
         }
         mock_http_client.post.return_value = guide
 
@@ -1267,7 +1268,7 @@ class TestGetRegistrationGuide:
             token='test-token',
             data={
                 'platform': 'debian',
-                'token': REGISTRATION_TOKEN_ID,
+                'registration_token': REGISTRATION_TOKEN_ID,
             },
             params={'response_type': 'json'},
         )
@@ -1277,7 +1278,10 @@ class TestGetRegistrationGuide:
         self, mock_http_client, mock_token_manager
     ):
         """Includes server_name in POST body when provided."""
-        mock_http_client.post.return_value = {'platform': 'rhel', 'commands': []}
+        mock_http_client.post.return_value = {
+            'platform': 'rhel',
+            'install_commands': [],
+        }
 
         await get_registration_guide(
             workspace='testworkspace',
@@ -1294,7 +1298,7 @@ class TestGetRegistrationGuide:
             token='test-token',
             data={
                 'platform': 'rhel',
-                'token': REGISTRATION_TOKEN_ID,
+                'registration_token': REGISTRATION_TOKEN_ID,
                 'server_name': 'my-new-server',
             },
             params={'response_type': 'json'},
@@ -1339,7 +1343,10 @@ class TestGetRegistrationGuide:
         self, mock_http_client, mock_token_manager
     ):
         """Passes the suse platform through to the API."""
-        mock_http_client.post.return_value = {'platform': 'suse', 'commands': []}
+        mock_http_client.post.return_value = {
+            'platform': 'suse',
+            'install_commands': [],
+        }
 
         result = await get_registration_guide(
             workspace='testworkspace',
@@ -1357,7 +1364,7 @@ class TestGetRegistrationGuide:
             token='test-token',
             data={
                 'platform': 'suse',
-                'token': REGISTRATION_TOKEN_ID,
+                'registration_token': REGISTRATION_TOKEN_ID,
             },
             params={'response_type': 'json'},
         )
