@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `create_registration_token` accepts `allowed_groups`, the IAM group UUIDs that servers registered with the token join, so a workspace member who is not an admin can create a token by naming a group they may assign (#549). `list_iam_groups` accepts `name`, an exact-match filter for finding that group's id. Both arguments are optional and the response shapes are unchanged, so a client parsing them has nothing new to handle.
+- `create_registration_token` accepts `allowed_groups`, the IAM group UUIDs that servers registered with the token join, so a workspace member who is not an admin can create a token by naming a group they may assign that also lets them reach the new servers (#549). `list_iam_groups` accepts `name`, an exact-match filter for finding that group's id; a blank name is refused locally. Both arguments are optional and the response shapes are unchanged, so a client parsing them has nothing new to handle.
 
 ### Removed
 

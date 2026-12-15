@@ -20,7 +20,9 @@ GROUP_NAME_PATTERN = re.compile(r'^[a-z0-9_-]+$')
 _GROUP_NAME_DESCRIPTION = (
     'Group name: lowercase letters, digits, hyphens, and underscores only.'
 )
-_GROUP_FILTER_DESCRIPTION = 'Exact group name to look up; omit it to list every group.'
+_GROUP_FILTER_DESCRIPTION = (
+    'Exact group name to look up; omit it to list every group. A blank name is refused.'
+)
 _MEMBERSHIP_GROUP_DESCRIPTION = 'Filter by group ID to list the members of one group.'
 _ROLE_DESCRIPTION = 'member, manager or owner; default member.'
 _SERVICE_TYPE_DESCRIPTION = (
@@ -270,6 +272,10 @@ async def list_iam_groups(
         IAM groups list response
     """
     token = kwargs.get('token')
+
+    # The server ignores a blank name and lists every group.
+    if name is not None and not name.strip():
+        return format_validation_error('name', name, 'Use a nonblank group name.')
 
     params = build_list_params(page=page, page_size=page_size, name=name)
 

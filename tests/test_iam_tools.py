@@ -304,6 +304,17 @@ class TestIAMGroupsManagement:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('blank_name', ['', '   '])
+    async def test_list_iam_groups_refuses_a_blank_name_without_a_request(
+        self, mock_http_client, mock_token_manager, blank_name
+    ):
+        result = await list_iam_groups(workspace='testworkspace', name=blank_name)
+
+        assert result['status'] == 'error'
+        assert "'name'" in result['message']
+        mock_http_client.get.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_create_iam_group_success(self, mock_http_client, mock_token_manager):
         group_data = {
             'id': GROUP_ID,

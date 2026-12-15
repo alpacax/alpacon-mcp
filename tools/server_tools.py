@@ -45,7 +45,9 @@ _ALLOWED_GROUPS_DESCRIPTION = (
     'IAM group UUIDs that servers registered with the token join. A non-admin must '
     'name at least one group they may assign: list_iam_groups gives the ids, in '
     'rows whose `permissions.update` is true; read every page before deciding '
-    'that none or only one qualifies. If list_iam_groups is refused with '
+    'that none or only one qualifies. At least one named group must also let them '
+    'reach the new servers; on `registration_token_no_access_path`, ask the user '
+    'for a group that meets both conditions. If list_iam_groups is refused with '
     '`api_token_scope_missing`, ask the user for the group UUID. Without a group, '
     'which only an admin may choose, those servers are reachable by admins only.'
 )
