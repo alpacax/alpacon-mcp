@@ -1144,8 +1144,11 @@ class TestUnwrapHttpResultRefusalFields:
         assert out['message'] == f'HTTP 405. {server_hint}'
         assert COMMAND_ACL_MOVED_HINT not in out['message']
 
-    def test_server_hint_outranks_the_stdio_code_hint(self, monkeypatch):
+    def test_server_hint_outranks_the_stdio_code_hint(
+        self, monkeypatch, ledger_tool_selection
+    ):
         monkeypatch.setenv('ALPACON_MCP_TRANSPORT', 'stdio')
+        ledger_tool_selection(True)
 
         out = _unwrap_error(
             _refusal(
@@ -1160,8 +1163,11 @@ class TestUnwrapHttpResultRefusalFields:
         assert out['message'] == 'HTTP 405. Ask.'
         assert COMMAND_ACL_MOVED_STDIO_HINT not in out['message']
 
-    def test_stdio_code_hint_outranks_the_gate_hint(self, monkeypatch):
+    def test_stdio_code_hint_outranks_the_gate_hint(
+        self, monkeypatch, ledger_tool_selection
+    ):
         monkeypatch.setenv('ALPACON_MCP_TRANSPORT', 'stdio')
+        ledger_tool_selection(True)
 
         out = _unwrap_error(
             _refusal(

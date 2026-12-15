@@ -746,8 +746,9 @@ class TestPathIdentifierValidation:
         tools_dir = Path(__file__).resolve().parent.parent / 'tools'
         unchecked: set[str] = set()
 
-        for module in sorted(tools_dir.glob('*.py')):
+        for module in sorted(tools_dir.rglob('*.py')):
             tree = ast.parse(module.read_text(encoding='utf-8'), str(module))
+            module_path = module.relative_to(tools_dir).as_posix()
 
             # Anything assigned at module level, or a string imported from utils, is
             # fixed at import, so it is never a value the client sent. Only the
@@ -774,8 +775,8 @@ class TestPathIdentifierValidation:
                         if resolved is not None:
                             constants[target.id] = resolved
 
-            def report(what, module=module, unchecked=unchecked):
-                unchecked.add(f'{module.name}: {what}')
+            def report(what, module_path=module_path, unchecked=unchecked):
+                unchecked.add(f'{module_path}: {what}')
 
             def check_name(node, report=report, module_names=module_names):
                 name = root_name(node)
@@ -810,7 +811,7 @@ class TestPathIdentifierValidation:
                         for arg in value.args:
                             check_name(arg)
                     elif (
-                        f'{module.name}: {ast.unparse(value)}' in self.ENDPOINT_CHOICES
+                        f'{module_path}: {ast.unparse(value)}' in self.ENDPOINT_CHOICES
                     ):
                         continue
                     else:
@@ -828,7 +829,7 @@ class TestPathIdentifierValidation:
         tools_dir = Path(__file__).resolve().parent.parent / 'tools'
         declared = set()
 
-        for module in sorted(tools_dir.glob('*.py')):
+        for module in sorted(tools_dir.rglob('*.py')):
             tree = ast.parse(module.read_text(encoding='utf-8'), str(module))
             for node in ast.walk(tree):
                 if not isinstance(node, ast.AsyncFunctionDef | ast.FunctionDef):

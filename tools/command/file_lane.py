@@ -1,0 +1,275 @@
+"""Verified-file execution guidance for command results."""
+
+import re
+from collections.abc import MutableMapping
+from typing import TypedDict
+
+from tools.command.submission import _CommandRecord
+from utils.error_handler import validate_file_path
+from utils.types import JsonValue, ToolResponse
+
+#: What a finished file-lane command's ``error_phase`` means (ADR 0053). The
+#: agent refuses with exit 1 and a ``CODE: diagnostic`` line, and the server
+#: surfaces the code as one of these phases, so a caller can tell a refusal from
+#: the script's own exit 1. Keyed by the server's closed set of phases.
+_FILE_PHASE_HINTS: dict[str, str] = {
+    'file_hash_mismatch': (
+        'The file on the host changed after it was verified, so the agent '
+        'refused to run it. Re-run execute_file so the current file is '
+        'verified again; a standing approval only covers the unchanged file.'
+    ),
+    'file_payload_invalid': (
+        'The agent could not read the file execution request it was sent. '
+        'Re-run execute_file; if it fails the same way, the agent and server '
+        'versions may not match, so upgrade the agent (upgrade_agent).'
+    ),
+    'file_open_failed': (
+        'The agent could not open the file on the host. Check that the path '
+        'exists, is a regular file, and is readable by the account the command '
+        'runs as, then re-run execute_file.'
+    ),
+    'file_exec_unsupported': (
+        'This agent cannot run verified file executions. Upgrade the agent '
+        '(upgrade_agent), or run the work through execute_command instead. '
+        'Retrying as-is fails the same way.'
+    ),
+    'file_too_large': (
+        'The file on the host is over the size the agent will verify. Split the '
+        'script, or move bulk data out of the entrypoint into a file it reads.'
+    ),
+}
+
+#: Any other ``file_*`` phase, such as one a newer server adds, still says it
+#: came from the file lane rather than leaving the caller with a bare code.
+_FILE_PHASE_GENERIC_HINT = (
+    'The agent refused this file execution before running it. Check that the '
+    'file on the host is unchanged, then re-run execute_file; if it fails the '
+    'same way, report the error_phase value.'
+)
+
+
+#: Set on the command row after verification, not returned as a submit-time 4xx.
+USE_FILE_EXECUTION = 'use_file_execution'
+
+_USE_FILE_EXECUTION_HINT = (
+    'The server refused this command because its line carries a script body. '
+    'Run the script as a verified file with execute_file instead. The refused '
+    'command did not run, so nothing needs cancelling.'
+)
+
+#: execute_file has no stdin, so data fed to the refused line cannot follow.
+_STDIN_NOT_CARRIED = (
+    ' execute_file takes no stdin, so the data this command was fed has to '
+    'move into the script.'
+)
+
+#: Refusal is per server command and the file lane needs every target to
+#: support it, so resubmitting a whole fleet batch can fail with
+#: file_exec_unsupported_agent on a server that was never refused.
+_ONLY_REFUSED_SERVERS = (
+    ' Rerun only this refused server; do not resubmit the original target set.'
+)
+
+#: Appended to a held shell-lane command's message. The next run of a script
+#: is where the verified-file lane pays off, so this is where it is suggested.
+_FILE_LANE_HINT = (
+    ' If this command runs a script that already exists on the host, run it '
+    "next time with execute_file and read_from_server=true: the file's exact "
+    'bytes are reviewed, and an approver can mark that file standing so an '
+    'unchanged re-run needs no human. This held command stays queued and runs '
+    'if approved: to switch to execute_file now, have a human cancel it in the '
+    'Alpacon console (Commands) first, or the script waits on two approval '
+    'requests. No MCP tool cancels it.'
+)
+
+#: Appended instead of _FILE_LANE_HINT when the server reports that the held
+#: line carries a script body (`script_body_suggestion`).
+_SCRIPT_BODY_HINT = (
+    ' This command line carries a script body. To have the script reviewed by '
+    'its content, move the body into a file and send it with execute_file and '
+    'write_file=true; for code that runs inside a container or pod, put the '
+    'container command and the whole program in one host script (see '
+    '"Multi-step work inside a container" in the using-alpacon skill). An '
+    'approver can then mark that file standing so an unchanged re-run needs no '
+    'human. This held command stays queued and runs if approved: do not '
+    'resubmit it; tell the user, who can cancel it in the Alpacon console '
+    '(Commands) before you send the script. No MCP tool cancels it.'
+)
+
+#: Signals the server may name in `script_body_suggestion`.
+_SCRIPT_BODY_SIGNALS = frozenset({'embedded_script'})
+
+#: A bare interpreter basename such as bash or python3. Kept narrow because it
+#: is echoed into the suggestion's instruction text.
+_BARE_INTERPRETER_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,63}')
+
+
+class _FileExecutionRefusal(TypedDict):
+    message: str
+    error_code: str
+    next_action: str
+
+
+def _file_phase_hint(result: _CommandRecord) -> str | None:
+    """Hint for a file-lane ``error_phase``, or None for any other phase."""
+    phase = result.get('error_phase')
+    if not isinstance(phase, str) or not phase.startswith('file_'):
+        return None
+    return _FILE_PHASE_HINTS.get(phase, _FILE_PHASE_GENERIC_HINT)
+
+
+def _attach_file_phase_hint(
+    target: MutableMapping[str, JsonValue], source: _CommandRecord | None = None
+) -> None:
+    """Attach the file-lane hint for ``source``'s ``error_phase`` onto ``target``."""
+    hint = _file_phase_hint(target if source is None else source)
+    if hint:
+        target['error_phase_hint'] = hint
+
+
+def _rerun_coordinates(result: _CommandRecord) -> dict[str, str]:
+    """The polled row's server, account and Work Session as tool arguments; a
+    rerun must keep them or it submits a run the server never saw."""
+    server = result.get('server')
+    work_session = result.get('work_session')
+    groupname = result.get('groupname')
+    candidates = (
+        ('server_id', server.get('id') if isinstance(server, dict) else server),
+        ('username', result.get('username')),
+        ('groupname', groupname),
+        (
+            'work_session_id',
+            work_session.get('id') if isinstance(work_session, dict) else work_session,
+        ),
+    )
+    return {key: value for key, value in candidates if isinstance(value, str) and value}
+
+
+def _stdin_was_fed(result: _CommandRecord, stdin_fed: bool) -> bool:
+    """Whether stdin was fed; some rows withhold data, so the caller's word counts."""
+    return stdin_fed or bool(result.get('data'))
+
+
+def _use_file_execution_refusal(
+    result: _CommandRecord, stdin_fed: bool = False
+) -> _FileExecutionRefusal | None:
+    """The message, error_code and next_action for a use_file_execution
+    refusal, or None."""
+    if result.get('rejection_cause') != USE_FILE_EXECUTION:
+        return None
+    guidance = result.get('result')
+    message = _USE_FILE_EXECUTION_HINT
+    if isinstance(guidance, str) and guidance.strip():
+        message = f'{guidance.strip()} {message}'
+    where = ', '.join(
+        f'{key}={value}' for key, value in _rerun_coordinates(result).items()
+    )
+    stdin = _STDIN_NOT_CARRIED if _stdin_was_fed(result, stdin_fed) else ''
+    return {
+        'message': message,
+        'error_code': USE_FILE_EXECUTION,
+        'next_action': (
+            'call execute_file with the script as content and write_file=true, '
+            'which writes it to an absolute path on the host and runs it in one '
+            'call, on the same server and account'
+            f'{f" ({where})" if where else ""}. Set interpreter to the absolute '
+            'path of the interpreter the refused line invoked (such as '
+            '/usr/bin/python3 for a python3 -c body); it defaults to /bin/bash.'
+            f'{stdin}'
+        ),
+    }
+
+
+def _attach_use_file_execution(entry: MutableMapping[str, JsonValue]) -> None:
+    if refusal := _use_file_execution_refusal(entry):
+        entry['error_code'] = refusal['error_code']
+        entry['next_action'] = refusal['next_action'] + _ONLY_REFUSED_SERVERS
+
+
+def _attach_file_execution_suggestion(
+    response: ToolResponse,
+    result: _CommandRecord,
+    *,
+    server_id: str,
+    workspace: str,
+    region: str,
+    shell_lane: bool,
+    stdin_fed: bool = False,
+) -> None:
+    """Point a held shell-lane command at execute_file: read_from_server for a
+    script path, write_file for a script body the server reported; a malformed
+    `file_execution_suggestion` is dropped whole."""
+    suggestion = result.get('file_execution_suggestion')
+    if not isinstance(suggestion, dict):
+        suggestion = {}
+    path = suggestion.get('path')
+    interpreter = suggestion.get('interpreter')
+    interpreter_name = suggestion.get('interpreter_name')
+    # Only an absent or null field takes the default; a falsy value of the
+    # wrong type, such as "" or false, must fail the check below.
+    args = suggestion.get('args')
+    if args is None:
+        args = []
+    # Exactly one of the two names the interpreter: an absolute path, or a
+    # bare basename the caller still has to resolve on the host.
+    if interpreter_name is None:
+        interpreter_ok = isinstance(interpreter, str) and validate_file_path(
+            interpreter
+        )
+    else:
+        interpreter_ok = interpreter is None and (
+            isinstance(interpreter_name, str)
+            and _BARE_INTERPRETER_RE.fullmatch(interpreter_name) is not None
+        )
+    well_formed = (
+        isinstance(path, str)
+        and validate_file_path(path)
+        and interpreter_ok
+        and isinstance(args, list)
+        and all(isinstance(a, str) for a in args)
+    )
+    # A script-path suggestion is the more specific form, so it wins. A run
+    # fed stdin cannot move to execute_file, which has none.
+    body = result.get('script_body_suggestion')
+    signal = body.get('signal') if isinstance(body, dict) else None
+    if (
+        not well_formed
+        and isinstance(signal, str)
+        and signal in _SCRIPT_BODY_SIGNALS
+        and not _stdin_was_fed(result, stdin_fed)
+    ):
+        response['message'] += _SCRIPT_BODY_HINT
+        response['script_body_suggestion'] = {'signal': signal}
+        return
+    if shell_lane or well_formed:
+        response['message'] += _FILE_LANE_HINT
+    # execute_file has no stdin, so a run fed data cannot be suggested as one.
+    if not well_formed or _stdin_was_fed(result, stdin_fed):
+        return
+    # The rest of the call comes off the polled row, so a caller that did not
+    # submit the command (state_command_purpose) still suggests the run held.
+    coordinates = _rerun_coordinates(result)
+    arguments: dict[str, object] = {
+        'server_id': server_id or coordinates.get('server_id'),
+        'path': path,
+        'interpreter': interpreter,
+        'args': args,
+        'read_from_server': True,
+        'workspace': workspace,
+        'region': region,
+    }
+    arguments.update(
+        (key, value) for key, value in coordinates.items() if key != 'server_id'
+    )
+    call: dict[str, object] = {'tool': 'execute_file', 'arguments': arguments}
+    if interpreter is None:
+        call['interpreter_name'] = interpreter_name
+        call['instruction'] = (
+            f'The held line names {interpreter_name} without a path. Set '
+            f'arguments.interpreter to the absolute path of {interpreter_name} '
+            f"on the host (for example, run 'command -v {interpreter_name}' "
+            'there) before calling execute_file. Until a human cancels the '
+            'held command in the Alpacon console (Commands), it stays queued, '
+            'and calling execute_file files a second approval request.'
+        )
+    response['execute_file_suggestion'] = call

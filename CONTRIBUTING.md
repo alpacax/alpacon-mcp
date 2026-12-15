@@ -136,6 +136,9 @@ test(metrics): add integration tests for CPU metrics
 # Run all tests
 python -m pytest
 
+# Run all tests in parallel (pytest-xdist), faster
+python -m pytest -n auto
+
 # Run with coverage
 python -m pytest --cov=. --cov-report=html
 

@@ -357,20 +357,41 @@ ENABLED_EXTENSIONS_REFUSAL_HINTS: dict[str, str] = {
     ),
 }
 
+COMMAND_PREAPPROVAL_HANDOFF = (
+    'For a service token, ask a Command ACL admin to add or re-enable the command under Pre-approved '
+    "commands on the service token's page in the web console. Give them the "
+    'exact command pattern, service token, servers, and system account. '
+    "For a personal API token, follow the workspace's command approval policy."
+)
+COMMAND_ACL_REVOKE_HANDOFF = (
+    'For a service token entry, ask a Command ACL admin to revoke the entry under Pre-approved commands '
+    "on the service token's page in the web console."
+)
+LEGACY_COMMAND_ACL_REVOKE = 'To revoke an older personal API token entry, call revoke_ledger_entry with the ledger entry ID.'
+_LEGACY_COMMAND_ACL_REVOKE_OTHER_SERVER = (
+    'To revoke an older personal API token entry, use an MCP server with the ledger tools enabled '
+    'and call revoke_ledger_entry with the ledger entry ID there.'
+)
+
+
+def command_acl_revoke_handoff(ledger_selected: bool) -> str:
+    """Give the revocation path for each token type."""
+    legacy = (
+        LEGACY_COMMAND_ACL_REVOKE
+        if ledger_selected
+        else _LEGACY_COMMAND_ACL_REVOKE_OTHER_SERVER
+    )
+    return f'{COMMAND_ACL_REVOKE_HANDOFF} {legacy}'
+
+
 #: 405 on every command-ACL write once the server moved command pre-approvals
-#: to the ledger. Only a server that registers the ledger tools names them;
-#: every transport gets the web console.
+#: to the ledger. The service-token console handoff works on every transport.
 COMMAND_ACL_MOVED_HINT = (
     'Command ACLs are now managed on the command pre-approval ledger, so this '
-    'endpoint no longer accepts writes. A Command ACL admin can issue or revoke '
-    "the entry under Pre-approved commands on the service token's page in the "
-    'web console; a personal API token has no command list on the ledger. Do '
-    'not retry this call.'
+    f'endpoint no longer accepts writes. {COMMAND_PREAPPROVAL_HANDOFF} '
+    'Do not retry this call.'
 )
-COMMAND_ACL_MOVED_STDIO_HINT = (
-    f'{COMMAND_ACL_MOVED_HINT} On this server issue_ledger_entries and '
-    'revoke_ledger_entry do the same.'
-)
+COMMAND_ACL_MOVED_STDIO_HINT = f'{COMMAND_ACL_MOVED_HINT} {LEGACY_COMMAND_ACL_REVOKE}'
 
 COMMAND_ENV_REFUSAL_HINTS: dict[str, str] = {
     'command_dangerous_env': (
@@ -427,9 +448,7 @@ REFUSAL_GATE_HINT: dict[str, str] = {
         'access; list_servers shows the servers you can reach.'
     ),
     'command_acl': (
-        'No command pre-approval admits this. A Command ACL admin grants it under '
-        "Pre-approved commands on the service token's page in the web console; "
-        'you cannot grant it yourself.'
+        f'No command pre-approval admits this. {COMMAND_PREAPPROVAL_HANDOFF}'
     ),
     'file_acl': (
         'No file transfer rule on the token covers this path, account and action. '
@@ -501,15 +520,9 @@ def refusal_hint(gate: object, missing: object) -> str | None:
     return REFUSAL_GATE_HINT.get(gate) if isinstance(gate, str) else None
 
 
-# Replaces an _ERROR_CODE_HINT entry on a server that registers the tools these
-# name: stdio, or remote mode with the ledger enabled.
-_LEDGER_ERROR_CODE_HINT: dict[str, str] = {
-    'command_acl_moved': COMMAND_ACL_MOVED_STDIO_HINT,
-}
-
 # A plan-limit 402 (#296) is distinct from every other _ERROR_CODE_HINT entry
 # above: it always carries `gate: "plan"` plus an `axis` on a current
-# alpacon-server, so unwrap_http_result classifies it structurally instead of
+# Alpacon server, so unwrap_http_result classifies it structurally instead of
 # by `code`. A feature lock also carries `gate: "plan"` but no `axis`, and
 # keeps taking the generic _ERROR_CODE_HINT/(402, "general") path above
 # unchanged.
@@ -579,9 +592,23 @@ def is_remote_ledger_enabled() -> bool:
     )
 
 
+def ledger_transport_supported() -> bool:
+    """Whether the current transport can serve the command pre-approval ledger."""
+    return is_stdio_transport() or is_remote_ledger_enabled()
+
+
+_ledger_tools_selected = False
+
+
+def set_ledger_tools_selected(selected: bool) -> None:
+    """Record the resolved ledger toolset before registering tools."""
+    global _ledger_tools_selected
+    _ledger_tools_selected = selected
+
+
 def serves_ledger_tools() -> bool:
     """Whether this process registers the command pre-approval ledger tools."""
-    return is_stdio_transport() or is_remote_ledger_enabled()
+    return _ledger_tools_selected and ledger_transport_supported()
 
 
 def resolve_work_session_id(explicit: str | None) -> str | None:
@@ -837,6 +864,7 @@ def is_http_error(result: object) -> bool:
 class RefusalRendering(NamedTuple):
     read_outcome: bool = True
     typed_message: str | None = None
+    command_acl_delete: bool = False
 
 
 DEFAULT_REFUSAL_RENDERING = RefusalRendering()
@@ -974,10 +1002,26 @@ def unwrap_http_result(
     if code is not None:
         error_kwargs['error_code'] = code
         # The server's sentence already says what to do; the hint is the fallback.
-        if hint is None and not server_reason and not has_call:
+        if (
+            code == 'command_acl_moved'
+            and rendering.command_acl_delete
+            and not has_call
+        ):
+            # The shared server hint says where ACL writes moved. Add the
+            # operation the caller needs to perform there.
+            reason = (
+                hint
+                if isinstance(hint, str)
+                else 'Command ACLs are now managed on the command pre-approval ledger.'
+            )
+            hint = _with_refusal_hint(
+                reason,
+                f'{command_acl_revoke_handoff(serves_ledger_tools())} Do not retry this call.',
+            )
+        elif hint is None and not server_reason and not has_call:
             hint = _ERROR_CODE_HINT.get(code)
-            if serves_ledger_tools():
-                hint = _LEDGER_ERROR_CODE_HINT.get(code, hint)
+            if code == 'command_acl_moved' and serves_ledger_tools():
+                hint = COMMAND_ACL_MOVED_STDIO_HINT
     if hint is None and not server_reason and not has_call:
         hint = refusal_hint(refusal.get('gate'), refusal.get('missing'))
     message = _with_refusal_hint(message, hint)
