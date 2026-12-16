@@ -64,6 +64,13 @@ def from_older_server(scenario: str) -> dict[str, object]:
     return {k: v for k, v in recorded(scenario).items() if k not in NEW_FIELDS}
 
 
+# The same refusal as a 403 that names its gate.
+FORBIDDEN_BY_GATE: dict[str, object] = {
+    **_GATE_ENVELOPE_NOT_ACTIVE,
+    'status_code': 403,
+    'response': '{"code":"work_session_not_active","gate":"work_session"}',
+}
+
 # An admitted session whose decision is not in the shape the server documents.
 MALFORMED = recorded(
     'opened_by_rule_after_rating',
@@ -94,9 +101,10 @@ async def run_refused(
     mock_http_client,
     session: dict[str, object] | None,
     work_session_id: str = SESSION_ID,
+    refusal: dict[str, object] = _GATE_ENVELOPE_NOT_ACTIVE,
 ) -> ToolResponse:
     """Run a command the server refuses because ``session`` is not active yet."""
-    mock_http_client.post.return_value = _GATE_ENVELOPE_NOT_ACTIVE
+    mock_http_client.post.return_value = refusal
     mock_http_client.get.return_value = session
     return await execute_command(
         server_id=SERVER_ID,
@@ -402,6 +410,11 @@ class TestUpdateAndList:
 
         result = await work_session_list(workspace='testworkspace', region='ap1')
 
+        assert result['status'] == 'success'
+        assert result['data'] == {
+            'count': 1,
+            'results': [from_older_server('waiting_for_rating')],
+        }
         assert 'admission_states' not in result
 
 
@@ -930,6 +943,34 @@ class TestLocalSignal:
         await run_refused(mock_http_client, recorded(scenario))
         await get(mock_http_client, recorded(scenario))
         assert len(await signals()) == 2
+
+    @pytest.mark.asyncio
+    async def test_a_rule_rejection_signals_its_own_gate_over_the_refusal_s(
+        self, mock_http_client, mock_token_manager, signals
+    ):
+        await create(mock_http_client, recorded('created_waiting_for_rating'))
+        assert len(await signals()) == 1
+        await run_refused(
+            mock_http_client, recorded('rejected_by_rule'), refusal=FORBIDDEN_BY_GATE
+        )
+
+        ((_, body),) = (await signals())[1:]
+        assert body.endswith('rejected by a workspace rule at the approval gate.')
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'scenario',
+        ['opened_by_rule_after_rating', 'opened_under_advisory', 'rejected_by_rule'],
+    )
+    async def test_a_decision_this_process_never_waited_for_is_not_a_denial(
+        self, mock_http_client, mock_token_manager, signals, scenario
+    ):
+        result = await run_refused(
+            mock_http_client, recorded(scenario), refusal=FORBIDDEN_BY_GATE
+        )
+
+        assert result['status_code'] == 403
+        assert await signals() == []
 
     @pytest.mark.asyncio
     async def test_a_refusal_that_finds_an_approver_asked_is_not_announced_again(

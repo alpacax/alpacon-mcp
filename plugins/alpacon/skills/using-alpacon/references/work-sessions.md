@@ -12,7 +12,7 @@ A Work Session is the approved window an agent works inside: which servers, whic
 
 ## Waiting for approval
 
-A new session that needs approval comes back as `status="pending_approval"` with `category="WORK_SESSION_PENDING"`; otherwise it comes back as `success`, and `data.status` says whether it is active yet. For a pending one, tell the person it waits for approval in the Alpacon web console or Slack, then poll `work_session_get` and read `data.status`:
+A new session that needs approval comes back as `status="pending_approval"` with `category="WORK_SESSION_PENDING"`; otherwise it comes back as `success`, and `data.status` says whether it is active yet. For a pending one, tell the person it waits for approval in the Alpacon web console or Slack—or, when `admission_state` is `risk_band_pending`, that the server is rating its risk and has asked no approver yet—then poll `work_session_get` and read `data.status`:
 
 - `active`: proceed.
 - `pending` or `approved`: keep waiting; do not run commands yet.

@@ -14,7 +14,13 @@ from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import Field
 
-from utils import local_signal, mfa_elicitation, mfa_step_up, token_manager
+from utils import (
+    local_signal,
+    mfa_elicitation,
+    mfa_step_up,
+    request_signal,
+    token_manager,
+)
 from utils.auth import (
     WorkspaceClaim,
     get_token_workspaces,
@@ -610,15 +616,21 @@ def with_error_handling[**P, R](
 
             if isinstance(result, dict):
                 if refusals := _inactive_session_refusals(result):
+                    signal = request_signal.current_signal()
+                    already_signalled = bool(signal)
                     try:
                         await _attach_refused_session_wait(
                             refusals, call_arguments(*args, **kwargs)
                         )
-                    except MfaStepUpRequired:
-                        # The step-up is recorded, so the wrapper still asks for it. A
-                        # fleet result goes with it: it names the accepted commands.
+                    except (UpstreamAuthError, MfaStepUpRequired):
                         if result.get('deploy_shell_results') is None:
                             raise
+                        # A fleet result names the accepted commands, so it is kept.
+                        # The wrapper still asks for a recorded step-up. An expired
+                        # login would replace the result: leave it to the next call,
+                        # unless a command of this one needed it too.
+                        if signal and not already_signalled:
+                            signal.clear()
                 return enrich_error_response(result, tool_name=func_name)
             if isinstance(result, CallToolResult):
                 return cast(ToolResult[R], _enriched_call_result(result, func_name))

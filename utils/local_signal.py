@@ -835,6 +835,8 @@ def _from_result(
         or _string(result, 'rejection_gate')
         or _string(row, 'rejection_gate')
     )
+    if admission == 'rejected_by_rule':  # `gate` names what refused the operation
+        gate = _string(result, 'rejection_gate') or _string(row, 'rejection_gate')
     if not gate and isinstance(code, str) and is_work_session_gate_code(code):
         gate = 'work_session'
     cause = _string(result, 'rejection_cause') or _string(row, 'rejection_cause')
@@ -879,6 +881,8 @@ def _from_result(
         kind = 'approval_pending'
     elif (
         tool_name in DENIAL_TOOLS
+        # An error with this code reports a decision made after the refusal.
+        and code != 'work_session_not_active'
         and gate in _REFUSAL_GATES
         and cause not in _APPROVAL_LAPSES
         and _string(result, 'error_code') not in _APPROVAL_LAPSES

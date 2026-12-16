@@ -235,10 +235,12 @@ async def work_session_create(
             # A rule may still open the session, so no person is asked for yet.
             response['requires_human_approval'] = False
             response['next_action'] = RISK_BAND_PENDING_NEXT_ACTION
+        if state is not None:
+            response['admission_state'] = state
     else:
-        response = success_response(data=result, region=region, workspace=workspace)
-    if state is not None:
-        response['admission_state'] = state
+        response = attach_admission_state(
+            success_response(data=result, region=region, workspace=workspace)
+        )
 
     if (
         isinstance(result, dict)
