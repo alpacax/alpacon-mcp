@@ -107,6 +107,12 @@ def note_sent(request: str) -> None:
         holder.sent.append(request)
 
 
+def sent_requests() -> list[str]:
+    """The state-changing requests that succeeded in the tool call in flight."""
+    holder = _holder.get()
+    return list(holder.sent) if holder is not None else []
+
+
 def refuse_if_recorded() -> None:
     """Raise MfaStepUpRequired once the call in flight recorded a step-up, so the refused
     tool sends nothing more."""

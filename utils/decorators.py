@@ -596,9 +596,11 @@ async def _attach_refused_session_wait(
         logger.warning('Could not read what a refused session waits for', exc_info=True)
 
 
-def _name_sign_in_due(refusals: list[ToolResponse], *, with_mfa: bool) -> None:
-    """Say in the refusals of a fleet result that the next session read asks for a
-    sign-in, which this result leaves out."""
+def _name_sign_in_due(
+    refusals: list[ToolResponse], *, with_mfa: bool, fleet: bool, sent: list[str]
+) -> None:
+    """Say in the refusals that the next session read asks for a sign-in, which this
+    result leaves out, and what of this call must not be sent again."""
     due = (
         'Reading this Work Session needs a sign-in with MFA, and the next '
         'work_session_get call asks for it.'
@@ -606,11 +608,14 @@ def _name_sign_in_due(refusals: list[ToolResponse], *, with_mfa: bool) -> None:
         else 'Alpacon no longer accepts the current sign-in, and the next '
         'work_session_get call asks for a new one.'
     )
+    done = (
+        'Do not resend the commands that were accepted.'
+        if fleet
+        else f'Do not resend what this call already sent: {", ".join(sent)}.'
+    )
     for refusal in refusals:
-        refusal['next_action'] = (
-            f'{due} Do not resend the commands that were accepted. '
-            f'{refusal["next_action"]}'
-        )
+        rest = refusal.get('next_action')
+        refusal['next_action'] = f'{due} {done}' + (f' {rest}' if rest else '')
 
 
 def with_error_handling[**P, R](
@@ -639,14 +644,23 @@ def with_error_handling[**P, R](
                         await _attach_refused_session_wait(
                             refusals, call_arguments(*args, **kwargs)
                         )
-                    except (UpstreamAuthError, MfaStepUpRequired):
-                        if result.get('deploy_shell_results') is None:
+                    except (UpstreamAuthError, MfaStepUpRequired) as exc:
+                        fleet = result.get('deploy_shell_results') is not None
+                        sent = mfa_step_up.sent_requests()
+                        # With nothing sent the re-auth loses nothing, and a single
+                        # operation's MFA step-up lists what it sent in already_sent.
+                        if not sent or (
+                            isinstance(exc, MfaStepUpRequired) and not fleet
+                        ):
                             raise
-                        # An expired login would replace the fleet result: leave it to
-                        # the next call, unless a command of this one needed it too.
+                        # A sign-in would replace the result: leave it to the next
+                        # call, unless a request of this one needed it too.
                         if signal and not already_signalled:
                             _name_sign_in_due(
-                                refusals, with_mfa=bool(signal.get('mfa_required'))
+                                refusals,
+                                with_mfa=bool(signal.get('mfa_required')),
+                                fleet=fleet,
+                                sent=sent,
                             )
                             signal.clear()
                 return enrich_error_response(result, tool_name=func_name)

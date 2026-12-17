@@ -1062,10 +1062,12 @@ A command or file transfer refused with `work_session_not_active` names the same
 
 In hosted (remote) mode, that read can itself need MFA or a new sign-in:
 
-| The read needs | A single command or file transfer | `execute_command_multi_server` |
+| The read needs | Nothing went through before the refusal | A request went through: an accepted command of `execute_command_multi_server`, or the upload of `execute_file` with `write_file` |
 |---|---|---|
-| MFA | [`status="mfa_required"`](#mfa-step-up-required) | `status="mfa_required"`, with the result of every server in `partial_result` |
-| A new sign-in, with or without MFA | A sign-in challenge instead of a result | The result of every server, so that an accepted command keeps its `command_id`. A refused entry stays `pending_approval`, and its `next_action` says that the next `work_session_get` asks for the sign-in. If a command needed the sign-in too, the challenge replaces the result |
+| MFA | [`status="mfa_required"`](#mfa-step-up-required); retry the whole call | `status="mfa_required"`, with a fleet result in `partial_result` and a single operation's requests in `already_sent` |
+| A new sign-in, with or without MFA | A sign-in challenge instead of a result | The result, so that an accepted command keeps its `command_id`. A refused entry stays `pending_approval`, and its `next_action` says that the next `work_session_get` asks for the sign-in and what must not be sent again. If a request of the call needed the sign-in too, the challenge replaces the result |
+
+If fetching the MFA link for a `partial_result` needs a new sign-in, the challenge still replaces the result ([#558](https://github.com/alpacax/alpacon-mcp/issues/558)).
 
 When the created session is `pending`, `approved`, or `active`, the result's `next_action` names `work_session_update` and the returned session ID: use it, with every server the session keeps, to widen this session if more servers are needed instead of creating another one. For a pending session, this guidance follows the existing human-approval and status-check instructions. Refusal and error results do not gain this guidance.
 
@@ -1074,7 +1076,7 @@ When the created session is `pending`, `approved`, or `active`, the result's `ne
 A paused `work_session_get` result adds top-level `requires_human_approval: true` and
 `next_action` to wait for a person to resume or end the session in the web console.
 Continue only when `data.status` is `active`; stop polling when it ends or expires
-(`completed`, `revoked`, `expired`, `rejected` or `cancelled`). Reading status does not notify.
+(`completed`, `revoked`, `expired`, `rejected` or `cancelled`). A read notifies only when it shows how a wait that this process announced has ended; a read of any other session is silent.
 
 `work_session_get` adds the same top-level `admission_state` as [`work_session_create`](#work_session_create),
 with a `next_action` for `risk_band_pending`, `approval_pending` and `rejected_by_rule`, and
