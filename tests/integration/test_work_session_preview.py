@@ -9,6 +9,7 @@ from http import HTTPStatus
 
 import httpx
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, InputRequiredResult, TextContent
 
 from server import mcp
@@ -22,6 +23,7 @@ _TOOL = work_session_preview_update.__name__
 _SESSION_ID = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
 _PREVIEW_PATH = f'/api/work-sessions/sessions/{_SESSION_ID}/modification-preview/'
 _DIGEST = 'sha256:' + '3f' * 32
+_SUDO_POLICY_ID = '0b5c1e5e-3c43-4b6f-9d2a-6f1f0d7e2a11'
 
 _PLAN = [
     {
@@ -217,3 +219,74 @@ class TestWorkSessionPreviewUpdate:
             'details': refusal,
         }
         assert sent == [{'execution_plan': _PLAN}]
+
+    async def test_sudo_policies_go_out_as_given(
+        self, patched_http_client, mock_token_for_integration
+    ) -> None:
+        # The patterns the previous preview's sudo_gaps named, proposed with the
+        # plan; the server measures the gaps against this set.
+        policies = [
+            {'commands': ['systemctl status nginx']},
+            {
+                'id': _SUDO_POLICY_ID,
+                'commands': ['systemctl restart nginx'],
+                'session_authorized': False,
+                'reason': 'Restart the web server',
+                'valid_until': None,
+            },
+        ]
+        answer = {
+            'work_session_id': _SESSION_ID,
+            'plan_digest': _DIGEST,
+            'decision': 'allowed',
+            'steps': _STEPS,
+            'sudo_gaps': [{'step': 1, 'pattern': None}],
+            'advice': [],
+            'next_step': {'kind': 'amend_purpose', 'session_id': _SESSION_ID},
+        }
+        sent: list[dict[str, object]] = []
+        patched_http_client.set_handler(_preview_handler(HTTPStatus.OK, answer, sent))
+
+        result = await mcp.call_tool(
+            _TOOL,
+            {
+                'session_id': _SESSION_ID,
+                'workspace': 'testworkspace',
+                'region': 'ap1',
+                'execution_plan': _PLAN,
+                'sudo_policies': policies,
+            },
+        )
+
+        assert _structured(result) == {**_SUCCESS_CONTEXT, 'data': answer}
+        assert sent == [{'execution_plan': _PLAN, 'sudo_policies': policies}]
+
+    @pytest.mark.parametrize(
+        ('policy', 'field'),
+        [
+            pytest.param({'reason': 'no patterns'}, 'commands', id='no-commands'),
+            pytest.param({'commands': [7]}, r'commands\.0', id='non-string-pattern'),
+            pytest.param(
+                {'commands': ['uptime'], 'users': 'everyone'}, 'users', id='bare-users'
+            ),
+        ],
+    )
+    async def test_a_malformed_sudo_policy_is_refused_before_any_request(
+        self, patched_http_client, mock_token_for_integration, policy, field
+    ) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            pytest.fail(f'Unexpected {request.method} to {request.url.path}')
+
+        patched_http_client.set_handler(handler)
+
+        with pytest.raises(ToolError, match=rf'sudo_policies\.0\.{field}'):
+            await mcp.call_tool(
+                _TOOL,
+                {
+                    'session_id': _SESSION_ID,
+                    'workspace': 'testworkspace',
+                    'region': 'ap1',
+                    'execution_plan': _PLAN,
+                    'sudo_policies': [policy],
+                },
+            )

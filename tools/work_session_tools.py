@@ -4,7 +4,7 @@ import json
 from http import HTTPStatus
 from typing import Annotated, NotRequired, TypedDict
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from utils.api_call import http_call_response
 from utils.command_rejection import attach_rejection
@@ -150,6 +150,28 @@ _EXECUTION_PLAN_DESCRIPTION = (
     'file run (file), never both.'
 )
 
+_SUDO_POLICIES_DESCRIPTION = (
+    "The session's whole set of sudo policies after this change: the list "
+    "replaces the session's sudo policies. Keep a policy by listing it with its "
+    'id and its current fields from work_session_get, add one by leaving out id, '
+    'and remove one by leaving it out; an empty list removes them all. A '
+    'non-empty list needs the "sudo" scope on the session, or in scopes when '
+    'sent. At most 10 entries.'
+)
+
+_UPDATE_SUDO_POLICIES_DESCRIPTION = (
+    _SUDO_POLICIES_DESCRIPTION
+    + ' A change that only removes or narrows policies applies immediately; '
+    'adding or widening one may be queued for human approval. A pending session '
+    'ignores sudo_policies.'
+)
+
+_PREVIEW_SUDO_POLICIES_DESCRIPTION = (
+    _SUDO_POLICIES_DESCRIPTION
+    + " When sent, sudo_gaps is measured against this set instead of the session's "
+    'current policies.'
+)
+
 
 class ExecutionPlanFileInput(TypedDict):
     """A file step's entrypoint, named as execute_file names it."""
@@ -211,6 +233,88 @@ class ExecutionPlanStepInput(TypedDict):
                 description=(
                     'Orders of earlier steps this step relies on, ascending, such '
                     'as the dry run or backup before a destructive step.'
+                )
+            ),
+        ]
+    ]
+
+
+class SudoPolicyInput(TypedDict):
+    """One sudo policy as the session holds it after the change, sent as given."""
+
+    id: NotRequired[
+        Annotated[
+            str,
+            Field(
+                description=(
+                    'The id of a policy already on the session, as '
+                    'work_session_get lists it under sudo_policies, to keep or '
+                    'change that policy. Omit it to add a new one.'
+                )
+            ),
+        ]
+    ]
+    commands: Annotated[
+        list[str],
+        Field(
+            description=(
+                'At least one command pattern the policy allows under sudo, each '
+                'up to 512 characters and written as the command sudo runs, '
+                'without a leading "sudo", such as "systemctl restart nginx". A '
+                "pattern a preview's sudo_gaps names goes in as given. * is a "
+                'wildcard; shell operators are refused.'
+            )
+        ),
+    ]
+    session_authorized: NotRequired[
+        Annotated[
+            StrictBool,
+            Field(
+                description=(
+                    'Whether a matching sudo run is authorized without an MFA '
+                    'prompt. Omitted means false, for a policy kept by id too, so '
+                    'send the value work_session_get shows for each policy you '
+                    'keep. Turning it on never applies directly from this '
+                    "channel: Alpacon queues it for a person's approval or "
+                    'refuses it.'
+                )
+            ),
+        ]
+    ]
+    reason: NotRequired[
+        Annotated[
+            str,
+            Field(
+                description=(
+                    'Why the policy is needed, up to 1024 characters. Omitting it '
+                    'clears the reason of a policy kept by id.'
+                )
+            ),
+        ]
+    ]
+    valid_until: NotRequired[
+        Annotated[
+            str | None,
+            Field(
+                description=(
+                    'When the policy stops applying, as an ISO 8601 datetime. '
+                    'Omitted, a new policy ends with the session and a policy '
+                    'kept by id keeps its expiry; null removes the expiry of a '
+                    'policy kept by id.'
+                )
+            ),
+        ]
+    ]
+    users: NotRequired[
+        Annotated[
+            list[str],
+            Field(
+                description=(
+                    'UUIDs of the users the policy applies to. Omitted, a new '
+                    "policy applies to the session's assignee and a policy kept "
+                    'by id keeps its users; an empty list makes a policy kept by '
+                    'id apply to every workspace member. Only a superuser may '
+                    'name anyone but the assignee.'
                 )
             ),
         ]
@@ -459,24 +563,29 @@ async def work_session_update(
     expires_at: Annotated[
         str | None, Field(description=_UPDATE_EXPIRES_DESCRIPTION)
     ] = None,
+    sudo_policies: Annotated[
+        list[SudoPolicyInput] | None,
+        Field(description=_UPDATE_SUDO_POLICIES_DESCRIPTION),
+    ] = None,
     region: str = '',
     **kwargs: str,
 ) -> ToolResponse:
     """Partially update a Work Session."""
     token = kwargs.get('token')
 
-    data: dict[str, str | list[str]] = exclude_none(
+    data: dict[str, object] = exclude_none(
         title=title,
         description=description,
         scopes=scopes,
         servers=servers,
         expires_at=expires_at,
+        sudo_policies=sudo_policies,
     )
 
     if not data:
         return error_response(
             'No fields to update. Provide at least one of: '
-            'title, description, scopes, servers, expires_at.',
+            'title, description, scopes, servers, expires_at, sudo_policies.',
             session_id=session_id,
             region=region,
             workspace=workspace,
@@ -528,11 +637,13 @@ async def work_session_update(
         'submitted for approval, and data carries its answer unchanged: steps '
         "(each step's proposed_class, effective_class, risk_level and approved), "
         'sudo_gaps (each sudo run of a line step that no sudo pattern on the '
-        'session covers, with the exact pattern that would cover it, or null when '
-        'no single pattern can), advice on the plan, and plan_digest. decision is '
-        'always "allowed". When sudo_gaps or advice is not empty, data.next_step '
-        'is an advisory {"kind": "amend_purpose", "session_id": ...}: amend the '
-        'session or the plan and preview it again; it is not a refusal. A plan the '
+        'session, or in sudo_policies when sent, covers, with the exact pattern '
+        'that would cover it, or null when no single pattern can), advice on the '
+        'plan, and plan_digest. decision is always "allowed". When sudo_gaps or '
+        'advice is not empty, data.next_step is an advisory {"kind": '
+        '"amend_purpose", "session_id": ...}: amend the session, such as by adding '
+        'the missing patterns through sudo_policies, or the plan, and preview it '
+        'again; it is not a refusal. A plan the '
         'submission would refuse is refused here with the same error_code; a 400 '
         "refusal also carries the server's whole body in details, such as the "
         'refused steps, reason_class and next_step. This '
@@ -560,6 +671,10 @@ async def work_session_preview_update(
         list[str] | None, Field(description=_UPDATE_SCOPES_DESCRIPTION)
     ] = None,
     servers: OptionalServerIds = None,
+    sudo_policies: Annotated[
+        list[SudoPolicyInput] | None,
+        Field(description=_PREVIEW_SUDO_POLICIES_DESCRIPTION),
+    ] = None,
     region: str = '',
     **kwargs: str,
 ) -> ToolResponse:
@@ -569,7 +684,11 @@ async def work_session_preview_update(
     data: dict[str, object] = {
         'execution_plan': execution_plan,
         **exclude_none(
-            title=title, description=description, scopes=scopes, servers=servers
+            title=title,
+            description=description,
+            scopes=scopes,
+            servers=servers,
+            sudo_policies=sudo_policies,
         ),
     }
 
