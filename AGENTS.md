@@ -103,9 +103,9 @@ Things the code will not tell you at a glance:
   have moved on since, and only a session that still waits stays a
   `pending_approval`. A read that fails must leave the result as it is: a fleet
   result also holds the ids of the commands that were accepted, so an MFA step-up
-  on that read returns it as `partial_result`, and an expired login is left to the
-  next call. Only the refusal of a single operation, where nothing ran, gives way
-  to the re-auth.
+  on that read returns it as `partial_result`, and a sign-in is left to the
+  next call and named in each refusal's `next_action`. Only the refusal of a
+  single operation, where nothing ran, gives way to the re-auth.
 - **`AlpaconHTTPClient` never caches a response, deliberately.** Every read worth
   caching—the server list, process info, IAM users and groups—comes back filtered
   by the calling token's permissions, and nothing in this process sees a grant

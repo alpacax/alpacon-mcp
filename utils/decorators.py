@@ -596,6 +596,23 @@ async def _attach_refused_session_wait(
         logger.warning('Could not read what a refused session waits for', exc_info=True)
 
 
+def _name_sign_in_due(refusals: list[ToolResponse], *, with_mfa: bool) -> None:
+    """Say in the refusals of a fleet result that the next session read asks for a
+    sign-in, which this result leaves out."""
+    due = (
+        'Reading this Work Session needs a sign-in with MFA, and the next '
+        'work_session_get call asks for it.'
+        if with_mfa
+        else 'Alpacon no longer accepts the current sign-in, and the next '
+        'work_session_get call asks for a new one.'
+    )
+    for refusal in refusals:
+        refusal['next_action'] = (
+            f'{due} Do not resend the commands that were accepted. '
+            f'{refusal["next_action"]}'
+        )
+
+
 def with_error_handling[**P, R](
     func: Callable[P, Awaitable[R]], *, read_only: bool = False
 ) -> Callable[P, Awaitable[ToolResult[R]]]:
@@ -628,6 +645,9 @@ def with_error_handling[**P, R](
                         # An expired login would replace the fleet result: leave it to
                         # the next call, unless a command of this one needed it too.
                         if signal and not already_signalled:
+                            _name_sign_in_due(
+                                refusals, with_mfa=bool(signal.get('mfa_required'))
+                            )
                             signal.clear()
                 return enrich_error_response(result, tool_name=func_name)
             if isinstance(result, CallToolResult):

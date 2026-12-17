@@ -13,7 +13,7 @@ import pytest
 from mcp.types import ClientCapabilities
 
 from tests.conftest import APPS_CAPS, in_tool_call_round
-from tools import command_tools, system_info_tools
+from tools import command_tools, system_info_tools, work_session_tools
 from utils import mfa_step_up, request_signal
 from utils.decorators import with_error_handling
 from utils.error_handler import MfaStepUpRequired, UpstreamAuthError
@@ -598,6 +598,7 @@ SERVER_B = '550e8400-e29b-41d4-a716-446655440001'
 SERVER_C = '550e8400-e29b-41d4-a716-446655440002'
 SESSION = '550e8400-e29b-41d4-a716-446655440020'
 EXPIRED_BODY = {'code': 'auth_token_expired'}
+SIGN_IN_MFA_BODY = {'code': 'auth_token_mfa_missing'}
 STEP_UP_BODY = {'code': 'auth_mfa_required', 'source': 'command'}
 
 
@@ -743,6 +744,43 @@ class TestRealStack:
         assert entries[SERVER_B]['category'] == 'WORK_SESSION_PENDING'
         # Any entry here would replace the response with a re-auth challenge.
         assert remote == {}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('body', 'due', 'mfa_required'),
+        [
+            (EXPIRED_BODY, 'no longer accepts the current sign-in', False),
+            (SIGN_IN_MFA_BODY, 'needs a sign-in with MFA', True),
+        ],
+        ids=['expired', 'mfa-missing'],
+    )
+    async def test_the_result_names_the_sign_in_that_the_next_call_asks_for(
+        self, remote, body, due, mfa_required
+    ):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.startswith('/api/work-sessions/'):
+                return httpx.Response(401, json=body)
+            return _session_read_needs_login(request)
+
+        with _real_stack(handler):
+            result = await command_tools.execute_command_multi_server(
+                [SERVER_A, SERVER_B],
+                'uptime',
+                'acme',
+                region='ap1',
+                work_session_id=SESSION,
+            )
+            entries = result['deploy_shell_results']
+            assert entries[SERVER_A]['command_id'] == f'cmd-{SERVER_A}'
+            assert due in entries[SERVER_B]['next_action']
+            assert 'Do not resend' in entries[SERVER_B]['next_action']
+            assert remote == {}
+
+            with pytest.raises(UpstreamAuthError) as raised:
+                await work_session_tools.work_session_get(SESSION, 'acme', region='ap1')
+
+        assert raised.value.mfa_required is mfa_required
+        assert remote['mfa_required'] is mfa_required
 
     @pytest.mark.asyncio
     async def test_a_login_another_server_needed_is_still_asked_for(self, remote):
