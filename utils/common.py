@@ -38,6 +38,11 @@ except importlib.metadata.PackageNotFoundError:
 # MCP User-Agent for identification
 MCP_USER_AGENT = f'alpacon-mcp/{MCP_VERSION} (MCP-Server; persistent-pool) Python/{platform.python_version()}'
 
+PAGE_DESCRIPTION = (
+    'Page number, starting at 1; follow `next` in the response for the following pages.'
+)
+PAGE_SIZE_DESCRIPTION = 'Records per page, up to 100; the server defaults to 15.'
+
 WORK_SESSION_PURPOSE_APPROVAL_HINT = (
     "MCP edits to a session's title or description and additions to its scopes are "
     'queued for human approval even for an admin or group manager, unless the workspace '

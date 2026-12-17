@@ -35,6 +35,7 @@ from utils.common import (
     FILE_EXEC_INLINE_CREDENTIAL_HINT,
     FILE_EXEC_REFUSAL_HINTS,
     INLINE_CREDENTIAL_HINT,
+    PAGE_DESCRIPTION,
     RefusalRendering,
     build_list_params,
     empty_value_error,
@@ -165,7 +166,7 @@ _COMMAND_DESCRIPTION = (
 
 
 @mcp_tool_handler(
-    description="List recent command execution history with status, output, and timestamps. Filterable by server ID. An entry whose output is a sudo denial also carries sudo_hint and, when a human can clear it, a structured sudo_denial block. When to use: reviewing past commands, finding a command whose id you do not have, such as after a lost submission (for a known command_id use check_command_status), or browsing the results of an execute_command_multi_server batch. An entry the server refused because its line carries a script body (rejection_cause use_file_execution) also carries error_code use_file_execution and a next_action: rerun that script with execute_file (write_file=true) on that entry's server and account only. A rejected entry also carries rejection_hint, saying whom to ask; do not resubmit it. Related: check_command_status (one command by id), execute_command (run a command and wait), execute_file.",
+    description="List recent command execution history with status, output, and timestamps. Filterable by server ID. An entry whose output is a sudo denial also carries sudo_hint and, when a human can clear it, a structured sudo_denial block. When to use: reviewing past commands, finding a command whose id you do not have, such as after a lost submission (for a known command_id use check_command_status), or browsing the results of an execute_command_multi_server batch. Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every command. An entry the server refused because its line carries a script body (rejection_cause use_file_execution) also carries error_code use_file_execution and a next_action: rerun that script with execute_file (write_file=true) on that entry's server and account only. A rejected entry also carries rejection_hint, saying whom to ask; do not resubmit it. Related: check_command_status (one command by id), execute_command (run a command and wait), execute_file.",
     annotations=READ_ONLY,
     meta={'anthropic/searchHint': 'command history list recent'},
 )
@@ -173,13 +174,16 @@ async def list_commands(
     workspace: str,
     server_id: OptionalServerId = None,
     limit: int = 20,
+    page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
     region: str = '',
     **kwargs: str,
 ) -> ToolResponse:
     """List recent commands executed on servers."""
     token = kwargs.get('token')
 
-    params = build_list_params(page_size=limit, ordering='-added_at', server=server_id)
+    params = build_list_params(
+        page=page, page_size=limit, ordering='-added_at', server=server_id
+    )
 
     result = await http_client.get(
         region=region,

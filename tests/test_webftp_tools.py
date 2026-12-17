@@ -921,6 +921,55 @@ class TestWebFtpDownloadsList:
         mock_http_client.get.assert_not_called()
 
 
+class TestWebFtpListPagination:
+    @pytest.mark.parametrize(
+        ('tool', 'endpoint'),
+        [
+            pytest.param(webftp_sessions_list, '/api/webftp/sessions/', id='sessions'),
+            pytest.param(webftp_uploads_list, '/api/webftp/uploads/', id='uploads'),
+            pytest.param(
+                webftp_downloads_list, '/api/webftp/downloads/', id='downloads'
+            ),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_list_sends_page_and_page_size(
+        self, tool, endpoint, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.get.return_value = {'count': 70, 'results': []}
+
+        result = await tool(
+            workspace='testworkspace',
+            server_id=VALID_SERVER_ID,
+            page=2,
+            page_size=50,
+            region='ap1',
+        )
+
+        assert result['status'] == 'success'
+        mock_http_client.get.assert_called_once_with(
+            region='ap1',
+            workspace='testworkspace',
+            endpoint=endpoint,
+            token='test-token',
+            params={'page': 2, 'page_size': 50, 'server': VALID_SERVER_ID},
+        )
+
+    @pytest.mark.parametrize(
+        'tool', [webftp_sessions_list, webftp_uploads_list, webftp_downloads_list]
+    )
+    @pytest.mark.parametrize(('field', 'value'), [('page', 0), ('page_size', -1)])
+    @pytest.mark.asyncio
+    async def test_list_rejects_a_non_positive_page_or_page_size(
+        self, tool, field, value, mock_http_client, mock_token_manager
+    ):
+        result = await tool(workspace='testworkspace', region='ap1', **{field: value})
+
+        assert result['status'] == 'error'
+        assert result['field'] == field
+        mock_http_client.get.assert_not_called()
+
+
 class TestWebFtpCheckStatus:
     @pytest.mark.asyncio
     async def test_check_status_upload_success(

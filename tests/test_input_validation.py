@@ -1092,6 +1092,29 @@ class TestPaginationValidation:
         assert result['status'] == 'error'
         assert result['field'] == 'page_size'
 
+    @pytest.mark.parametrize('page', [0, -1, True, '2'])
+    @pytest.mark.asyncio
+    @patch('utils.decorators.validate_token', return_value='fake-token')
+    async def test_invalid_page_rejected(self, mock_token, page):
+        func = _make_decorated_func(extra_params=['page'])
+        result = await func(workspace='demo', region='ap1', page=page)
+        assert result['status'] == 'error'
+        assert result['field'] == 'page'
+
+    @pytest.mark.asyncio
+    @patch('utils.decorators.validate_token', return_value='fake-token')
+    async def test_positive_page_passes(self, mock_token):
+        func = _make_decorated_func(extra_params=['page'])
+        result = await func(workspace='demo', region='ap1', page=3)
+        assert result['status'] == 'success'
+
+    @pytest.mark.asyncio
+    @patch('utils.decorators.validate_token', return_value='fake-token')
+    async def test_omitted_page_passes(self, mock_token):
+        func = _make_decorated_func(extra_params=['page'])
+        result = await func(workspace='demo', region='ap1')
+        assert result['status'] == 'success'
+
 
 # ---------------------------------------------------------------------------
 # Catch-all requirement

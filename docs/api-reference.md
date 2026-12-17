@@ -8,7 +8,7 @@ Complete reference for all Alpacon MCP Server tools and capabilities.
 - **`region` is optional.** Leave it out and the server resolves it from the workspace—via `token.json` in local mode, via the JWT claims in hosted mode. Supply it (`ap1` or `us1`; the schema refuses any other value, including an empty string) when one token spans several regions. A deployment with `ALPACON_MCP_ENV` set to `staging` or `dev` also accepts `dev`, the region its JWT names; the per-tool entries below list the production values. An unresolvable region comes back as a validation error, not a silent default.
 - **Server IDs are UUIDs**, never names. Get them from `list_servers`. The same holds for each entry of `servers` and `server_ids`, and `session_id` on the Work Session tools is a Work Session UUID.
 - **Every other `*_id` is checked before the request is built.** A value must be a string of letters, digits, `.`, `_`, `~`, or `-`, and must not be `.` or `..`. Most of these identifiers are interpolated into the endpoint path, where a `/` or a `..` retargets the request; the ones that only reach a query parameter or a request body are held to the same rule, because the check goes by the argument name rather than by where the value ends up. Anything else—a `/`, a `?`, a `#`, a percent-encoded spelling of one, or a value that is not a string at all—comes back as a validation error naming the field, and no request is sent. `work_session_id` is the one exception: its surrounding whitespace is stripped on purpose, so the rule would reject values the `ALPACON_WORK_SESSION` route accepts.
-- **`limit` and `page_size` must be positive integers.** Both name a page size and reach the API as `page_size`, where a zero or a negative asks for a page that cannot exist. Either one comes back as a validation error naming the field, and no request is sent. Omitting the argument still gets the tool's own default.
+- **`limit`, `page_size` and `page` must be positive integers.** `limit` and `page_size` both name a page size and reach the API as `page_size`; `page` is the 1-based page number. A zero or a negative asks for a page that cannot exist. Any of them comes back as a validation error naming the field, and no request is sent. Omitting the argument still gets the tool's own default.
 - **MFA step-up**: in hosted mode a call can return `status="mfa_required"` with an `mfa_url`; see [MFA step-up required](#mfa-step-up-required).
 - **Work Session gate**: Personal API tokens and OAuth/browser callers use an active, approved Work Session for command execution and REST file-transfer creation. The Alpacon server enforces this requirement; personal-token enforcement requires a server release that supports it. This MCP server adds no local authorization check. Service tokens retain their endpoint-specific authorization rules. Ordinary reads and Work Session requests keep their existing permissions; a session does not grant interactive channel access to a token. Blocked calls return `status="pending_approval"` or a `status="error"` with a `code` and `next_action`—see [Work session tools](#️-work-session-tools).
 
@@ -94,8 +94,12 @@ List notes for a specific server.
 
 **Parameters:**
 - `server_id` (string): Server UUID
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
+- `page_size` (integer, optional): Records per page, up to 100; the server defaults to 15
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every note.
 
 ### `create_server_note`
 Create a new note for a server.
@@ -335,8 +339,12 @@ List system users on a server.
 - `server_id` (string): Server UUID
 - `username_filter` (string, optional): Username to search for
 - `login_enabled_only` (boolean, default: false): Only return users that can login
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
+- `limit` (integer, optional): Records per page, up to 100; the server defaults to 15
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every user.
 
 ### `list_system_groups`
 List system groups on a server.
@@ -344,8 +352,12 @@ List system groups on a server.
 **Parameters:**
 - `server_id` (string): Server UUID
 - `groupname_filter` (string, optional): Group name to search for
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
+- `limit` (integer, optional): Records per page, up to 100; the server defaults to 15
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every group.
 
 ### `list_system_packages`
 List installed system packages on a server.
@@ -355,8 +367,11 @@ List installed system packages on a server.
 - `package_name` (string, optional): Package name to search for
 - `architecture` (string, optional): Architecture filter (e.g., 'x86_64')
 - `limit` (integer, default: 100): Maximum number of packages to return
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to read further; rows sharing a name may repeat or go missing across pages.
 
 ### `get_network_interfaces`
 Get network interfaces information for a server.
@@ -405,8 +420,11 @@ List server events.
 - `server_id` (string, optional): Server UUID to filter events
 - `reporter` (string, optional): Reporter name to filter events
 - `limit` (integer, default: 50): Maximum number of events to return
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every event.
 
 ### `get_event`
 Get detailed information about a specific event.
@@ -423,8 +441,11 @@ Search events by criteria.
 - `search_query` (string): Search term to look for in events
 - `server_id` (string, optional): Server UUID to limit search scope
 - `limit` (integer, default: 20): Maximum number of results to return
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every match.
 
 ---
 
@@ -683,8 +704,11 @@ List recent command history.
 **Parameters:**
 - `server_id` (string, optional): Filter by server UUID
 - `limit` (integer, default: 20): Maximum number of recent commands to return
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
 - `workspace` (string): Workspace name
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every command.
 
 An entry whose `error_phase` starts with `file_` gains `error_phase_hint`, as on `execute_file`.
 An entry whose `rejection_cause` is `use_file_execution` gains `error_code: "use_file_execution"` and
@@ -777,8 +801,12 @@ Get list of WebFTP sessions.
 
 **Parameters:**
 - `server_id` (string, optional): Filter by server UUID
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
+- `page_size` (integer, optional): Records per page, up to 100; the server defaults to 15
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every session.
 
 ### `webftp_upload_file`
 Upload a local file to a server using S3 presigned URLs.
@@ -869,7 +897,11 @@ List uploaded files (upload history).
 **Parameters:**
 - `workspace` (string): Workspace name
 - `server_id` (string, optional): Filter by server UUID
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
+- `page_size` (integer, optional): Records per page, up to 100; the server defaults to 15
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every upload.
 
 ### `webftp_downloads_list`
 List download requests (download history).
@@ -877,7 +909,11 @@ List download requests (download history).
 **Parameters:**
 - `workspace` (string): Workspace name
 - `server_id` (string, optional): Filter by server UUID
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
+- `page_size` (integer, optional): Records per page, up to 100; the server defaults to 15
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every download.
 
 ---
 
@@ -1055,7 +1091,7 @@ A paused `work_session_get` result adds top-level `requires_human_approval: true
 Continue only when `data.status` is `active`; stop polling when it ends or expires
 (`completed`, `revoked`, `expired`, `rejected` or `cancelled`). Reading status does not notify.
 
-Read one session (`session_id`) or list them (`status`, `requester_type`, `limit` filters). A session names only the servers and clusters the caller reaches; see [Servers you do not reach](#servers-you-do-not-reach).
+Read one session (`session_id`) or list them (`status`, `requester_type`, `limit` filters, and `page` to read past the first page). `work_session_list` is paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every session. A session names only the servers and clusters the caller reaches; see [Servers you do not reach](#servers-you-do-not-reach).
 
 ### Servers you do not reach
 Alpacon names only the servers and clusters the caller reaches and counts the rest (#480). Each list keeps its shape and gains a sibling integer, and a counted server carries no field at all, its id included:

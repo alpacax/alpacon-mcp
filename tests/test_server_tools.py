@@ -477,8 +477,9 @@ class TestServerNotes:
         mock_http_client.get.assert_called_once_with(
             region='ap1',
             workspace='testworkspace',
-            endpoint=f'/api/servers/notes/?server={SERVER_ID}',
+            endpoint='/api/servers/notes/',
             token='test-token',
+            params={'server': SERVER_ID},
         )
 
     @pytest.mark.asyncio
@@ -599,6 +600,38 @@ class TestServerNotes:
         assert result['status'] == 'error'
         assert 'No token found' in result['message']
         mock_http_client.post.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_list_server_notes_sends_page_and_page_size_as_params(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.get.return_value = {'count': 40, 'results': []}
+
+        result = await list_server_notes(
+            server_id=SERVER_ID, workspace='testworkspace', page=2, page_size=20
+        )
+
+        assert result['status'] == 'success'
+        mock_http_client.get.assert_called_once_with(
+            region='ap1',
+            workspace='testworkspace',
+            endpoint='/api/servers/notes/',
+            token='test-token',
+            params={'page': 2, 'page_size': 20, 'server': SERVER_ID},
+        )
+
+    @pytest.mark.parametrize('page_size', [0, -1])
+    @pytest.mark.asyncio
+    async def test_list_server_notes_rejects_a_non_positive_page_size(
+        self, page_size, mock_http_client, mock_token_manager
+    ):
+        result = await list_server_notes(
+            server_id=SERVER_ID, workspace='testworkspace', page_size=page_size
+        )
+
+        assert result['status'] == 'error'
+        assert result['field'] == 'page_size'
+        mock_http_client.get.assert_not_called()
 
 
 class TestParameterValidation:

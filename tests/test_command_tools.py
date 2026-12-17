@@ -265,6 +265,34 @@ class TestListCommands:
         assert result['status'] == 'error'
         assert 'Permission denied' in result['message']
 
+    @pytest.mark.asyncio
+    async def test_list_commands_sends_the_requested_page(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.get.return_value = {'count': 90, 'results': []}
+
+        result = await list_commands(
+            workspace='testworkspace', page=2, limit=40, region='ap1'
+        )
+
+        assert result['status'] == 'success'
+        assert mock_http_client.get.call_args.kwargs['params'] == {
+            'page': 2,
+            'page_size': 40,
+            'ordering': '-added_at',
+        }
+
+    @pytest.mark.parametrize('page', [0, -1])
+    @pytest.mark.asyncio
+    async def test_list_commands_rejects_a_non_positive_page(
+        self, page, mock_http_client, mock_token_manager
+    ):
+        result = await list_commands(workspace='testworkspace', page=page, region='ap1')
+
+        assert result['status'] == 'error'
+        assert result['field'] == 'page'
+        mock_http_client.get.assert_not_called()
+
 
 class TestExecuteCommand:
     @pytest.mark.asyncio

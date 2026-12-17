@@ -7,6 +7,7 @@ from pydantic import Field
 from utils.api_call import http_call_response
 from utils.command_rejection import attach_rejection
 from utils.common import (
+    PAGE_DESCRIPTION,
     WORK_SESSION_PAUSED_NEXT_ACTION,
     WORK_SESSION_STATUS_PAUSED,
     build_list_params,
@@ -307,6 +308,8 @@ async def work_session_get(
 @mcp_tool_handler(
     description=(
         'List Work Sessions in a workspace. '
+        'Results are paginated: compare the response `count` against the number of `results` '
+        'and follow the `next` page number to see every session. '
         'Related: work_session_create (create session), work_session_get (single session detail). '
     )
     + SESSION_TARGETS_DESCRIPTION,
@@ -320,6 +323,7 @@ async def work_session_list(
         str | None, Field(description=_REQUESTER_TYPE_DESCRIPTION)
     ] = None,
     limit: int = 20,
+    page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
     region: str = '',
     **kwargs: str,
 ) -> ToolResponse:
@@ -327,7 +331,7 @@ async def work_session_list(
     token = kwargs.get('token')
 
     params = build_list_params(
-        page_size=limit, status=status, requester_type=requester_type
+        page=page, page_size=limit, status=status, requester_type=requester_type
     )
 
     response = await http_call_response(

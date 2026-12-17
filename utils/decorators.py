@@ -203,8 +203,9 @@ _UUID_IDENTIFIERS = frozenset({'server_id', 'session_id'})
 # same value through ALPACON_WORK_SESSION passed.
 _EXEMPT_IDENTIFIERS = frozenset({'work_session_id'})
 
-# Both names mean a page size and reach the API as page_size; no tool has both.
-_PAGINATION_FIELDS = ('limit', 'page_size')
+# limit and page_size both mean a page size and reach the API as page_size; no tool
+# has both. page is the 1-based page number.
+_PAGINATION_FIELDS = ('limit', 'page_size', 'page')
 
 
 def _get_jwt_token() -> str | None:
@@ -300,8 +301,8 @@ def validate_path_identifier(field: str, value: object) -> ToolErrorResponse | N
     return None
 
 
-def _validate_page_size(field: str, value: object) -> ToolErrorResponse | None:
-    # bool is an int subclass, so True would otherwise pass as a page size of 1.
+def _validate_positive_int(field: str, value: object) -> ToolErrorResponse | None:
+    # bool is an int subclass, so True would otherwise pass as 1.
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
         return format_validation_error(
             field,
@@ -487,9 +488,9 @@ def with_token_validation[**P, R](
             value = arguments.get(field)
             if value is None:
                 continue
-            page_size_error = _validate_page_size(field, value)
-            if page_size_error:
-                return page_size_error
+            pagination_error = _validate_positive_int(field, value)
+            if pagination_error:
+                return pagination_error
 
         extra_kwargs = bound_args.arguments.get(catch_all, {})
 

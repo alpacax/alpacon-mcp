@@ -21,6 +21,8 @@ from utils.api_call import http_call_response
 from utils.common import (
     DEFAULT_REFUSAL_RENDERING,
     LEGACY_REFUSAL_RENDERING,
+    PAGE_DESCRIPTION,
+    PAGE_SIZE_DESCRIPTION,
     RefusalRendering,
     build_list_params,
     empty_value_error,
@@ -461,17 +463,22 @@ async def webftp_session_create(
 
 
 @mcp_tool_handler(
-    description='List active and past WebFTP file transfer sessions in a workspace. Filterable by server ID. When to use: checking which file transfer sessions are currently open. Related: webftp_session_create (create new session).',
+    description='List active and past WebFTP file transfer sessions in a workspace. Filterable by server ID. When to use: checking which file transfer sessions are currently open. Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every session. Related: webftp_session_create (create new session).',
     annotations=READ_ONLY,
     meta={'anthropic/searchHint': 'webftp sessions list active file transfer'},
 )
 async def webftp_sessions_list(
-    workspace: str, server_id: OptionalServerId = None, region: str = '', **kwargs: str
+    workspace: str,
+    server_id: OptionalServerId = None,
+    page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
+    page_size: Annotated[int | None, Field(description=PAGE_SIZE_DESCRIPTION)] = None,
+    region: str = '',
+    **kwargs: str,
 ) -> ToolResponse:
     """Get list of WebFTP sessions."""
     token = kwargs.get('token')
 
-    params = build_list_params(server=server_id)
+    params = build_list_params(page=page, page_size=page_size, server=server_id)
 
     return await http_call_response(
         http_client.get,
@@ -842,17 +849,22 @@ async def webftp_download_file(
 
 
 @mcp_tool_handler(
-    description='List file upload history showing filenames, sizes, timestamps, and transfer status. Filterable by server ID. When to use: verifying past uploads or checking upload progress. Related: webftp_upload_file (upload files), webftp_check_status (check specific transfer), list_webftp_logs (audit trail).',
+    description='List file upload history showing filenames, sizes, timestamps, and transfer status. Filterable by server ID. When to use: verifying past uploads or checking upload progress. Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every upload. Related: webftp_upload_file (upload files), webftp_check_status (check specific transfer), list_webftp_logs (audit trail).',
     annotations=READ_ONLY,
     meta={'anthropic/searchHint': 'webftp uploads history list files'},
 )
 async def webftp_uploads_list(
-    workspace: str, server_id: OptionalServerId = None, region: str = '', **kwargs: str
+    workspace: str,
+    server_id: OptionalServerId = None,
+    page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
+    page_size: Annotated[int | None, Field(description=PAGE_SIZE_DESCRIPTION)] = None,
+    region: str = '',
+    **kwargs: str,
 ) -> ToolResponse:
     """List uploaded files (upload history)."""
     token = kwargs.get('token')
 
-    params = build_list_params(server=server_id)
+    params = build_list_params(page=page, page_size=page_size, server=server_id)
 
     return await http_call_response(
         http_client.get,
@@ -867,17 +879,22 @@ async def webftp_uploads_list(
 
 
 @mcp_tool_handler(
-    description='List file download history showing filenames, sizes, timestamps, and transfer status. Filterable by server ID. When to use: verifying past downloads or checking download progress. Related: webftp_download_file (download files), webftp_check_status (check specific transfer), list_webftp_logs (audit trail).',
+    description='List file download history showing filenames, sizes, timestamps, and transfer status. Filterable by server ID. When to use: verifying past downloads or checking download progress. Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every download. Related: webftp_download_file (download files), webftp_check_status (check specific transfer), list_webftp_logs (audit trail).',
     annotations=READ_ONLY,
     meta={'anthropic/searchHint': 'webftp downloads history list files'},
 )
 async def webftp_downloads_list(
-    workspace: str, server_id: OptionalServerId = None, region: str = '', **kwargs: str
+    workspace: str,
+    server_id: OptionalServerId = None,
+    page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
+    page_size: Annotated[int | None, Field(description=PAGE_SIZE_DESCRIPTION)] = None,
+    region: str = '',
+    **kwargs: str,
 ) -> ToolResponse:
     """List download requests (download history)."""
     token = kwargs.get('token')
 
-    params = build_list_params(server=server_id)
+    params = build_list_params(page=page, page_size=page_size, server=server_id)
 
     return await http_call_response(
         http_client.get,

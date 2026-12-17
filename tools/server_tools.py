@@ -5,7 +5,12 @@ from typing import Annotated
 from pydantic import Field
 
 from utils.api_call import http_call_response
-from utils.common import build_list_params, exclude_none
+from utils.common import (
+    PAGE_DESCRIPTION,
+    PAGE_SIZE_DESCRIPTION,
+    build_list_params,
+    exclude_none,
+)
 from utils.decorators import mcp_tool_handler
 from utils.error_handler import format_validation_error, uuid_field_error
 from utils.http_client import http_client
@@ -206,13 +211,20 @@ async def get_collection_profile(
     description=(
         'List documentation notes attached to a server. Returns note content, author, and timestamps. '
         'Use this to review existing server documentation or operational records. '
+        'Results are paginated: compare the response `count` against the number of `results` '
+        'and follow the `next` page number to see every note. '
         'Related: create_server_note (add new notes).'
     ),
     annotations=READ_ONLY,
     meta={'anthropic/searchHint': 'server notes documentation'},
 )
 async def list_server_notes(
-    server_id: ServerId, workspace: str, region: str = '', **kwargs: str
+    server_id: ServerId,
+    workspace: str,
+    page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
+    page_size: Annotated[int | None, Field(description=PAGE_SIZE_DESCRIPTION)] = None,
+    region: str = '',
+    **kwargs: str,
 ) -> ToolResponse:
     """Get list of notes for a specific server.
 
@@ -227,13 +239,15 @@ async def list_server_notes(
     # Get token (injected by decorator)
     token = kwargs.get('token')
 
-    # Make async call to server notes endpoint with server filter
+    params = build_list_params(page=page, page_size=page_size, server=server_id)
+
     return await http_call_response(
         http_client.get,
         region=region,
         workspace=workspace,
-        endpoint=f'/api/servers/notes/?server={server_id}',
+        endpoint='/api/servers/notes/',
         token=token,
+        params=params,
         default_message='Failed to list server notes',
         server_id=server_id,
     )
