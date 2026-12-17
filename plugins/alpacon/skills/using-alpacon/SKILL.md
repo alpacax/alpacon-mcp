@@ -32,7 +32,7 @@ Give each non-routine command a `purpose` naming a fact about this host. A `stat
 
 ## Approvals belong to people
 
-A person approves Work Sessions, held commands, sudo, and sudo policy requests, in the Alpacon web console or Slack. No tool approves these, and the agent must not try. When a result has `status="pending_approval"`, show the person what is waiting and where it is decided, then act on its `category`:
+A person approves Work Sessions, held commands, sudo, and sudo policy requests, in the Alpacon web console or Slack. No tool approves these, and the agent must not try. When a result has `status="pending_approval"`, show the person what is waiting and where it is decided—or, for a session whose `admission_state` is `risk_band_pending`, that the server is rating its risk and has asked no approver yet—then act on its `category`:
 
 - `COMMAND_AWAITING_APPROVAL`: the command runs on its own once approved. Read its result with `check_command_status` and the `command_id`. Do not submit it again, through `execute_command` or `execute_file`; a second submission may run it twice.
 - `WORK_SESSION_PENDING`, `WORK_SESSION_MOD_PENDING`, `WORK_SESSION_EXTENSION_PENDING`: poll `work_session_get` until the session shows the decision. Do not send the create, update, or extension again.

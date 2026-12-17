@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, fields
 from time import monotonic
-from typing import Literal
+from typing import Literal, cast
 from urllib.parse import urlsplit, urlunsplit
 from xml.sax.saxutils import escape
 
@@ -32,7 +32,7 @@ from utils.common import (
 from utils.http_client import http_client
 from utils.logger import get_logger
 from utils.notification_context import ConsoleLinks
-from utils.session_admission import AdmissionState
+from utils.session_admission import ADMISSION_WAITS, AdmissionState
 
 logger = get_logger('local_signal')
 
@@ -97,7 +97,6 @@ _SESSION_ID = re.compile(r'[A-Za-z0-9_-]{1,64}')
 _WORD_SPACE = ' \t\n\r'
 _MAX_BODY = 256
 _PENDING_TTL = 10 * 60
-_ADMISSION_WAITS = frozenset({'risk_band_pending', 'approval_pending'})
 _PAUSE_COMMAND_PREFIX = 'command:'
 _PAUSE_SESSION_PREFIX = 'session:'
 # Cloud console links use the built-in domain, never an inferred API parent.
@@ -399,7 +398,7 @@ class RateLimiter:
         this process announced ended. A plain read of any other session is silent."""
         key = (session_id[:128], workspace, region)
         known = self._admission_waits.pop(key, None)
-        waits = state in _ADMISSION_WAITS
+        waits = state in ADMISSION_WAITS
         if known is None and not (created and waits):
             return None
         if waits:
@@ -814,15 +813,41 @@ def _raw_string(fields: Mapping[str, object], key: str) -> str:
     return value if isinstance(value, str) else ''
 
 
+def _admission_to_signal(
+    result: Mapping[str, object], arguments: Mapping[str, object], tool_name: str
+) -> AdmissionState | None:
+    """The admission state ``result`` signals, or None.
+
+    A session tool signals a change only. A refused operation signals its session's wait
+    every time, because work stopped.
+    """
+    state = cast(AdmissionState | None, result.get('admission_state'))
+    # A queued change asks for an approval of its own, whatever opened the session.
+    if state is None or result.get('category') == 'WORK_SESSION_MOD_PENDING':
+        return None
+    session_tool = tool_name.startswith('work_session_')
+    data = result.get('data')
+    change = _limiter.admission_change(
+        _raw_string(data if isinstance(data, dict) else {}, 'id')
+        if session_tool
+        else resolve_work_session_id(_raw_string(arguments, 'work_session_id')) or '',
+        state,
+        _string(arguments, 'workspace'),
+        _string(arguments, 'region'),
+        created=tool_name == 'work_session_create',
+    )
+    return change if session_tool or state not in ADMISSION_WAITS else state
+
+
 def _from_result(
     result: Mapping[str, object],
     arguments: Mapping[str, object],
     tool_name: str,
     console_url: str = '',
-    admission: AdmissionState | None = None,
 ) -> Signal | None:
     if tool_name.startswith('list_') or tool_name == 'explain_approval_decision':
         return None
+    admission = _admission_to_signal(result, arguments, tool_name)
     data = result.get('data')
     details = result.get('details')
     row = data if isinstance(data, dict) else details
@@ -879,10 +904,10 @@ def _from_result(
         kind = admission
     elif approval_pending:
         kind = 'approval_pending'
+    elif code == 'work_session_not_active':
+        return None  # decided since the refusal: no change to announce, no denial
     elif (
         tool_name in DENIAL_TOOLS
-        # An error with this code reports a decision made after the refusal.
-        and code != 'work_session_not_active'
         and gate in _REFUSAL_GATES
         and cause not in _APPROVAL_LAPSES
         and _string(result, 'error_code') not in _APPROVAL_LAPSES
@@ -1022,32 +1047,8 @@ def signal_result(
                 _string(arguments, 'workspace'),
                 _string(arguments, 'region'),
             )
-        # A queued change asks for an approval of its own, whatever opened the session.
-        admission: AdmissionState | None = (
-            None
-            if result.get('category') == 'WORK_SESSION_MOD_PENDING'
-            else result.get('admission_state')
-        )
-        if admission is not None:
-            session_tool = tool_name.startswith('work_session_')
-            session = data if isinstance(data, dict) else {}
-            change = _limiter.admission_change(
-                _raw_string(session, 'id')
-                if session_tool
-                else resolve_work_session_id(_raw_string(arguments, 'work_session_id'))
-                or '',
-                admission,
-                _string(arguments, 'workspace'),
-                _string(arguments, 'region'),
-                created=tool_name == 'work_session_create',
-            )
-            # A refused operation in a waiting session always signals that wait.
-            if session_tool or admission not in _ADMISSION_WAITS:
-                admission = change
         link = console_links.get(id(result)) if console_links else None
-        signal = _from_result(
-            result, arguments, tool_name, link[1] if link else '', admission
-        )
+        signal = _from_result(result, arguments, tool_name, link[1] if link else '')
         if signal is not None:
             folded = _limiter.take(
                 signal.session_id,

@@ -27,7 +27,6 @@ from utils.http_client import http_client
 from utils.session_admission import (
     ADMISSION_STATE_DESCRIPTION,
     RISK_BAND_PENDING_MESSAGE,
-    RISK_BAND_PENDING_NEXT_ACTION,
     admission_state,
     attach_admission_state,
     attach_admission_states,
@@ -208,18 +207,14 @@ async def work_session_create(
     ):
         return err
 
-    # A Work Session created by an agent commonly lands in `pending`: it must be
-    # approved by a human out-of-band before any scoped action (command/file
-    # transfer) is allowed (ADR 0015). Surface that as a structured
-    # pending-approval signal so the agent waits/escalates instead of proceeding
-    # to run commands against a session that is not yet active.
-    state = admission_state(result)
+    # A new session commonly lands in `pending`, for its risk rating or for a person's
+    # approval. Report that as `pending_approval`, so the agent waits instead of running
+    # commands in a session that is not active yet.
     if isinstance(result, dict) and result.get('status') == 'pending':
         session_id = result.get('id')
-        awaits_rating = state == 'risk_band_pending'
         response = pending_approval_response(
             RISK_BAND_PENDING_MESSAGE
-            if awaits_rating
+            if admission_state(result) == 'risk_band_pending'
             else 'This Work Session was created but is pending human approval. A '
             'human must approve it out-of-band (Alpacon web console or Slack) '
             'before any command or file transfer in this session will run. Call '
@@ -231,16 +226,9 @@ async def work_session_create(
             region=region,
             workspace=workspace,
         )
-        if awaits_rating:
-            # A rule may still open the session, so no person is asked for yet.
-            response['requires_human_approval'] = False
-            response['next_action'] = RISK_BAND_PENDING_NEXT_ACTION
-        if state is not None:
-            response['admission_state'] = state
     else:
-        response = attach_admission_state(
-            success_response(data=result, region=region, workspace=workspace)
-        )
+        response = success_response(data=result, region=region, workspace=workspace)
+    response = attach_admission_state(response)
 
     if (
         isinstance(result, dict)

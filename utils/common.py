@@ -151,6 +151,15 @@ PAUSE_DENIAL_CODES: frozenset[str] = frozenset(
 # The stored status of a paused Work Session.
 WORK_SESSION_STATUS_PAUSED = 'paused'
 
+# The stored statuses a Work Session never leaves.
+WORK_SESSION_ENDED_STATUSES = (
+    'rejected',
+    'cancelled',
+    'completed',
+    'expired',
+    'revoked',
+)
+
 WORK_SESSION_PAUSED_NEXT_ACTION = (
     'The Work Session is paused. Stop: do not retry, resubmit, or open another '
     'Work Session to get around it. Only a person can resume or end it, in the '

@@ -625,10 +625,8 @@ def with_error_handling[**P, R](
                     except (UpstreamAuthError, MfaStepUpRequired):
                         if result.get('deploy_shell_results') is None:
                             raise
-                        # A fleet result names the accepted commands, so it is kept.
-                        # The wrapper still asks for a recorded step-up. An expired
-                        # login would replace the result: leave it to the next call,
-                        # unless a command of this one needed it too.
+                        # An expired login would replace the fleet result: leave it to
+                        # the next call, unless a command of this one needed it too.
                         if signal and not already_signalled:
                             signal.clear()
                 return enrich_error_response(result, tool_name=func_name)

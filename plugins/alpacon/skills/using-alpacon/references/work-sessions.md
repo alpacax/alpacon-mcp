@@ -12,7 +12,7 @@ A Work Session is the approved window an agent works inside: which servers, whic
 
 ## Waiting for approval
 
-A new session that needs approval comes back as `status="pending_approval"` with `category="WORK_SESSION_PENDING"`; otherwise it comes back as `success`, and `data.status` says whether it is active yet. For a pending one, tell the person it waits for approval in the Alpacon web console or Slack—or, when `admission_state` is `risk_band_pending`, that the server is rating its risk and has asked no approver yet—then poll `work_session_get` and read `data.status`:
+A new session that needs approval or still waits for its risk rating comes back as `status="pending_approval"` with `category="WORK_SESSION_PENDING"`; otherwise it comes back as `success`, and `data.status` says whether it is active yet. For a pending one, tell the person it waits for approval in the Alpacon web console or Slack—or, when `admission_state` is `risk_band_pending`, that the server is rating its risk and has asked no approver yet—then poll `work_session_get` and read `data.status`:
 
 - `active`: proceed.
 - `pending` or `approved`: keep waiting; do not run commands yet.
@@ -26,7 +26,7 @@ When the server reports it, the top-level `admission_state` says what a session 
 - `approval_pending`: a person must approve it. Tell the person, then poll.
 - `opened_by_rule`: a workspace rule opened it and no person approved it.
 - `approved_by_person`: a person approved it.
-- `rejected_by_rule`: a workspace rule rejected it. Stop, and tell the person the gate in `data.rejection_gate`.
+- `rejected_by_rule`: a workspace rule rejected it. Stop, and tell the person the gate in `data.rejection_gate`, or in the result's own `rejection_gate` when a refused command or transfer reports it.
 
 Never close, recreate or reword a session to change its rating. `data.ai_suggestion.risk_level` carries the rating only once the server returns it, after the decision; do not guess one before that.
 

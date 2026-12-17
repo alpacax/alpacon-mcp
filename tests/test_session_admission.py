@@ -9,7 +9,11 @@ import pytest
 
 from tests.command_support import _GATE_ENVELOPE_NOT_ACTIVE, HTTP_CLIENT_MODULES
 from tests.conftest import http_client_fixture, tool_descriptions
-from tools.command_tools import execute_command, execute_command_multi_server
+from tools.command_tools import (
+    execute_command,
+    execute_command_multi_server,
+    execute_file,
+)
 from tools.webftp_tools import webftp_download_file
 from tools.work_session_tools import (
     work_session_create,
@@ -37,6 +41,7 @@ mock_http_client = http_client_fixture(
 RECORDED: dict[str, dict[str, object]] = json.loads(
     Path(__file__).with_name('work_session_admission.json').read_text()
 )
+SKILL = Path(__file__).parents[1] / 'plugins/alpacon/skills/using-alpacon'
 SESSION_ID = '550e8400-e29b-41d4-a716-446655440020'
 SERVER_ID = '550e8400-e29b-41d4-a716-446655440001'
 # What a server that predates the state fields leaves out.
@@ -191,6 +196,21 @@ class TestCreate:
         assert result['admission_state'] == 'approval_pending'
         assert result['requires_human_approval'] is True
         assert 'pending human approval' in result['message']
+
+    @pytest.mark.asyncio
+    async def test_waiting_for_an_approver_adds_only_the_state(
+        self, mock_http_client, mock_token_manager
+    ):
+        scenario = 'created_waiting_for_approver'
+        before = await create(mock_http_client, from_older_server(scenario))
+
+        result = await create(mock_http_client, recorded(scenario))
+
+        assert result == {
+            **before,
+            'admission_state': 'approval_pending',
+            'data': recorded(scenario),
+        }
 
     @pytest.mark.asyncio
     async def test_a_session_a_rule_opened_says_so(
@@ -740,6 +760,39 @@ class TestRefusedWhileTheSessionWaits:
         assert step in result['next_action']
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('scenario', 'explanation'),
+        [
+            ('waiting_for_rating', 'The attached Work Session is not active yet. It '),
+            (
+                'opened_by_rule_after_rating',
+                'The attached Work Session was not active ',
+            ),
+            ('rejected_by_rule', 'The attached Work Session is rejected '),
+        ],
+    )
+    async def test_a_refused_host_file_write_still_says_what_failed(
+        self, mock_http_client, mock_token_manager, scenario, explanation
+    ):
+        mock_http_client.post.return_value = _GATE_ENVELOPE_NOT_ACTIVE
+        mock_http_client.get.return_value = recorded(scenario)
+
+        result = await execute_file(
+            server_id=SERVER_ID,
+            path='/opt/deploy.sh',
+            content='uptime',
+            write_file=True,
+            workspace='testworkspace',
+            region='ap1',
+            work_session_id=SESSION_ID,
+        )
+
+        assert result['message'].startswith(
+            'Could not write /opt/deploy.sh on the host, so nothing was submitted: '
+            + explanation
+        )
+
+    @pytest.mark.asyncio
     async def test_a_rule_rejection_names_its_gate(
         self, mock_http_client, mock_token_manager
     ):
@@ -1016,3 +1069,18 @@ async def test_guidance_tells_the_model_to_wait_and_not_to_recreate():
         for state in set(STATES.values()):
             assert state in descriptions[tool]
     assert 'to change its rating' in descriptions['work_session_create']
+
+
+@pytest.mark.parametrize(
+    ('path', 'start'),
+    [
+        ('SKILL.md', 'A person approves Work Sessions'),
+        ('references/approvals.md', 'A person decides every access approval'),
+        ('references/approvals.md', '- `WORK_SESSION_PENDING`:'),
+    ],
+)
+def test_the_skill_does_not_send_every_waiting_session_to_a_person(path, start):
+    lines = (SKILL / path).read_text().splitlines()
+    (guidance,) = (line for line in lines if line.startswith(start))
+
+    assert '`admission_state`' in guidance
