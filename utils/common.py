@@ -39,7 +39,8 @@ except importlib.metadata.PackageNotFoundError:
 MCP_USER_AGENT = f'alpacon-mcp/{MCP_VERSION} (MCP-Server; persistent-pool) Python/{platform.python_version()}'
 
 PAGE_DESCRIPTION = (
-    'Page number, starting at 1; follow `next` in the response for the following pages.'
+    'Page number, starting at 1; follow `next` in the response for the following pages, '
+    'keeping the page size unchanged.'
 )
 PAGE_SIZE_DESCRIPTION = 'Records per page, up to 100; the server defaults to 15.'
 

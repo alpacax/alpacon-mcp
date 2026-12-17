@@ -1094,6 +1094,7 @@ class TestLostSubmissionIsNotResubmitted:
             'follow next with page until the oldest entry predates it'
             in result['message']
         )
+        assert 'keep one limit' in result['message']
         assert 'If the history cannot settle it, ask a human' in result['message']
 
     @pytest.mark.asyncio
