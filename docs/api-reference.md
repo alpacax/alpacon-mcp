@@ -1087,7 +1087,7 @@ Preview a session modification that carries an execution plan, without applying 
 
 Each step of `execution_plan` runs on one `server` (UUID) as one `username`, with an optional `groupname`. A step is either an exact `line`, with an optional `shell` (`system` by default, or `internal`), or a `file` run (`interpreter`, `path`, `content` and optional `args`), never both. `proposed_class` is `read`, `write` or `destructive`. `expected_result` says what the step shows when it works, and `evidence_steps` lists the earlier steps it relies on, ascending; a step's order is its place in the list, counted from 0. The steps are sent as given: this MCP server checks none of them, and Alpacon decides.
 
-Nothing is applied or stored: the session keeps its fields, no approval request is opened and no evaluation is recorded, so calling the tool again is safe. `data` is the server's answer unchanged:
+Nothing is applied or stored: the session keeps its fields, no approval request is opened and no evaluation is recorded. Every call evaluates each step again and counts toward the workspace's AI usage, so preview after changing the plan or the session, not to poll. `data` is the server's answer unchanged:
 
 | Field | Meaning |
 |---|---|

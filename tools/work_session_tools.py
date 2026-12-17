@@ -632,7 +632,9 @@ async def work_session_update(
     description=(
         'Preview a Work Session modification that carries an execution plan, '
         'without applying it: the session does not change, no approval request is '
-        'opened and nothing is stored, so calling it again is safe. Alpacon '
+        'opened and the evaluation is not kept. Every call evaluates each step '
+        "again and counts toward the workspace's AI usage, so preview after "
+        'changing the plan or the session, not to poll. Alpacon '
         'validates and evaluates the body as it would the same modification '
         'submitted for approval, and data carries its answer unchanged: steps '
         "(each step's proposed_class, effective_class, risk_level and approved), "
