@@ -95,6 +95,19 @@ Things the code will not tell you at a glance:
   caught by the bind alone and so only at INFO. `health_check` sits outside the
   decorator entirely because it must answer before any JWT exists, and borrows
   `@with_error_handling` alone for the error shape.
+- **A `work_session_not_active` refusal costs one extra session read** (#520).
+  The refusal does not say whether the session waits for its risk rating or for
+  a person, so `with_error_handling` reads the session named by
+  `work_session_id` and `explain_refused_wait` (`utils/session_admission.py`)
+  rewrites the guidance. Do not answer it from an earlier result: the wait may
+  have moved on since, and only a session that still waits stays a
+  `pending_approval`. A read that fails must leave the result as it is once a
+  request of the call went through (`mfa_step_up.sent_requests()`): an accepted
+  command or an `execute_file` upload must not be sent again. An MFA step-up on
+  that read returns a fleet result as `partial_result` and a single operation's
+  requests in `already_sent`; a sign-in is left to the next call and named in
+  each refusal's `next_action`. When nothing went through, the refusal gives way
+  to the re-auth.
 - **`AlpaconHTTPClient` never caches a response, deliberately.** Every read worth
   caching—the server list, process info, IAM users and groups—comes back filtered
   by the calling token's permissions, and nothing in this process sees a grant

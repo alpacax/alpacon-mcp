@@ -2,13 +2,13 @@
 
 ## Who decides
 
-A person decides every access approval: Work Sessions and changes to them, held commands, sudo, and sudo policy requests. They decide in the Alpacon web console or in Slack. No MCP tool approves or rejects these, and a `pending_approval` result carries `approvable_by_agent: false`. Tell the person what waits and where, then follow the result's `next_action`.
+A person decides every access approval: Work Sessions and changes to them, held commands, sudo, and sudo policy requests. They decide in the Alpacon web console or in Slack. No MCP tool approves or rejects these, and a `pending_approval` result carries `approvable_by_agent: false`. Tell the person what waits and where—or, for a session whose `admission_state` is `risk_band_pending`, that the server is rating its risk and has asked no approver yet—then follow the result's `next_action`.
 
 ## Next step by `category`
 
 The `category` on a `pending_approval` result says what is waiting, and the right next step differs:
 
-- `WORK_SESSION_PENDING`: the session is not active yet. Poll `work_session_get` until `data.status` is `active`, then go on. Do not open another session. See [work-sessions.md](work-sessions.md).
+- `WORK_SESSION_PENDING`: the session is not active yet; `admission_state`, when the server reports it, says what it waits for. Poll `work_session_get` until `data.status` is `active`, then go on. Do not open another session. See [work-sessions.md](work-sessions.md).
 - `WORK_SESSION_MOD_PENDING`: a modification request from `work_session_update` waits. The session keeps its old settings meanwhile. Poll `work_session_get` until `pending_modification_request` clears, then check that the servers and scopes you asked for are there before relying on them. Do not send the update again, even when `next_action` says to retry.
 - `WORK_SESSION_EXTENSION_PENDING`: a `work_session_extend` waits. The session keeps its old `expires_at`. Poll `work_session_get` until `expires_at` changes; do not send the extension again, which files a second request. A rejected extension leaves `expires_at` as it was, so if it stays unchanged, ask the person whether the extension was decided.
 - `ACL_CHANGE_PENDING`: give the `approval_request_id` and `review_url`, if present, to a person to decide in the Alpacon web console. The old rule stays in force while an edit waits and if it is rejected. After approval, check the ACL list tool named in `next_action`. Do not resend the change.
