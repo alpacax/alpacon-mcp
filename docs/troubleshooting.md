@@ -308,7 +308,7 @@ Personal API tokens and OAuth/browser callers use an active, approved Work Sessi
 
 #### Solutions
 
-- `work_session_not_active`: the session exists but awaits human approval. Someone approves it in the Alpacon web console or Slack; then retry
+- `work_session_not_active`: the session exists but is not active yet. When `admission_state` is `risk_band_pending`, the server is rating its risk and has asked no approver: wait, then read `work_session_get`. When the result is still `status="pending_approval"` otherwise, someone approves it in the Alpacon web console or Slack. Retry once it is active. With `status="error"`, the session was decided in the meantime: follow `next_action`
 - `work_session_required`: open one with `work_session_create`, requesting only the scopes you need (`command`, `webftp`, `tunnel`, `sudo`)
 - `work_session_scope_not_allowed` / `work_session_server_not_allowed`: the session's scope or server list doesn't cover this call—`work_session_update` it, or open a session that does
 - `work_session_expired`: open a new one with `work_session_create`; an expired session cannot be extended

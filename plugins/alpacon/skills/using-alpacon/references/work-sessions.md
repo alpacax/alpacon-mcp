@@ -12,13 +12,23 @@ A Work Session is the approved window an agent works inside: which servers, whic
 
 ## Waiting for approval
 
-A new session that needs approval comes back as `status="pending_approval"` with `category="WORK_SESSION_PENDING"`; otherwise it comes back as `success`, and `data.status` says whether it is active yet. For a pending one, tell the person it waits for approval in the Alpacon web console or Slack, then poll `work_session_get` and read `data.status`:
+A new session that needs approval or still waits for its risk rating comes back as `status="pending_approval"` with `category="WORK_SESSION_PENDING"`; otherwise it comes back as `success`, and `data.status` says whether it is active yet. For a pending one, tell the person it waits for approval in the Alpacon web console or Slack—or, when `admission_state` is `risk_band_pending`, that the server is rating its risk and has asked no approver yet—then poll `work_session_get` and read `data.status`:
 
 - `active`: proceed.
 - `pending` or `approved`: keep waiting; do not run commands yet.
 - `rejected`, `cancelled`, `expired`, `revoked`, or `completed` before you closed it: stop and tell the person. A finished session cannot be revived; a new task needs a new session.
 
 The top-level `status` of `work_session_get` is `success` on any good read; the session state is `data.status`.
+
+When the server reports it, the top-level `admission_state` says what a session waits for or how it was decided:
+
+- `risk_band_pending`: the server is rating the session's risk and has asked no approver yet. Wait and poll; do not tell the person to approve it.
+- `approval_pending`: a person must approve it. Tell the person, then poll.
+- `opened_by_rule`: a workspace rule opened it and no person approved it.
+- `approved_by_person`: a person approved it.
+- `rejected_by_rule`: a workspace rule rejected it. Stop, and tell the person the gate in `data.rejection_gate`, or in the result's own `rejection_gate` when a refused command or transfer reports it.
+
+Never close, recreate or reword a session to change its rating. `data.ai_suggestion.risk_level` carries the rating only once the server returns it, after the decision; do not guess one before that.
 
 ## Changing a session
 
@@ -50,7 +60,7 @@ A command or transfer the session does not cover fails before it runs with `stat
 - `work_session_server_not_allowed`: the server is not in the session. Add it with `work_session_update(servers=[...])`, keeping the existing servers.
 - `work_session_assignee_mismatch`: the session belongs to someone else. Use your own.
 
-`work_session_not_active` is reported as `pending_approval` with `category="WORK_SESSION_PENDING"`: wait for the session as above.
+`work_session_not_active` is reported as `pending_approval` with `category="WORK_SESSION_PENDING"`, with the same `admission_state` when the server reports it: wait for the session as above. With `status="error"` instead, the session was decided right after the refusal: follow `next_action`.
 
 ## A paused session
 

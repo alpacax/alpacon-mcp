@@ -33,6 +33,12 @@ def ledger_tool_selection(monkeypatch) -> Callable[[bool], None]:
 
 
 @pytest.fixture(autouse=True)
+def no_default_work_session(monkeypatch):
+    """Drop the developer's own session: a refused call would read it for real."""
+    monkeypatch.delenv('ALPACON_WORK_SESSION', raising=False)
+
+
+@pytest.fixture(autouse=True)
 def desktop_notifications(monkeypatch):
     notifier = MagicMock()
     monkeypatch.setattr(local_signal, 'notify', notifier)
