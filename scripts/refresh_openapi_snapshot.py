@@ -6,6 +6,8 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Iterator
+from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -56,33 +58,44 @@ def resolve(document: Document, node: Document) -> Document:
     return node
 
 
-def body_fields(document: Document, schema: Document) -> Fields:
+def body_fields(document: Document, members: tuple[Document, ...]) -> Fields:
     fields: set[str] = set()
     read_only: set[str] = set()
     required: set[str] = set()
-    members = [schema]
-    while members:
-        member = resolve(document, members.pop())
+    for member in members:
         for name, value in member.get('properties', {}).items():
             fields.add(name)
             if resolve(document, value).get('readOnly', False):
                 read_only.add(name)
         required.update(member.get('required', ()))
-        members.extend(member.get('allOf', ()))
     writable = fields - read_only
     return {'properties': sorted(writable), 'required': sorted(required & writable)}
 
 
-def body_options(document: Document, schema: Document) -> list[Fields]:
+def body_members(
+    document: Document, schema: Document
+) -> Iterator[tuple[Document, ...]]:
     schema = resolve(document, schema)
-    alternatives = schema.get('oneOf') or schema.get('anyOf')
-    if alternatives:
-        return [
-            fields
-            for member in alternatives
-            for fields in body_options(document, member)
-        ]
-    return [body_fields(document, schema)]
+    groups = [
+        list(body_members(document, member)) for member in schema.get('allOf', ())
+    ]
+    for keyword in ('oneOf', 'anyOf'):
+        if alternatives := schema.get(keyword):
+            groups.append(
+                [
+                    option
+                    for member in alternatives
+                    for option in body_members(document, member)
+                ]
+            )
+    for combination in product(*groups):
+        yield (schema, *(member for members in combination for member in members))
+
+
+def body_options(document: Document, schema: Document) -> list[Fields]:
+    return [
+        body_fields(document, members) for members in body_members(document, schema)
+    ]
 
 
 def reduce_paths(document: Document) -> dict[str, dict[str, Operation]]:

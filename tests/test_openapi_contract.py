@@ -2,7 +2,9 @@ import asyncio
 import importlib
 import json
 from copy import deepcopy
+from inspect import signature
 from pathlib import Path
+from typing import cast
 from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
@@ -10,11 +12,13 @@ import httpx
 import pytest
 from mcp.types import CallToolResult, Tool
 
+from scripts.refresh_openapi_snapshot import body_options
 from server import TOOLS_PACKAGE, _modules_to_load, mcp
 from tests.conftest import VALID_SERVER_ID, work_session_body
 from tests.contract.openapi import Contract, Mismatch, Request
 from utils.http_client import AlpaconHTTPClient
 from utils.ledger_auth import ledger_authorizer
+from utils.types import JsonValue, QueryParams, RequestBody
 
 SNAPSHOT = Path(__file__).with_name('contract') / 'alpacon_openapi_snapshot.json'
 TRANSFER_URL = 'https://presigned.example.test/file'
@@ -26,238 +30,283 @@ EXCLUDED_TOOLS = {
 }
 
 
-KNOWN_MISMATCHES: dict[Mismatch, str] = {
+KNOWN_MISMATCHES: dict[Mismatch, tuple[set[str], str]] = {
     (
         'create_iam_group',
         'POST',
         '/api/iam/groups/',
         'required',
         'display_name',
-    ): 'The create schema requires a display name, which the tool can omit.',
+    ): (
+        {'minimal'},
+        'The create schema requires a display name, which the tool can omit.',
+    ),
     (
         'create_registration_token',
         'POST',
         '/api/servers/registration-tokens/',
         'body',
         'description',
-    ): 'The registration-token create serializer has no description field.',
+    ): ({'full'}, 'The registration-token create serializer has no description field.'),
     (
         'execute_command',
         'POST',
         '/api/events/commands/',
         'body',
         'shell',
-    ): 'The command create serializer no longer exposes shell.',
+    ): (
+        {'extra-1', 'full', 'minimal'},
+        'The command create serializer no longer exposes shell.',
+    ),
     (
         'execute_command_multi_server',
         'POST',
         '/api/events/commands/',
         'body',
         'shell',
-    ): 'The command create serializer no longer exposes shell.',
+    ): ({'full', 'minimal'}, 'The command create serializer no longer exposes shell.'),
     (
         'get_disk_io',
         'GET',
         '/api/metrics/realtime/disk-io/device/',
         'query',
         'server',
-    ): 'The disk device action reads server from the query but omits it from OpenAPI.',
+    ): (
+        {'minimal'},
+        'The disk device action reads server from the query but omits it from OpenAPI.',
+    ),
     (
         'get_disk_usage',
         'GET',
         '/api/metrics/realtime/disk-usage/device/',
         'query',
         'server',
-    ): 'The disk device action reads server from the query but omits it from OpenAPI.',
+    ): (
+        {'minimal'},
+        'The disk device action reads server from the query but omits it from OpenAPI.',
+    ),
     (
         'get_registration_guide',
         'POST',
         '/api/servers/registration-methods/{id}/guide/',
         'body',
         'platform',
-    ): "OpenAPI omits the guide action's dynamic request serializer.",
+    ): (
+        {'full', 'minimal'},
+        "OpenAPI omits the guide action's dynamic request serializer.",
+    ),
     (
         'get_registration_guide',
         'POST',
         '/api/servers/registration-methods/{id}/guide/',
         'body',
         'registration_token',
-    ): "OpenAPI omits the guide action's dynamic request serializer.",
+    ): (
+        {'full', 'minimal'},
+        "OpenAPI omits the guide action's dynamic request serializer.",
+    ),
     (
         'get_registration_guide',
         'POST',
         '/api/servers/registration-methods/{id}/guide/',
         'body',
         'server_name',
-    ): "OpenAPI omits the guide action's dynamic request serializer.",
+    ): ({'full'}, "OpenAPI omits the guide action's dynamic request serializer."),
     (
         'get_registration_guide',
         'POST',
         '/api/servers/registration-methods/{id}/guide/',
         'query',
         'response_type',
-    ): "OpenAPI omits the guide action's query serializer.",
+    ): ({'full', 'minimal'}, "OpenAPI omits the guide action's query serializer."),
     (
         'list_activity_logs',
         'GET',
         '/api/audit/activity/',
         'query',
         'cursor',
-    ): 'OpenAPI omits the Elasticsearch pagination parameters.',
+    ): ({'full'}, 'OpenAPI omits the Elasticsearch pagination parameters.'),
     (
         'list_activity_logs',
         'GET',
         '/api/audit/activity/',
         'query',
         'page_size',
-    ): 'OpenAPI omits the Elasticsearch pagination parameters.',
+    ): ({'full'}, 'OpenAPI omits the Elasticsearch pagination parameters.'),
     (
         'list_server_logs',
         'GET',
         '/api/history/logs/',
         'query',
         'cursor',
-    ): 'OpenAPI omits the Elasticsearch pagination parameters.',
+    ): ({'full'}, 'OpenAPI omits the Elasticsearch pagination parameters.'),
     (
         'list_server_logs',
         'GET',
         '/api/history/logs/',
         'query',
         'page_size',
-    ): 'OpenAPI omits the Elasticsearch pagination parameters.',
+    ): ({'full'}, 'OpenAPI omits the Elasticsearch pagination parameters.'),
     (
         'list_server_logs',
         'GET',
         '/api/history/logs/',
         'query',
         'server',
-    ): 'OpenAPI omits the host-log Elasticsearch server filter.',
+    ): ({'full'}, 'OpenAPI omits the host-log Elasticsearch server filter.'),
     (
         'list_webftp_logs',
         'GET',
         '/api/history/webftp-logs/',
         'query',
         'cursor',
-    ): 'OpenAPI omits the Elasticsearch pagination parameters.',
+    ): ({'full'}, 'OpenAPI omits the Elasticsearch pagination parameters.'),
     (
         'list_webftp_logs',
         'GET',
         '/api/history/webftp-logs/',
         'query',
         'page_size',
-    ): 'OpenAPI omits the Elasticsearch pagination parameters.',
+    ): ({'full'}, 'OpenAPI omits the Elasticsearch pagination parameters.'),
     (
         'list_webftp_logs',
         'GET',
         '/api/history/webftp-logs/',
         'query',
         'server',
-    ): 'OpenAPI omits the WebFTP log Elasticsearch server filter.',
+    ): ({'full'}, 'OpenAPI omits the WebFTP log Elasticsearch server filter.'),
     (
         'show_mfa',
         'GET',
         '/api/auth0/mfa/',
         'query',
         'location',
-    ): "OpenAPI omits the MFA link action's query fields.",
+    ): ({'full'}, "OpenAPI omits the MFA link action's query fields."),
     (
         'show_mfa',
         'GET',
         '/api/auth0/mfa/',
         'query',
         'workspace',
-    ): "OpenAPI omits the MFA link action's query fields.",
+    ): ({'full'}, "OpenAPI omits the MFA link action's query fields."),
     (
         'unregister_server',
         'DELETE',
         '/api/servers/servers/{id}/',
         'query',
         'auto',
-    ): 'OpenAPI omits the server delete query serializer.',
+    ): ({'full', 'minimal'}, 'OpenAPI omits the server delete query serializer.'),
     (
         'unregister_server',
         'DELETE',
         '/api/servers/servers/{id}/',
         'query',
         'purge_provisioned_accounts',
-    ): 'OpenAPI omits the server delete query serializer.',
+    ): ({'full', 'minimal'}, 'OpenAPI omits the server delete query serializer.'),
     (
         'update_iam_user',
         'PATCH',
         '/api/iam/users/{id}/',
         'body',
         'email',
-    ): 'The Auth0 schema omits email from the user update serializer.',
+    ): (
+        {'full', 'minimal'},
+        'The Auth0 schema omits email from the user update serializer.',
+    ),
     (
         'update_server',
         'PATCH',
         '/api/servers/servers/{id}/',
         'body',
         'description',
-    ): 'The server update serializer has no description field.',
+    ): ({'full'}, 'The server update serializer has no description field.'),
     (
         'update_workspace_preferences',
         'PATCH',
         '/api/workspaces/preferences/{workspace}/',
         'body',
         'billing_email',
-    ): 'The serializer omits billing_email when payment service is unavailable.',
+    ): (
+        {'full'},
+        'The serializer omits billing_email when payment service is unavailable.',
+    ),
     (
         'work_session_analyze',
         'POST',
         '/api/work-sessions/sessions/{id}/analyze/',
         'query',
         'force',
-    ): 'The analyze action reads force directly from the query.',
+    ): ({'full'}, 'The analyze action reads force directly from the query.'),
     (
         'work_session_analyze',
         'POST',
         '/api/work-sessions/sessions/{id}/analyze/',
         'required',
         'description',
-    ): 'OpenAPI assigns the Work Session create body to the bodyless analyze action.',
+    ): (
+        {'full', 'minimal'},
+        'OpenAPI assigns the Work Session create body to the bodyless analyze action.',
+    ),
     (
         'work_session_analyze',
         'POST',
         '/api/work-sessions/sessions/{id}/analyze/',
         'required',
         'requester_type',
-    ): 'OpenAPI assigns the Work Session create body to the bodyless analyze action.',
+    ): (
+        {'full', 'minimal'},
+        'OpenAPI assigns the Work Session create body to the bodyless analyze action.',
+    ),
     (
         'work_session_analyze',
         'POST',
         '/api/work-sessions/sessions/{id}/analyze/',
         'required',
         'scopes',
-    ): 'OpenAPI assigns the Work Session create body to the bodyless analyze action.',
+    ): (
+        {'full', 'minimal'},
+        'OpenAPI assigns the Work Session create body to the bodyless analyze action.',
+    ),
     (
         'work_session_close',
         'POST',
         '/api/work-sessions/sessions/{id}/complete/',
         'required',
         'description',
-    ): 'OpenAPI assigns the Work Session create body to the bodyless complete action.',
+    ): (
+        {'full'},
+        'OpenAPI assigns the Work Session create body to the bodyless complete action.',
+    ),
     (
         'work_session_close',
         'POST',
         '/api/work-sessions/sessions/{id}/complete/',
         'required',
         'requester_type',
-    ): 'OpenAPI assigns the Work Session create body to the bodyless complete action.',
+    ): (
+        {'full'},
+        'OpenAPI assigns the Work Session create body to the bodyless complete action.',
+    ),
     (
         'work_session_close',
         'POST',
         '/api/work-sessions/sessions/{id}/complete/',
         'required',
         'scopes',
-    ): 'OpenAPI assigns the Work Session create body to the bodyless complete action.',
+    ): (
+        {'full'},
+        'OpenAPI assigns the Work Session create body to the bodyless complete action.',
+    ),
     (
         'work_session_timeline',
         'GET',
         '/api/work-sessions/sessions/{id}/timeline/',
         'query',
         'include_records',
-    ): 'The client still sends this flag for servers that predate cursor paging.',
+    ): (
+        {'full', 'minimal'},
+        'The client still sends this flag for servers that predate cursor paging.',
+    ),
 }
 
 VALUES: dict[str, object] = {
@@ -434,19 +483,27 @@ def argument_variants(name, schema, local_file):
         for key, value in choices.items()
         if key in required or key == 'region'
     }
-    variants = [full] if full == minimal else [minimal, full]
-    variants.extend(full | overrides for overrides in EXTRA_VARIANTS.get(name, ()))
+    variants = (
+        [('full', full)] if full == minimal else [('minimal', minimal), ('full', full)]
+    )
+    variants.extend(
+        (f'extra-{index}', full | overrides)
+        for index, overrides in enumerate(EXTRA_VARIANTS.get(name, ()), start=1)
+    )
     if 'service_token_id' in TOOL_VALUES.get(name, {}) and name != 'bulk_server_acl':
         variants.append(
-            full | {'api_token_id': None, 'service_token_id': VALID_SERVER_ID}
+            (
+                'service-token',
+                full | {'api_token_id': None, 'service_token_id': VALID_SERVER_ID},
+            )
         )
     return [
-        {key: value for key, value in variant.items() if key in properties}
-        for variant in variants
+        (label, {key: value for key, value in variant.items() if key in properties})
+        for label, variant in variants
     ]
 
 
-def canned_response(tool, method, path, params):
+def canned_response(tool, method, path, params) -> JsonValue:
     if path == '/api/auth0/mfa/':
         return {'mfa_url': 'https://login.example.test/mfa'}
     if path == '/api/auth0/mfa/completion/':
@@ -462,9 +519,9 @@ def canned_response(tool, method, path, params):
     if path.endswith('/device/'):
         return {'devices': ['sda']}
     if tool.startswith('work_session_') and method != 'GET':
-        return work_session_body()
+        return cast(JsonValue, work_session_body())
     if tool == 'work_session_get':
-        return work_session_body()
+        return cast(JsonValue, work_session_body())
     if path.startswith('/api/events/commands/'):
         return {
             'id': VALID_SERVER_ID,
@@ -486,7 +543,7 @@ def canned_response(tool, method, path, params):
         }
     if path.startswith('/api/webftp/'):
         if method == 'POST':
-            transfer = {
+            transfer: dict[str, JsonValue] = {
                 'id': VALID_SERVER_ID,
                 'upload_url': TRANSFER_URL,
                 'download_url': TRANSFER_URL,
@@ -497,6 +554,21 @@ def canned_response(tool, method, path, params):
     if method == 'GET':
         return {'id': VALID_SERVER_ID, 'count': 0, 'next': None, 'results': []}
     return {'id': VALID_SERVER_ID}
+
+
+def mismatch_failures(
+    observed: set[tuple[Mismatch, str]],
+    allowlist: dict[Mismatch, tuple[set[str], str]],
+) -> list[str]:
+    expected = {
+        (mismatch, variant)
+        for mismatch, (variants, _) in allowlist.items()
+        for variant in variants
+    }
+    return [
+        *(f'Unexpected mismatch: {item!r}' for item in sorted(observed - expected)),
+        *(f'Stale mismatch: {item!r}' for item in sorted(expected - observed)),
+    ]
 
 
 @pytest.mark.asyncio
@@ -522,7 +594,7 @@ async def test_registered_tools_conform_to_the_tenant_request_contract(
         importlib.import_module(f'{TOOLS_PACKAGE}.{module}')
     tools: list[Tool] = await mcp.list_tools()
     contract = Contract(json.loads(SNAPSHOT.read_text(encoding='utf-8'))['paths'])
-    mismatches: set[Mismatch] = set()
+    mismatches: set[tuple[Mismatch, str]] = set()
     execution_errors = []
 
     async def presigned_request(self, request):
@@ -538,25 +610,47 @@ async def test_registered_tools_conform_to_the_tenant_request_contract(
     requests: list[Request] = []
     tool_name = ''
 
-    async def record(self, method, url, *, params=None, json_data=None, **kwargs):
+    async def record(
+        self,
+        method: str,
+        url: str,
+        token: str | None = None,
+        headers: dict[str, str] | None = None,
+        json_data: RequestBody | None = None,
+        params: QueryParams | None = None,
+        timeout: float | None = None,
+        *,
+        reauth_on_401: bool = True,
+    ) -> JsonValue:
+        recorded_params: dict[str, object] | None = (
+            dict(params) if params is not None else None
+        )
         requests.append(
-            Request(method.upper(), url, deepcopy(params), deepcopy(json_data))
+            Request(
+                method.upper(),
+                url,
+                deepcopy(recorded_params),
+                deepcopy(json_data),
+            )
         )
         address = urlsplit(url)
         if address.hostname == LEDGER_HOST:
             return {'id': VALID_SERVER_ID, 'workspace_id': VALID_SERVER_ID}
         return canned_response(tool_name, method.upper(), address.path, params)
 
+    assert signature(record) == signature(AlpaconHTTPClient.request)
     monkeypatch.setattr(AlpaconHTTPClient, 'request', record)
     for tool in tools:
         tool_name = tool.name
-        for arguments in argument_variants(tool.name, tool.input_schema, local_file):
+        for variant, arguments in argument_variants(
+            tool.name, tool.input_schema, local_file
+        ):
             requests.clear()
             try:
                 async with asyncio.timeout(2):
                     result = await mcp.call_tool(tool.name, arguments)
             except Exception as exc:
-                execution_errors.append(f'{tool.name} {arguments}: {exc!r}')
+                execution_errors.append(f'{tool.name} [{variant}] {arguments}: {exc!r}')
                 continue
             # The ACL ledger has its own contract. Tenant discovery is still checked.
             tenant_requests = [
@@ -567,21 +661,26 @@ async def test_registered_tools_conform_to_the_tenant_request_contract(
             if tool.name in EXCLUDED_TOOLS:
                 if requests:
                     execution_errors.append(
-                        f'Stale exclusion: {tool.name} made a request'
+                        f'Stale exclusion: {tool.name} [{variant}] made a request'
                     )
                 continue
             if not isinstance(result, CallToolResult):
-                execution_errors.append(f'{tool.name}: unexpected input request')
+                execution_errors.append(
+                    f'{tool.name} [{variant}]: unexpected input request'
+                )
                 continue
             data = result.structured_content or {}
             if result.is_error or data.get('status') == 'error' or not tenant_requests:
                 execution_errors.append(
-                    f'{tool.name} {arguments}: {data.get("message", result)}'
+                    f'{tool.name} [{variant}] {arguments}: {data.get("message", result)}'
                 )
             if tenant_requests:
                 covered.add(tool.name)
             for request in tenant_requests:
-                mismatches.update(contract.compare(tool.name, request))
+                mismatches.update(
+                    (mismatch, variant)
+                    for mismatch in contract.compare(tool.name, request)
+                )
 
     registered = {tool.name for tool in tools}
     failures = [
@@ -594,16 +693,54 @@ async def test_registered_tools_conform_to_the_tenant_request_contract(
             f'Stale exclusion: {name}'
             for name in sorted(EXCLUDED_TOOLS.keys() - registered)
         ),
-        *(
-            f'Unexpected mismatch: {item!r}'
-            for item in sorted(mismatches - KNOWN_MISMATCHES.keys())
-        ),
-        *(
-            f'Stale mismatch: {item!r}'
-            for item in sorted(KNOWN_MISMATCHES.keys() - mismatches)
-        ),
+        *mismatch_failures(mismatches, KNOWN_MISMATCHES),
     ]
     assert not failures, '\n' + '\n'.join(failures)
+
+
+def test_mismatch_in_an_unlisted_variant_fails_even_when_another_variant_is_allowlisted():
+    mismatch = ('sample', 'POST', '/api/items/', 'required', 'name')
+    allowlist = {mismatch: ({'minimal'}, 'The minimal call can omit the name.')}
+    observed = {(mismatch, 'minimal'), (mismatch, 'full')}
+
+    failures = mismatch_failures(observed, allowlist)
+
+    assert failures == [f'Unexpected mismatch: {(mismatch, "full")!r}']
+
+
+def test_mismatch_that_disappears_from_only_one_allowlisted_variant_fails():
+    mismatch = ('sample', 'POST', '/api/items/', 'required', 'name')
+    allowlist = {mismatch: ({'minimal', 'full'}, 'Both calls can omit the name.')}
+    observed = {(mismatch, 'minimal')}
+
+    failures = mismatch_failures(observed, allowlist)
+
+    assert failures == [f'Stale mismatch: {(mismatch, "full")!r}']
+
+
+@pytest.mark.parametrize('keyword', ['oneOf', 'anyOf'])
+def test_body_options_merge_common_writable_and_required_fields_into_each_alternative(
+    keyword,
+):
+    schema = {
+        'properties': {'name': {}, 'id': {'readOnly': True}},
+        'required': ['name', 'id'],
+        'allOf': [{'properties': {'owner': {}}, 'required': ['owner']}],
+        keyword: [
+            {'properties': {'email': {}, 'id': {}}, 'required': ['email', 'id']},
+            {'properties': {'phone': {}, 'owner': {'readOnly': True}}},
+        ],
+    }
+
+    options = body_options({}, schema)
+
+    assert options == [
+        {
+            'properties': ['email', 'name', 'owner'],
+            'required': ['email', 'name', 'owner'],
+        },
+        {'properties': ['name', 'phone'], 'required': ['name']},
+    ]
 
 
 @pytest.mark.parametrize(
