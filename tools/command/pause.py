@@ -30,6 +30,8 @@ async def _guidance_session(
     Once this call has sent a request, a read that needs MFA or a new sign-in leaves
     the status unverified: the result it would discard holds what was sent (#557).
     """
+    # Callers read once their fan-out has finished, so no other request of this call
+    # can signal between this sample and the read.
     signal = request_signal.current_signal()
     already_signalled = bool(signal)
     try:
@@ -76,6 +78,17 @@ async def _current_work_session(
     if sessions is not None:
         sessions[session_id] = session
     return session
+
+
+def _lead_next_action(
+    response: MutableMapping[str, JsonValue], unread: str | None
+) -> None:
+    """Open next_action with why the session could not be read, when it could not."""
+    if unread:
+        rest = response.get('next_action')
+        response['next_action'] = unread + (
+            f' {rest}' if isinstance(rest, str) and rest else ''
+        )
 
 
 def _work_session_status(session: JsonValue) -> str | None:
@@ -143,6 +156,7 @@ async def _attach_work_session_pause(
         if isinstance(paused_at := session.get('paused_at'), str):
             response['work_session_paused_at'] = paused_at
     if result.get('status') == 'cancelled':
+        _lead_next_action(response, unread)
         return
     if status != 'paused':
         if status in WORK_SESSION_ENDED_STATUSES:
@@ -157,11 +171,12 @@ async def _attach_work_session_pause(
                 response['data'] = dict(result)
                 response.pop('category', None)
         elif status is None:
-            response['next_action'] = (f'{unread} ' if unread else '') + (
+            response['next_action'] = (
                 'This command records a past Work Session pause. Check work_session_get '
                 'for its current status before proceeding; continue only if active, '
                 'wait for a person if paused, and stop if completed, revoked or expired.'
             )
+            _lead_next_action(response, unread)
             if result.get('status') == 'awaiting_approval':
                 response['message'] = (
                     'The current Work Session status could not be verified. Any '

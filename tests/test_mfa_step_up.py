@@ -972,6 +972,35 @@ class TestRealStack:
         assert remote == {}
 
     @pytest.mark.asyncio
+    async def test_a_cancelled_command_names_the_sign_in_its_session_read_left_out(
+        self, remote
+    ):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.startswith('/api/work-sessions/'):
+                return httpx.Response(401, json=EXPIRED_BODY)
+            row = {
+                'id': 'cmd-1',
+                'status': 'cancelled',
+                'work_session_paused': True,
+                'work_session_id': SESSION,
+            }
+            return httpx.Response(201, json=row)
+
+        with _real_stack(handler):
+            result = await command_tools.execute_command(
+                SERVER_B,
+                'uptime',
+                'acme',
+                region='ap1',
+                wait=False,
+                work_session_id=SESSION,
+            )
+
+        assert result['command_id'] == 'cmd-1'
+        assert 'no longer accepts the current sign-in' in result['next_action']
+        assert remote == {}
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize('parallel', [False, True], ids=['sequential', 'parallel'])
     async def test_a_login_another_submission_needs_outlives_the_paused_session_read(
         self, remote, parallel
