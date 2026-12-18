@@ -470,9 +470,9 @@ async def webftp_session_create(
 async def webftp_sessions_list(
     workspace: str,
     server_id: OptionalServerId = None,
+    region: str = '',
     page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
     page_size: Annotated[int | None, Field(description=PAGE_SIZE_DESCRIPTION)] = None,
-    region: str = '',
     **kwargs: str,
 ) -> ToolResponse:
     """Get list of WebFTP sessions."""
@@ -856,9 +856,9 @@ async def webftp_download_file(
 async def webftp_uploads_list(
     workspace: str,
     server_id: OptionalServerId = None,
+    region: str = '',
     page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
     page_size: Annotated[int | None, Field(description=PAGE_SIZE_DESCRIPTION)] = None,
-    region: str = '',
     **kwargs: str,
 ) -> ToolResponse:
     """List uploaded files (upload history)."""
@@ -886,9 +886,9 @@ async def webftp_uploads_list(
 async def webftp_downloads_list(
     workspace: str,
     server_id: OptionalServerId = None,
+    region: str = '',
     page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
     page_size: Annotated[int | None, Field(description=PAGE_SIZE_DESCRIPTION)] = None,
-    region: str = '',
     **kwargs: str,
 ) -> ToolResponse:
     """List download requests (download history)."""

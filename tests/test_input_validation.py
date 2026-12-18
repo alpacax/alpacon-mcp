@@ -2,6 +2,7 @@
 
 import ast
 import importlib
+import inspect
 from pathlib import Path
 from types import FunctionType
 from unittest.mock import AsyncMock, patch
@@ -13,8 +14,22 @@ from tools.cert_tools import (
     delete_certificate_authority,
     get_certificate_authority,
 )
-from tools.server_tools import list_servers
-from tools.webftp_tools import webftp_download_file, webftp_upload_file
+from tools.command_tools import list_commands
+from tools.events_tools import list_events, search_events
+from tools.server_tools import list_server_notes, list_servers
+from tools.system_info_tools import (
+    list_system_groups,
+    list_system_packages,
+    list_system_users,
+)
+from tools.webftp_tools import (
+    webftp_download_file,
+    webftp_downloads_list,
+    webftp_sessions_list,
+    webftp_upload_file,
+    webftp_uploads_list,
+)
+from tools.work_session_tools import work_session_list
 from utils.decorators import _PAGINATION_FIELDS, with_token_validation
 from utils.error_handler import validate_region_format
 
@@ -1153,3 +1168,25 @@ class TestRegionFormat:
     @pytest.mark.parametrize('region', [None, 0, 1, True, ['ap1'], b'ap1'])
     def test_non_string_region_is_rejected(self, region):
         assert validate_region_format(region) is False
+
+
+@pytest.mark.parametrize(
+    'tool',
+    [
+        work_session_list,
+        list_commands,
+        list_events,
+        search_events,
+        list_system_packages,
+        list_system_users,
+        list_system_groups,
+        list_server_notes,
+        webftp_sessions_list,
+        webftp_uploads_list,
+        webftp_downloads_list,
+    ],
+)
+def test_paging_arguments_follow_region_so_positional_calls_keep_working(tool):
+    names = list(inspect.signature(tool).parameters)
+
+    assert names.index('region') < names.index('page')

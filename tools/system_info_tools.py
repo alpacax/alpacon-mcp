@@ -98,9 +98,9 @@ async def list_system_users(
     workspace: str,
     username_filter: str | None = None,
     login_enabled_only: bool = False,
+    region: str = '',
     page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
     limit: Annotated[int | None, Field(description=PAGE_SIZE_DESCRIPTION)] = None,
-    region: str = '',
     **kwargs: str,
 ) -> ToolResponse:
     """List system users on a server.
@@ -163,9 +163,9 @@ async def list_system_groups(
     server_id: ServerId,
     workspace: str,
     groupname_filter: str | None = None,
+    region: str = '',
     page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
     limit: Annotated[int | None, Field(description=PAGE_SIZE_DESCRIPTION)] = None,
-    region: str = '',
     **kwargs: str,
 ) -> ToolResponse:
     """List system groups on a server.
@@ -226,8 +226,8 @@ async def list_system_packages(
         str | None, Field(description=_ARCHITECTURE_DESCRIPTION)
     ] = None,
     limit: int = 100,
-    page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
     region: str = '',
+    page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
     **kwargs: str,
 ) -> ToolResponse:
     """List installed system packages on a server.
