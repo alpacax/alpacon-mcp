@@ -645,6 +645,68 @@ def _session_read_needs_mfa(request: httpx.Request) -> httpx.Response:
     return _answer(request, refused=set())
 
 
+def _paused_b_session_read(
+    request: httpx.Request, body: dict[str, str]
+) -> httpx.Response:
+    """Every command is created, SERVER_B's row records a pause without the session's
+    current status, and reading that session answers 401 with body."""
+    if request.url.path.startswith('/api/work-sessions/'):
+        return httpx.Response(401, json=body)
+    if request.url.path == '/api/auth0/mfa/':
+        return httpx.Response(200, json={'mfa_url': LINK})
+    paused = {
+        'status': 'rejected',
+        'work_session_paused': True,
+        'work_session_id': SESSION,
+    }
+    if request.method == 'GET':  # the row of SERVER_B's command, read back
+        return httpx.Response(200, json={'id': f'cmd-{SERVER_B}', **paused})
+    server = json.loads(request.content).get('server')
+    if server is None:  # the purpose answered for SERVER_B's command
+        return httpx.Response(200, json={})
+    row = {'id': f'cmd-{server}'} | (paused if server == SERVER_B else {})
+    return httpx.Response(201, json=row)
+
+
+def _expired_at_the_session_read(
+    refused: frozenset[str] = frozenset(),
+) -> Callable[[httpx.Request], httpx.Response]:
+    """_paused_b_session_read for a token that has expired by the session read: like a
+    real server, this refuses every request after that read, and the submission to
+    each server in refused."""
+    expired = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal expired
+        expired = expired or request.url.path.startswith('/api/work-sessions/')
+        if expired or json.loads(request.content or b'{}').get('server') in refused:
+            return httpx.Response(401, json=EXPIRED_BODY)
+        return _paused_b_session_read(request, EXPIRED_BODY)
+
+    return handler
+
+
+def _upload_then_refusal(
+    request: httpx.Request, body: dict[str, str]
+) -> httpx.Response:
+    """The upload of execute_file goes through, its command is refused for a session
+    that is not active, and reading that session answers 401 with body."""
+    path = request.url.path
+    if path.startswith('/api/work-sessions/'):
+        return httpx.Response(401, json=body)
+    if path == '/api/auth0/mfa/':
+        return httpx.Response(200, json={'mfa_url': LINK})
+    if path == '/api/webftp/uploads/':
+        return httpx.Response(
+            201, json={'id': 'up-1', 'upload_url': 'https://s3.test/up-1'}
+        )
+    if path == '/api/webftp/uploads/up-1/status/':
+        return httpx.Response(200, json={'success': True})
+    if path.startswith('/api/webftp/uploads/'):
+        return httpx.Response(200, json={})
+    return httpx.Response(400, json={'code': 'work_session_not_active'})
+
+
 class TestRealStack:
     @pytest.mark.asyncio
     async def test_link_fetch_goes_out_after_the_holder_is_released(
@@ -795,18 +857,7 @@ class TestRealStack:
         self, remote, body, due
     ):
         def handler(request: httpx.Request) -> httpx.Response:
-            path = request.url.path
-            if path.startswith('/api/work-sessions/'):
-                return httpx.Response(401, json=body)
-            if path == '/api/webftp/uploads/':
-                return httpx.Response(
-                    201, json={'id': 'up-1', 'upload_url': 'https://s3.test/up-1'}
-                )
-            if path == '/api/webftp/uploads/up-1/status/':
-                return httpx.Response(200, json={'success': True})
-            if path.startswith('/api/webftp/uploads/'):
-                return httpx.Response(200, json={})
-            return httpx.Response(400, json={'code': 'work_session_not_active'})
+            return _upload_then_refusal(request, body)
 
         with (
             _real_stack(handler),
@@ -826,6 +877,170 @@ class TestRealStack:
         assert due in result['next_action']
         assert 'POST /api/webftp/uploads/' in result['next_action']
         assert remote == {}
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_after_a_file_write_whose_session_read_needs_mfa_names_the_write(
+        self, remote
+    ):
+        with (
+            _real_stack(lambda r: _upload_then_refusal(r, STEP_UP_BODY)),
+            patch('tools.command.host_file._put_to_s3', return_value=None),
+        ):
+            result = await command_tools.execute_file(
+                SERVER_A,
+                '/tmp/run.sh',
+                'acme',
+                region='ap1',
+                content='echo hi',
+                write_file=True,
+                work_session_id=SESSION,
+            )
+
+        assert result['status'] == 'mfa_required'
+        assert result['already_sent'] == ['POST /api/webftp/uploads/']
+        assert 'partial_result' not in result
+        assert remote == {}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('parallel', [False, True], ids=['sequential', 'parallel'])
+    async def test_a_paused_session_read_that_needs_mfa_keeps_command_ids(
+        self, remote, parallel
+    ):
+        created: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            response = _paused_b_session_read(request, STEP_UP_BODY)
+            if response.status_code == 201:
+                created.append(response.json()['id'])
+            return response
+
+        with _real_stack(handler):
+            result = await command_tools.execute_command_multi_server(
+                [SERVER_A, SERVER_B, SERVER_C],
+                'uptime',
+                'acme',
+                region='ap1',
+                parallel=parallel,
+                work_session_id=SESSION,
+            )
+
+        assert [i for i in created if i not in json.dumps(result)] == []
+        assert result['status'] == 'mfa_required'
+        assert 'never the whole call' in result['message']
+        entries = result['partial_result']['deploy_shell_results']
+        assert entries[SERVER_B]['status'] == 'success'
+        assert entries[SERVER_B]['command_id'] == f'cmd-{SERVER_B}'
+        assert entries[SERVER_B]['work_session_status'] is None
+        assert 'fresh MFA' in entries[SERVER_B]['next_action']
+        if parallel:
+            assert entries[SERVER_C]['command_id'] == f'cmd-{SERVER_C}'
+        else:
+            # Refused before it was sent: the one part a retry may send.
+            assert f'cmd-{SERVER_C}' not in created
+            assert entries[SERVER_C]['status'] == 'mfa_required'
+            assert 'command_id' not in entries[SERVER_C]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('parallel', [False, True], ids=['sequential', 'parallel'])
+    async def test_an_expired_login_on_a_paused_session_read_keeps_command_ids(
+        self, remote, parallel
+    ):
+        # SERVER_B goes last, so no later request needs the sign-in.
+        with _real_stack(_expired_at_the_session_read()):
+            result = await command_tools.execute_command_multi_server(
+                [SERVER_A, SERVER_C, SERVER_B],
+                'uptime',
+                'acme',
+                region='ap1',
+                parallel=parallel,
+                work_session_id=SESSION,
+            )
+
+        entries = result['deploy_shell_results']
+        assert [
+            entries[s].get('command_id') for s in (SERVER_A, SERVER_B, SERVER_C)
+        ] == [
+            f'cmd-{SERVER_A}',
+            f'cmd-{SERVER_B}',
+            f'cmd-{SERVER_C}',
+        ]
+        assert entries[SERVER_B]['work_session_status'] is None
+        assert (
+            'no longer accepts the current sign-in' in entries[SERVER_B]['next_action']
+        )
+        # Any entry here would replace the response with a re-auth challenge.
+        assert remote == {}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('parallel', [False, True], ids=['sequential', 'parallel'])
+    async def test_a_login_another_submission_needs_outlives_the_paused_session_read(
+        self, remote, parallel
+    ):
+        # In parallel SERVER_C is refused before the read; in sequence, after it.
+        with _real_stack(_expired_at_the_session_read(frozenset({SERVER_C}))):
+            await command_tools.execute_command_multi_server(
+                [SERVER_A, SERVER_B, SERVER_C],
+                'uptime',
+                'acme',
+                region='ap1',
+                parallel=parallel,
+                work_session_id=SESSION,
+            )
+
+        assert remote['mfa_required'] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'call',
+        [
+            lambda: command_tools.execute_command(
+                SERVER_B,
+                'uptime',
+                'acme',
+                region='ap1',
+                wait=False,
+                work_session_id=SESSION,
+            ),
+            lambda: command_tools.execute_command(
+                SERVER_B, 'uptime', 'acme', region='ap1', work_session_id=SESSION
+            ),
+            lambda: command_tools.execute_file(
+                SERVER_B,
+                '/tmp/run.sh',
+                'acme',
+                region='ap1',
+                content='echo hi',
+                work_session_id=SESSION,
+            ),
+            lambda: command_tools.state_command_purpose(
+                f'cmd-{SERVER_B}', 'Free space on /var before log cleanup', 'acme'
+            ),
+        ],
+        ids=['detached', 'waiting', 'file', 'purpose'],
+    )
+    async def test_one_operation_whose_paused_session_read_needs_mfa_keeps_its_id(
+        self, remote, call
+    ):
+        with _real_stack(lambda r: _paused_b_session_read(r, STEP_UP_BODY)):
+            result = await call()
+
+        assert result['status'] == 'mfa_required'
+        assert 'already_sent' not in result
+        assert result['partial_result']['command_id'] == f'cmd-{SERVER_B}'
+
+    @pytest.mark.asyncio
+    async def test_a_status_read_that_sent_nothing_still_asks_for_the_login(
+        self, remote
+    ):
+        with (
+            _real_stack(lambda r: _paused_b_session_read(r, EXPIRED_BODY)),
+            pytest.raises(UpstreamAuthError),
+        ):
+            await command_tools.check_command_status(
+                f'cmd-{SERVER_B}', 'acme', region='ap1'
+            )
+
+        assert remote['mfa_required'] is False
 
     @pytest.mark.asyncio
     async def test_a_fleet_where_no_command_was_accepted_asks_for_the_login(

@@ -596,18 +596,23 @@ async def _attach_refused_session_wait(
         logger.warning('Could not read what a refused session waits for', exc_info=True)
 
 
-def _name_sign_in_due(
-    refusals: list[ToolResponse], *, with_mfa: bool, fleet: bool, sent: list[str]
-) -> None:
-    """Say in the refusals that the next session read asks for a sign-in, which this
-    result leaves out, and what of this call must not be sent again."""
-    due = (
+def sign_in_due(*, with_mfa: bool) -> str:
+    """The sentence naming the sign-in that a result leaves to the next session read."""
+    return (
         'Reading this Work Session needs a sign-in with MFA, and the next '
         'work_session_get call asks for it.'
         if with_mfa
         else 'Alpacon no longer accepts the current sign-in, and the next '
         'work_session_get call asks for a new one.'
     )
+
+
+def _name_sign_in_due(
+    refusals: list[ToolResponse], *, with_mfa: bool, fleet: bool, sent: list[str]
+) -> None:
+    """Say in the refusals that the next session read asks for a sign-in, which this
+    result leaves out, and what of this call must not be sent again."""
+    due = sign_in_due(with_mfa=with_mfa)
     done = (
         'Do not resend the commands that were accepted.'
         if fleet

@@ -3,14 +3,54 @@
 from collections.abc import MutableMapping
 
 from tools.command.submission import _COMMAND_IN_PROGRESS, _CommandRecord
+from utils import mfa_step_up, request_signal
 from utils.common import (
     PAUSE_DENIAL_CODES,
     WORK_SESSION_ENDED_STATUSES,
     WORK_SESSION_PAUSED_NEXT_ACTION,
 )
-from utils.decorators import validate_path_identifier
+from utils.decorators import sign_in_due, validate_path_identifier
+from utils.error_handler import MfaStepUpRequired, UpstreamAuthError
 from utils.http_client import http_client
 from utils.types import JsonValue
+
+_READ_NEEDS_MFA = 'Alpacon needs a fresh MFA before this Work Session can be read.'
+
+
+async def _guidance_session(
+    session_id: object,
+    *,
+    region: str,
+    workspace: str,
+    token: str | None,
+    sessions: dict[str, JsonValue] | None,
+) -> tuple[JsonValue, str | None]:
+    """The session the pause guidance reads, and why it could not be read.
+
+    Once this call has sent a request, a read that needs MFA or a new sign-in leaves
+    the status unverified: the result it would discard holds what was sent (#557).
+    """
+    signal = request_signal.current_signal()
+    already_signalled = bool(signal)
+    try:
+        session = await _current_work_session(
+            session_id,
+            region=region,
+            workspace=workspace,
+            token=token,
+            sessions=sessions,
+        )
+    except (UpstreamAuthError, MfaStepUpRequired) as exc:
+        if not mfa_step_up.sent_requests():
+            raise
+        if isinstance(exc, MfaStepUpRequired):
+            return None, _READ_NEEDS_MFA
+        # A sign-in would replace the result: leave it to the next call, unless
+        # another request of this one needs it too, before this read or after it.
+        if signal and not already_signalled:
+            signal.clear()
+        return None, sign_in_due(with_mfa=exc.mfa_required)
+    return session, None
 
 
 async def _current_work_session(
@@ -86,8 +126,9 @@ async def _attach_work_session_pause(
     session_id = result.get('work_session_id')
     if isinstance(session, dict):
         session_id = session.get('id') or session_id
+    unread: str | None = None
     if _work_session_status(session) is None:
-        session = await _current_work_session(
+        session, unread = await _guidance_session(
             session_id,
             region=region,
             workspace=workspace,
@@ -116,7 +157,7 @@ async def _attach_work_session_pause(
                 response['data'] = dict(result)
                 response.pop('category', None)
         elif status is None:
-            response['next_action'] = (
+            response['next_action'] = (f'{unread} ' if unread else '') + (
                 'This command records a past Work Session pause. Check work_session_get '
                 'for its current status before proceeding; continue only if active, '
                 'wait for a person if paused, and stop if completed, revoked or expired.'
