@@ -21,11 +21,16 @@ from tools.command.submission import (
     _get_command_result,
     _purpose_was_truncated,
 )
-from tools.command.sudo_denial import _attach_sudo_denial
+from tools.command.sudo_denial import (
+    _attach_sudo_denial,
+    _held_deadline,
+    _held_reference,
+)
 from utils.command_rejection import attach_rejection
 from utils.common import (
     COMMAND_ENV_REFUSAL_HINTS,
     PAUSE_DENIAL_CODES,
+    approval_review_url,
     error_response,
     has_refusal_outcome_fields,
     legacy_command_poll_details,
@@ -324,6 +329,35 @@ def _echo(server_id: str, command: str, shell: str) -> dict[str, str]:
     }
 
 
+def _attach_approval_hint(response: ToolResponse, result: _CommandRecord) -> None:
+    hint = result.get('hint')
+    if not isinstance(hint, str) or not hint.strip():
+        return
+
+    response['hint'] = hint
+    response['message'] += f' {hint}'
+
+    step = result.get('next_step')
+    if (
+        not isinstance(step, dict)
+        or step.get('kind') != 'wait_for_approval'
+        or step.get('retry') is not False
+        or not _held_reference(step.get('request_id'))
+        or not _held_deadline(step.get('expires_at'))
+        or step.get('status_path') != f'/api/events/commands/{response["command_id"]}/'
+    ):
+        return
+    wait = {
+        key: step[key]
+        for key in ('kind', 'request_id', 'status_path', 'expires_at', 'retry')
+    }
+    if url := approval_review_url(step.get('approval_url')):
+        wait['approval_url'] = url
+    if isinstance(instruction := step.get('hint'), str) and instruction.strip():
+        wait['hint'] = instruction
+    response['next_step'] = wait
+
+
 async def _settled_response(
     result: _CommandRecord,
     *,
@@ -347,6 +381,8 @@ async def _settled_response(
         await _attach_work_session_pause(
             response, result, region=region, workspace=workspace, token=token
         )
+        if response['status'] == 'pending_approval':
+            _attach_approval_hint(response, result)
     return response
 
 

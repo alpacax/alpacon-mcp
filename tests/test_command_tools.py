@@ -1793,6 +1793,135 @@ class TestCheckCommandStatus:
         assert 'check_command_status' in result['message']
         assert mock_poll.call_count == 1
 
+    @staticmethod
+    def _approval_wait() -> dict[str, object]:
+        return {
+            'kind': 'wait_for_approval',
+            'request_id': '4df904d9-92a3-4f27-9dc2-87b531124ca4',
+            'status_path': '/api/events/commands/cmd-s1/',
+            'expires_at': '2030-01-01T12:00:00Z',
+            'retry': False,
+        }
+
+    @pytest.mark.asyncio
+    async def test_held_command_without_a_hint_keeps_the_original_message(
+        self, mock_http_client: MagicMock, mock_token_manager: MagicMock
+    ) -> None:
+        result, _ = await self._check(
+            {
+                'status': 'awaiting_approval',
+                'decision': 'held',
+                'next_step': self._approval_wait(),
+            }
+        )
+
+        assert 'hint' not in result
+        assert 'next_step' not in result
+        assert result['message'] == (
+            'Command is awaiting human approval. A human must approve it '
+            'out-of-band (Alpacon web console or Slack); it then runs automatically. '
+            'Wait, then retrieve the result with check_command_status. Do not '
+            'resubmit the command: a resubmission needs its own approval and '
+            'may double-execute the command.'
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'hint',
+        [
+            "This session doesn't include sudo. Ask for a session that does.",
+            (
+                "Approving won't cover sudo. Sudo will ask for its own approval, "
+                'and the agent has to run the command again.'
+            ),
+            'Sudo requiere otra aprobación. Después, vuelve a ejecutar el comando.',
+        ],
+        ids=['sudo-refused', 'separate-approval', 'localized'],
+    )
+    async def test_held_command_guidance(
+        self,
+        mock_http_client: MagicMock,
+        mock_token_manager: MagicMock,
+        hint: str,
+    ) -> None:
+        step = self._approval_wait()
+        result, poll = await self._check(
+            {
+                'status': 'awaiting_approval',
+                'decision': 'held',
+                'next_step': step,
+                'hint': hint,
+            }
+        )
+
+        poll.assert_awaited_once()
+        mock_http_client.post.assert_not_awaited()
+        assert result['status'] == 'pending_approval'
+        assert result['command_id'] == 'cmd-s1'
+        assert result['next_step'] == step
+        assert result['hint'] == hint
+        assert result['message'].endswith(f' {hint}')
+        assert 'check_command_status' in result['next_action']
+        assert 'Do not resubmit the command' in result['message']
+
+    @pytest.mark.asyncio
+    async def test_held_submission_keeps_the_approval_link_and_top_level_hint(
+        self, mock_http_client: MagicMock, mock_token_manager: MagicMock
+    ) -> None:
+        hint = 'Your command is waiting for approval because Alpacon AI couldn’t assess it.'
+        step = self._approval_wait()
+        step['approval_url'] = (
+            f'https://example.ap1.alpacon.io/approvals?selected={step["request_id"]}'
+        )
+        step['hint'] = (
+            'Share the approval link with a person who can approve it. '
+            'Check this command’s status. Don’t submit it again.'
+        )
+        mock_http_client.post.return_value = {'id': 'cmd-s1'}
+        mock_http_client.get.return_value = {
+            'id': 'cmd-s1',
+            'status': 'awaiting_approval',
+            'decision': 'held',
+            'hint': hint,
+            'next_step': step,
+        }
+
+        result = await execute_command(
+            server_id=VALID_SERVER_ID,
+            command='true',
+            workspace='testworkspace',
+            region='ap1',
+        )
+
+        mock_http_client.post.assert_awaited_once()
+        mock_http_client.get.assert_awaited_once()
+        assert result['hint'] == hint
+        assert hint in result['message']
+        assert 'execute_file' in result['message']
+        assert result['next_step'] == step
+
+    @pytest.mark.asyncio
+    async def test_assignee_hint_does_not_replace_confirmation_or_allow_retry(
+        self, mock_http_client: MagicMock, mock_token_manager: MagicMock
+    ) -> None:
+        hint = (
+            "Approving this request won't let sudo run. Ask your person how to proceed."
+        )
+        result, _ = await self._check(
+            {
+                'status': 'awaiting_approval',
+                'approval_lane': 'assignee',
+                'hint': hint,
+                'next_step': {**self._approval_wait(), 'retry': True},
+            }
+        )
+
+        assert result['hint'] == hint
+        assert hint in result['message']
+        assert "user's own confirmation" in result['message']
+        assert 'check_command_status' in result['next_action']
+        assert 'next_step' not in result
+
     @pytest.mark.asyncio
     async def test_awaiting_purpose_returns_purpose_required(
         self, mock_http_client, mock_token_manager

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A command held for approval now includes the Alpacon server's `hint` verbatim in both the result and the message (#565). Clients should accept optional `hint` and `next_step` fields when the server supplies a hint.
 - Work Session results carry `admission_state` when the Alpacon server reports it, and `work_session_list` an `admission_states` map by session id: `risk_band_pending`, `approval_pending`, `opened_by_rule`, `approved_by_person` or `rejected_by_rule` (#520). A session waiting for its risk rating has `requires_human_approval: false`, because no approver has been asked. A client must also handle `work_session_not_active` as `status: "error"`, not only as `pending_approval`: a refused command or file transfer returns it once the session is no longer waiting, with a `next_action` to retry or stop.
 - `create_registration_token` accepts `allowed_groups`, the IAM group UUIDs that servers registered with the token join, so a workspace member who is not an admin can create a token by naming a group they may assign that also lets them reach the new servers (#549). `list_iam_groups` accepts `name`, an exact-match filter for finding that group's id; a blank name is refused locally. Both arguments are optional and the response shapes are unchanged, so a client parsing them has nothing new to handle.
 
