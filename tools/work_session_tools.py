@@ -341,7 +341,9 @@ async def work_session_list(
     ] = None,
     limit: int = 20,
     region: str = '',
-    page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
+    page: Annotated[
+        int | None, Field(strict=True, description=PAGE_DESCRIPTION)
+    ] = None,
     **kwargs: str,
 ) -> ToolResponse:
     """List Work Sessions with optional status and requester_type filtering."""

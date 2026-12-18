@@ -471,7 +471,9 @@ async def webftp_sessions_list(
     workspace: str,
     server_id: OptionalServerId = None,
     region: str = '',
-    page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
+    page: Annotated[
+        int | None, Field(strict=True, description=PAGE_DESCRIPTION)
+    ] = None,
     page_size: Annotated[int | None, Field(description=PAGE_SIZE_DESCRIPTION)] = None,
     **kwargs: str,
 ) -> ToolResponse:
@@ -857,7 +859,9 @@ async def webftp_uploads_list(
     workspace: str,
     server_id: OptionalServerId = None,
     region: str = '',
-    page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
+    page: Annotated[
+        int | None, Field(strict=True, description=PAGE_DESCRIPTION)
+    ] = None,
     page_size: Annotated[int | None, Field(description=PAGE_SIZE_DESCRIPTION)] = None,
     **kwargs: str,
 ) -> ToolResponse:
@@ -887,7 +891,9 @@ async def webftp_downloads_list(
     workspace: str,
     server_id: OptionalServerId = None,
     region: str = '',
-    page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
+    page: Annotated[
+        int | None, Field(strict=True, description=PAGE_DESCRIPTION)
+    ] = None,
     page_size: Annotated[int | None, Field(description=PAGE_SIZE_DESCRIPTION)] = None,
     **kwargs: str,
 ) -> ToolResponse:

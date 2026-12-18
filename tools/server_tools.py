@@ -222,7 +222,9 @@ async def list_server_notes(
     server_id: ServerId,
     workspace: str,
     region: str = '',
-    page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
+    page: Annotated[
+        int | None, Field(strict=True, description=PAGE_DESCRIPTION)
+    ] = None,
     page_size: Annotated[int | None, Field(description=PAGE_SIZE_DESCRIPTION)] = None,
     **kwargs: str,
 ) -> ToolResponse:

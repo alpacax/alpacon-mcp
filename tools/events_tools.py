@@ -23,7 +23,9 @@ async def list_events(
     reporter: str | None = None,
     limit: int = 50,
     region: str = '',
-    page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
+    page: Annotated[
+        int | None, Field(strict=True, description=PAGE_DESCRIPTION)
+    ] = None,
     **kwargs: str,
 ) -> ToolResponse:
     """List events from servers."""
@@ -84,7 +86,9 @@ async def search_events(
     server_id: OptionalServerId = None,
     limit: int = 20,
     region: str = '',
-    page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
+    page: Annotated[
+        int | None, Field(strict=True, description=PAGE_DESCRIPTION)
+    ] = None,
     **kwargs: str,
 ) -> ToolResponse:
     """Search events by server name, reporter, record, or description."""

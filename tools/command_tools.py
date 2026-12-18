@@ -175,7 +175,9 @@ async def list_commands(
     server_id: OptionalServerId = None,
     limit: int = 20,
     region: str = '',
-    page: Annotated[int | None, Field(description=PAGE_DESCRIPTION)] = None,
+    page: Annotated[
+        int | None, Field(strict=True, description=PAGE_DESCRIPTION)
+    ] = None,
     **kwargs: str,
 ) -> ToolResponse:
     """List recent commands executed on servers."""

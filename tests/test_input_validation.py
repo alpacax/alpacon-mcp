@@ -8,6 +8,7 @@ from types import FunctionType
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 
 from tools.alert_tools import update_alert_rule
 from tools.cert_tools import (
@@ -1190,3 +1191,37 @@ def test_paging_arguments_follow_region_so_positional_calls_keep_working(tool):
     names = list(inspect.signature(tool).parameters)
 
     assert names.index('region') < names.index('page')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('bad_page', [True, '2', 2.0])
+@pytest.mark.parametrize(
+    'tool',
+    [
+        'work_session_list',
+        'list_commands',
+        'list_events',
+        'search_events',
+        'list_system_packages',
+        'list_system_users',
+        'list_system_groups',
+        'list_server_notes',
+        'webftp_sessions_list',
+        'webftp_uploads_list',
+        'webftp_downloads_list',
+    ],
+)
+async def test_a_page_that_is_not_an_integer_is_refused_before_any_request(
+    tool, bad_page
+):
+    from server import mcp
+
+    with patch(
+        'utils.http_client.AlpaconHTTPClient.request', new_callable=AsyncMock
+    ) as request:
+        with pytest.raises(ToolError, match='page'):
+            await mcp.call_tool(
+                tool, {'workspace': 'w', 'region': 'ap1', 'page': bad_page}
+            )
+
+    request.assert_not_awaited()

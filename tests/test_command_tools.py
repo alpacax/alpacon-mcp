@@ -1095,7 +1095,8 @@ class TestLostSubmissionIsNotResubmitted:
             in result['message']
         )
         assert 'keep one limit' in result['message']
-        assert 'If the history cannot settle it, ask a human' in result['message']
+        assert 'missing after more than one page proves nothing' in result['message']
+        assert 'ask a human to check before resubmitting' in result['message']
 
     @pytest.mark.asyncio
     async def test_execute_file_sends_once_and_points_at_list_commands(
