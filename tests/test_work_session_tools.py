@@ -507,6 +507,35 @@ class TestWorkSessionList:
         )
 
     @pytest.mark.asyncio
+    async def test_list_sends_the_requested_page(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.get.return_value = {'count': 60, 'results': []}
+
+        result = await work_session_list(
+            workspace='testworkspace', page=2, limit=30, region='ap1'
+        )
+
+        assert result['status'] == 'success'
+        assert mock_http_client.get.call_args.kwargs['params'] == {
+            'page': 2,
+            'page_size': 30,
+        }
+
+    @pytest.mark.parametrize('page', [0, -3])
+    @pytest.mark.asyncio
+    async def test_list_rejects_a_non_positive_page(
+        self, page, mock_http_client, mock_token_manager
+    ):
+        result = await work_session_list(
+            workspace='testworkspace', page=page, region='ap1'
+        )
+
+        assert result['status'] == 'error'
+        assert result['field'] == 'page'
+        mock_http_client.get.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_list_propagates_api_error(
         self, mock_http_client, mock_token_manager
     ):

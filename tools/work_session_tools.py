@@ -9,6 +9,7 @@ from pydantic import Field, StrictBool
 from utils.api_call import http_call_response
 from utils.command_rejection import attach_rejection
 from utils.common import (
+    PAGE_DESCRIPTION,
     WORK_SESSION_PAUSED_NEXT_ACTION,
     WORK_SESSION_STATUS_PAUSED,
     build_list_params,
@@ -515,6 +516,8 @@ async def work_session_get(
     description=(
         'List Work Sessions in a workspace. When the server reports it, admission_states '
         'maps a session id to its admission_state (see work_session_get). '
+        'Results are paginated: compare the response `count` against the number of `results` '
+        'and follow the `next` page number to see every session. '
         'Related: work_session_create (create session), work_session_get (single session detail). '
     )
     + SESSION_TARGETS_DESCRIPTION,
@@ -529,13 +532,16 @@ async def work_session_list(
     ] = None,
     limit: int = 20,
     region: str = '',
+    page: Annotated[
+        int | None, Field(strict=True, description=PAGE_DESCRIPTION)
+    ] = None,
     **kwargs: str,
 ) -> ToolResponse:
     """List Work Sessions with optional status and requester_type filtering."""
     token = kwargs.get('token')
 
     params = build_list_params(
-        page_size=limit, status=status, requester_type=requester_type
+        page=page, page_size=limit, status=status, requester_type=requester_type
     )
 
     response = await http_call_response(

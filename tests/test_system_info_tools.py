@@ -250,6 +250,31 @@ class TestListSystemUsers:
         assert result['server_id'] == SERVER_ID
         assert 'data' not in result
 
+    @pytest.mark.asyncio
+    async def test_list_system_users_sends_page_and_page_size(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.get.return_value = {
+            'count': 101,
+            'current': 2,
+            'previous': 1,
+            'next': None,
+            'last': 2,
+            'results': [{'username': 'alice'}],
+        }
+
+        result = await list_system_users(
+            server_id=SERVER_ID, workspace='testworkspace', page=2, limit=100
+        )
+
+        assert result['status'] == 'success'
+        assert result['data'] == mock_http_client.get.return_value
+        assert mock_http_client.get.call_args.kwargs['params'] == {
+            'page': 2,
+            'page_size': 100,
+            'server': SERVER_ID,
+        }
+
 
 class TestListSystemGroups:
     @pytest.mark.asyncio
@@ -319,6 +344,36 @@ class TestListSystemGroups:
 
         assert result['status'] == 'error'
         assert 'No token found' in result['message']
+
+    @pytest.mark.asyncio
+    async def test_list_system_groups_sends_page_and_page_size(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.get.return_value = {'count': 80, 'results': []}
+
+        result = await list_system_groups(
+            server_id=SERVER_ID, workspace='testworkspace', page=3, limit=25
+        )
+
+        assert result['status'] == 'success'
+        assert mock_http_client.get.call_args.kwargs['params'] == {
+            'page': 3,
+            'page_size': 25,
+            'server': SERVER_ID,
+        }
+
+    @pytest.mark.parametrize('limit', [0, -5])
+    @pytest.mark.asyncio
+    async def test_list_system_groups_rejects_a_non_positive_page_size(
+        self, limit, mock_http_client, mock_token_manager
+    ):
+        result = await list_system_groups(
+            server_id=SERVER_ID, workspace='testworkspace', limit=limit
+        )
+
+        assert result['status'] == 'error'
+        assert result['field'] == 'limit'
+        mock_http_client.get.assert_not_called()
 
 
 class TestListSystemPackages:
@@ -410,6 +465,23 @@ class TestListSystemPackages:
 
         assert result['status'] == 'error'
         assert 'No token found' in result['message']
+
+    @pytest.mark.asyncio
+    async def test_list_system_packages_sends_the_requested_page(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.get.return_value = {'count': 900, 'results': []}
+
+        result = await list_system_packages(
+            server_id=SERVER_ID, workspace='testworkspace', page=4
+        )
+
+        assert result['status'] == 'success'
+        assert mock_http_client.get.call_args.kwargs['params'] == {
+            'page': 4,
+            'page_size': 100,
+            'server': SERVER_ID,
+        }
 
 
 class TestGetNetworkInterfaces:

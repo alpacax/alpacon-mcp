@@ -8,7 +8,7 @@ Complete reference for all Alpacon MCP Server tools and capabilities.
 - **`region` is optional.** Leave it out and the server resolves it from the workspace—via `token.json` in local mode, via the JWT claims in hosted mode. Supply it (`ap1` or `us1`; the schema refuses any other value, including an empty string) when one token spans several regions. A deployment with `ALPACON_MCP_ENV` set to `staging` or `dev` also accepts `dev`, the region its JWT names; the per-tool entries below list the production values. An unresolvable region comes back as a validation error, not a silent default.
 - **Server IDs are UUIDs**, never names. Get them from `list_servers`. The same holds for each entry of `servers` and `server_ids`, and `session_id` on the Work Session tools is a Work Session UUID.
 - **Every other `*_id` is checked before the request is built.** A value must be a string of letters, digits, `.`, `_`, `~`, or `-`, and must not be `.` or `..`. Most of these identifiers are interpolated into the endpoint path, where a `/` or a `..` retargets the request; the ones that only reach a query parameter or a request body are held to the same rule, because the check goes by the argument name rather than by where the value ends up. Anything else—a `/`, a `?`, a `#`, a percent-encoded spelling of one, or a value that is not a string at all—comes back as a validation error naming the field, and no request is sent. `work_session_id` is the one exception: its surrounding whitespace is stripped on purpose, so the rule would reject values the `ALPACON_WORK_SESSION` route accepts.
-- **`limit` and `page_size` must be positive integers.** Both name a page size and reach the API as `page_size`, where a zero or a negative asks for a page that cannot exist. Either one comes back as a validation error naming the field, and no request is sent. Omitting the argument still gets the tool's own default.
+- **`limit`, `page_size` and `page` must be positive integers.** `limit` and `page_size` both name a page size and reach the API as `page_size`; `page` is the 1-based page number. A zero or a negative asks for a page that cannot exist. Any of them comes back as a validation error naming the field, and no request is sent. For `page`, the server used to answer a zero or a negative with `status_code: 404`, and `error_code: "api_invalid_page"` from Alpacon or `"not_found"` from the ledger lists (`list_ledger_entries`, `list_ledger_admins`); that case now returns the local validation error, with no `status_code`. On the eleven tools that gained `page` in #559, the schema also refuses a value that is not an integer (`true`, `"2"`, `2.0`), so the SDK rejects it before the tool runs. Keep `limit` or `page_size` the same while following `next`: `page` counts in that size, so changing it skips rows. Omitting the argument still gets the tool's own default.
 - **MFA step-up**: in hosted mode a call can return `status="mfa_required"` with an `mfa_url`; see [MFA step-up required](#mfa-step-up-required).
 - **Work Session gate**: Personal API tokens and OAuth/browser callers use an active, approved Work Session for command execution and REST file-transfer creation. The Alpacon server enforces this requirement; personal-token enforcement requires a server release that supports it. This MCP server adds no local authorization check. Service tokens retain their endpoint-specific authorization rules. Ordinary reads and Work Session requests keep their existing permissions; a session does not grant interactive channel access to a token. Blocked calls return `status="pending_approval"` or a `status="error"` with a `code` and `next_action`—see [Work session tools](#️-work-session-tools).
 
@@ -94,8 +94,12 @@ List notes for a specific server.
 
 **Parameters:**
 - `server_id` (string): Server UUID
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
+- `page_size` (integer, optional): Records per page, up to 100; the server defaults to 15
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every note.
 
 ### `create_server_note`
 Create a new note for a server.
@@ -335,8 +339,12 @@ List system users on a server.
 - `server_id` (string): Server UUID
 - `username_filter` (string, optional): Username to search for
 - `login_enabled_only` (boolean, default: false): Only return users that can login
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
+- `limit` (integer, optional): Records per page, up to 100; the server defaults to 15
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every user.
 
 ### `list_system_groups`
 List system groups on a server.
@@ -344,8 +352,12 @@ List system groups on a server.
 **Parameters:**
 - `server_id` (string): Server UUID
 - `groupname_filter` (string, optional): Group name to search for
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
+- `limit` (integer, optional): Records per page, up to 100; the server defaults to 15
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every group.
 
 ### `list_system_packages`
 List installed system packages on a server.
@@ -355,8 +367,11 @@ List installed system packages on a server.
 - `package_name` (string, optional): Package name to search for
 - `architecture` (string, optional): Architecture filter (e.g., 'x86_64')
 - `limit` (integer, default: 100): Maximum number of packages to return
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to read further; rows sharing a name may repeat or go missing across pages.
 
 ### `get_network_interfaces`
 Get network interfaces information for a server.
@@ -405,8 +420,11 @@ List server events.
 - `server_id` (string, optional): Server UUID to filter events
 - `reporter` (string, optional): Reporter name to filter events
 - `limit` (integer, default: 50): Maximum number of events to return
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every event.
 
 ### `get_event`
 Get detailed information about a specific event.
@@ -423,8 +441,11 @@ Search events by criteria.
 - `search_query` (string): Search term to look for in events
 - `server_id` (string, optional): Server UUID to limit search scope
 - `limit` (integer, default: 20): Maximum number of results to return
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every match.
 
 ---
 
@@ -443,6 +464,13 @@ Only when current state is absent does the tool read the session separately.
 Only a currently paused session adds
 pause stop guidance and `requires_human_approval: true`; an unavailable status is `null` and
 asks the agent to verify with `work_session_get`, without claiming the session is paused.
+In hosted (remote) mode, once a request of the call went through, a call keeps its result, with
+the `command_id` of each command it created, when that read needs MFA or a new sign-in: the
+status is `null`, and `next_action` names the MFA, or the sign-in that the next
+`work_session_get` call asks for. With MFA the answer is `status="mfa_required"` with that
+result in `partial_result`. A sign-in that another request of the call needs, such as the next
+server's submission with `parallel: false`, still replaces the result. A call that sent nothing,
+such as `check_command_status`, asks for MFA or the sign-in as before.
 A paused result also carries `work_session_paused_at` when the server supplies `paused_at`.
 Cancelled commands keep their cancellation guidance and any available pause metadata.
 If a true trigger's current status cannot be verified, its desktop alert says the session
@@ -566,7 +594,7 @@ The refused command did not run, so nothing needs cancelling. The server attache
 
 **Cancelled:** a command a person cancelled before it was delivered ends in `status: "cancelled"` and never runs. The response is `status: "error"` with the message `Command was cancelled and did not run.`, the command row in `details`, and a `next_action` saying to tell the user and not to resubmit unless they ask for the command again. `execute_file` and `check_command_status` return the same error. `state_command_purpose` returns it only when the server accepted the purpose answer and the command was cancelled afterwards; a command cancelled before the answer refuses the answer itself, so that call returns the purpose refusal, and `check_command_status` then reads the cancellation.
 
-**Lost submission:** the command is submitted once and never resent after its request may have reached the server (#392). The response is then `status: "error"` with `outcome_unknown: true`, as described under Response structure, and the command may have been created and may have run. Do not resubmit it until `list_commands` for that server shows it is not there, since a resubmission may run the command twice. Read back past the time of the call: `list_commands` returns the newest commands first, 20 by default, so raise `limit` until the oldest entry predates the call. A page holding only newer commands does not show the command is missing. The server returns at most 100 commands whatever `limit` asks for, so when 100 newer commands fill the page, ask a human to check before resubmitting.
+**Lost submission:** the command is submitted once and never resent after its request may have reached the server (#392). The response is then `status: "error"` with `outcome_unknown: true`, as described under Response structure, and the command may have been created and may have run. Do not resubmit it until `list_commands` for that server shows it is not there, since a resubmission may run the command twice. Read back past the time of the call: `list_commands` returns the newest commands first, 20 by default, so set one `limit`, start at page 1 and follow `next` with `page`, keeping that `limit`, until the oldest entry predates the call. A page holding only newer commands does not show the command is missing, and neither does a read over more than one page, since rows move between page reads: a command that is missing after more than one page may only have shifted past the page you read. The server returns at most 100 commands per page whatever `limit` asks for. A command that is found was submitted, so do not resubmit it. When it is missing after more than one page, ask a human to check before resubmitting.
 
 ### `execute_file`
 Run a script on a server as a verified file, and wait for the result. With `write_file`,
@@ -653,7 +681,7 @@ denials, and the result all follow the same rules—plus a `file` object echoing
 and `args` (never `content`). `command` and `shell` are not echoed; the polled command row carries the
 server-rendered line.
 
-**Lost submission:** the command submission follows the `execute_command` rule: with `outcome_unknown: true` the command may exist and may have run, so check `list_commands` for that server, read back past the time of the call, before resubmitting, and ask a human once 100 newer commands fill the page. The `write_file` upload and the `read_from_server` download are POSTs too, and a failed one carries the same field, but there the call can be repeated: the upload's bytes go up and the host writes them only in later steps that never ran, and a download only reads, so no file was written and nothing was submitted.
+**Lost submission:** the command submission follows the `execute_command` rule: with `outcome_unknown: true` the command may exist and may have run, so check `list_commands` for that server, read back past the time of the call, before resubmitting, and ask a human when it is missing after more than one page. The `write_file` upload and the `read_from_server` download are POSTs too, and a failed one carries the same field, but there the call can be repeated: the upload's bytes go up and the host writes them only in later steps that never ran, and a download only reads, so no file was written and nothing was submitted.
 
 **Refusals** come back as `status: "error"` with `error_code` set, and a message stating the fix. None
 has a request waiting behind it, so a client acts on them rather than waiting or retrying as-is:
@@ -683,8 +711,11 @@ List recent command history.
 **Parameters:**
 - `server_id` (string, optional): Filter by server UUID
 - `limit` (integer, default: 20): Maximum number of recent commands to return
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
 - `workspace` (string): Workspace name
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every command.
 
 An entry whose `error_phase` starts with `file_` gains `error_phase_hint`, as on `execute_file`.
 An entry whose `rejection_cause` is `use_file_execution` gains `error_code: "use_file_execution"` and
@@ -734,9 +765,9 @@ refused servers only, with the same account: the file lane needs every target se
 so resubmitting the original target set can fail with `file_exec_unsupported_agent` on a server that
 was never refused.
 
-**MFA step-up:** a server whose entry in `deploy_shell_results` has `status: "mfa_required"` was refused for a fresh MFA, unlike a `status: "error"` entry, which a retry will not clear. It still counts in `failed_count`. The tool then answers `status: "mfa_required"` with the link and the entries above as `partial_result`; retry the `mfa_required` servers only, and with `parallel: false` the servers after the refused one were never sent.
+**MFA step-up:** a server whose entry in `deploy_shell_results` has `status: "mfa_required"` was refused for a fresh MFA, unlike a `status: "error"` entry, which a retry will not clear. It still counts in `failed_count`. The tool then answers `status: "mfa_required"` with the link and the entries above as `partial_result`; retry the `mfa_required` servers only, and with `parallel: false` the servers after the refused one were never sent. A server whose command was created keeps its `success` entry and `command_id` even when reading that command's paused Work Session needed the MFA.
 
-**Lost submission:** a server whose entry in `deploy_shell_results` carries `outcome_unknown: true` follows the `execute_command` rule: its command may exist and may have run, so check `list_commands` for that server, read back past the time of the call, before resubmitting to it, and ask a human once 100 newer commands fill the page.
+**Lost submission:** a server whose entry in `deploy_shell_results` carries `outcome_unknown: true` follows the `execute_command` rule: its command may exist and may have run, so check `list_commands` for that server, read back past the time of the call, before resubmitting to it, and ask a human when it is missing after more than one page.
 
 ### `state_command_purpose`
 Answer the purpose demand on a command the verification gate is holding, then wait for the outcome.
@@ -777,8 +808,12 @@ Get list of WebFTP sessions.
 
 **Parameters:**
 - `server_id` (string, optional): Filter by server UUID
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
+- `page_size` (integer, optional): Records per page, up to 100; the server defaults to 15
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every session.
 
 ### `webftp_upload_file`
 Upload a local file to a server using S3 presigned URLs.
@@ -869,7 +904,11 @@ List uploaded files (upload history).
 **Parameters:**
 - `workspace` (string): Workspace name
 - `server_id` (string, optional): Filter by server UUID
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
+- `page_size` (integer, optional): Records per page, up to 100; the server defaults to 15
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every upload.
 
 ### `webftp_downloads_list`
 List download requests (download history).
@@ -877,7 +916,11 @@ List download requests (download history).
 **Parameters:**
 - `workspace` (string): Workspace name
 - `server_id` (string, optional): Filter by server UUID
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
+- `page_size` (integer, optional): Records per page, up to 100; the server defaults to 15
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every download.
 
 ---
 
@@ -1084,7 +1127,7 @@ with a `next_action` for `risk_band_pending`, `approval_pending` and `rejected_b
 the change applies at once. `work_session_list` adds `admission_states`, a map from session id
 to state that leaves out sessions without one. `data` stays as the server sent it.
 
-Read one session (`session_id`) or list them (`status`, `requester_type`, `limit` filters). A session names only the servers and clusters the caller reaches; see [Servers you do not reach](#servers-you-do-not-reach).
+Read one session (`session_id`) or list them (`status`, `requester_type`, `limit` filters, and `page` to read past the first page). `work_session_list` is paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every session. A session names only the servers and clusters the caller reaches; see [Servers you do not reach](#servers-you-do-not-reach).
 
 ### Servers you do not reach
 Alpacon names only the servers and clusters the caller reaches and counts the rest (#480). Each list keeps its shape and gains a sibling integer, and a counted server carries no field at all, its id included:

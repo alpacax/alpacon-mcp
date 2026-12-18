@@ -3,14 +3,51 @@
 from collections.abc import MutableMapping
 
 from tools.command.submission import _COMMAND_IN_PROGRESS, _CommandRecord
+from utils import mfa_step_up, request_signal
 from utils.common import (
     PAUSE_DENIAL_CODES,
     WORK_SESSION_ENDED_STATUSES,
     WORK_SESSION_PAUSED_NEXT_ACTION,
 )
-from utils.decorators import validate_path_identifier
+from utils.decorators import sign_in_due, validate_path_identifier
+from utils.error_handler import MfaStepUpRequired, UpstreamAuthError
 from utils.http_client import http_client
 from utils.types import JsonValue
+
+_READ_NEEDS_MFA = 'Alpacon needs a fresh MFA before this Work Session can be read.'
+
+
+async def _guidance_session(
+    session_id: object,
+    *,
+    region: str,
+    workspace: str,
+    token: str | None,
+    sessions: dict[str, JsonValue] | None,
+) -> tuple[JsonValue, str | None]:
+    """The session the pause guidance reads, or None and why: once a request of this
+    call went through, a read needing MFA or a sign-in must not discard it (#557)."""
+    # Callers read once their fan-out has finished, so no other request of this call
+    # can signal between this sample and the read.
+    already_signalled = request_signal.is_set()
+    try:
+        session = await _current_work_session(
+            session_id,
+            region=region,
+            workspace=workspace,
+            token=token,
+            sessions=sessions,
+        )
+    except (UpstreamAuthError, MfaStepUpRequired) as exc:
+        if not mfa_step_up.sent_requests():
+            raise
+        if isinstance(exc, MfaStepUpRequired):
+            return None, _READ_NEEDS_MFA
+        # A sign-in would replace the result: leave it to the next call, unless
+        # another request of this one needs it too, before this read or after it.
+        request_signal.withdraw_if_new(already_signalled)
+        return None, sign_in_due(with_mfa=exc.mfa_required)
+    return session, None
 
 
 async def _current_work_session(
@@ -36,6 +73,17 @@ async def _current_work_session(
     if sessions is not None:
         sessions[session_id] = session
     return session
+
+
+def _lead_next_action(
+    response: MutableMapping[str, JsonValue], unread: str | None
+) -> None:
+    """Open next_action with why the session could not be read, when it could not."""
+    if unread:
+        rest = response.get('next_action')
+        response['next_action'] = unread + (
+            f' {rest}' if isinstance(rest, str) and rest else ''
+        )
 
 
 def _work_session_status(session: JsonValue) -> str | None:
@@ -86,8 +134,9 @@ async def _attach_work_session_pause(
     session_id = result.get('work_session_id')
     if isinstance(session, dict):
         session_id = session.get('id') or session_id
+    unread: str | None = None
     if _work_session_status(session) is None:
-        session = await _current_work_session(
+        session, unread = await _guidance_session(
             session_id,
             region=region,
             workspace=workspace,
@@ -102,6 +151,7 @@ async def _attach_work_session_pause(
         if isinstance(paused_at := session.get('paused_at'), str):
             response['work_session_paused_at'] = paused_at
     if result.get('status') == 'cancelled':
+        _lead_next_action(response, unread)
         return
     if status != 'paused':
         if status in WORK_SESSION_ENDED_STATUSES:
@@ -121,6 +171,7 @@ async def _attach_work_session_pause(
                 'for its current status before proceeding; continue only if active, '
                 'wait for a person if paused, and stop if completed, revoked or expired.'
             )
+            _lead_next_action(response, unread)
             if result.get('status') == 'awaiting_approval':
                 response['message'] = (
                     'The current Work Session status could not be verified. Any '
