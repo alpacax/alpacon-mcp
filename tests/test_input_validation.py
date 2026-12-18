@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
+from server import mcp
 from tools.alert_tools import update_alert_rule
 from tools.cert_tools import (
     delete_certificate_authority,
@@ -1214,8 +1215,6 @@ def test_paging_arguments_follow_region_so_positional_calls_keep_working(tool):
 async def test_a_page_that_is_not_an_integer_is_refused_before_any_request(
     tool, bad_page
 ):
-    from server import mcp
-
     with patch(
         'utils.http_client.AlpaconHTTPClient.request', new_callable=AsyncMock
     ) as request:
