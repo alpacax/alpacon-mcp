@@ -8,6 +8,7 @@ import importlib
 import inspect
 import json
 import logging
+from collections.abc import Callable
 from http import HTTPStatus
 from types import FunctionType, ModuleType
 from unittest.mock import patch
@@ -1041,6 +1042,328 @@ class TestCommandRefusalResults:
             },
         }
         assert sorted(requests) == [_REFUSAL_SERVER_ID, second_server]
+
+
+_PLAN_STEP_WAITING = {
+    'code': 'command_execution_plan_step_waiting',
+    'decision': 'held',
+    'reason_class': 'execution_order',
+    'next_step': _WAIT_STEP,
+}
+_FILE_ARGUMENTS = {
+    'server_id': _REFUSAL_SERVER_ID,
+    'path': '/tmp/example.sh',
+    'content': 'id\n',
+    'workspace': 'my-workspace',
+    'region': 'us1',
+}
+_RUNNING = {'id': _PREDECESSOR, 'status': 'running', 'handled_at': None}
+
+
+def _plan_step_server(
+    reads: list[httpx.Response], requests: list[tuple[str, str]]
+) -> Callable[[httpx.Request], httpx.Response]:
+    """Hold every submission for the previous step and answer its reads in order,
+    repeating the last read."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append((request.method, request.url.path))
+        if request.method == 'POST':
+            assert request.url.path == '/api/events/commands/'
+            return httpx.Response(409, json=_PLAN_STEP_WAITING)
+        assert (request.method, request.url.path) == ('GET', _PREDECESSOR_PATH)
+        return reads.pop(0) if len(reads) > 1 else reads[0]
+
+    return handler
+
+
+def _held(result: CallToolResult | InputRequiredResult) -> ToolPayload:
+    """The held result, checked to be neither a tool error nor a failed command."""
+    body = _structured(result)
+    _assert_wire_result(result, body)
+    assert body['status'] == 'held'
+    assert body['decision'] == 'held'
+    assert body['code'] == 'command_execution_plan_step_waiting'
+    assert body['status_code'] == 409
+    assert body['reason_class'] == 'execution_order'
+    assert body['next_step'] == _WAIT_STEP
+    assert body['next_tool_call'] == _NEXT_TOOL_CALL
+    assert 'error_code' not in body
+    assert 'Command execution failed' not in str(body['message'])
+    assert 'decide what to send next' in str(body['message']).lower()
+    return body
+
+
+def _one_submission(requests: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """The reads after the only POST; a resent command would be a second POST."""
+    assert requests[0] == ('POST', '/api/events/commands/')
+    reads = requests[1:]
+    assert all(read == ('GET', _PREDECESSOR_PATH) for read in reads)
+    return reads
+
+
+class TestPlanStepWait:
+    """A plan step sent before the previous step finished is held, not created."""
+
+    @pytest.mark.parametrize(
+        ('tool', 'arguments'),
+        [('execute_command', _COMMAND_ARGUMENTS), ('execute_file', _FILE_ARGUMENTS)],
+    )
+    async def test_waits_until_the_previous_step_finishes(
+        self,
+        tool: str,
+        arguments: ToolPayload,
+        patched_http_client,
+        mock_token_for_integration,
+        fake_clock,
+    ) -> None:
+        finished = {
+            'id': _PREDECESSOR,
+            'status': 'failed',
+            'handled_at': '2026-12-14T10:00:02Z',
+            'success': False,
+            'exit_code': 2,
+            'result': 'output-canary',
+        }
+        requests: list[tuple[str, str]] = []
+        patched_http_client.set_handler(
+            _plan_step_server(
+                [
+                    httpx.Response(200, json=_RUNNING),
+                    httpx.Response(200, json=_RUNNING),
+                    httpx.Response(200, json=finished),
+                ],
+                requests,
+            )
+        )
+
+        body = _held(await mcp.call_tool(tool, arguments))
+
+        assert body['previous_command'] == {
+            'command_id': _PREDECESSOR,
+            'status': 'failed',
+            'finished': True,
+            'exit_code': 2,
+        }
+        assert 'exit code 2' in str(body['message'])
+        assert 'has finished' in str(body['next_action'])
+        assert 'check_command_status' not in str(body['next_action'])
+        assert 'output-canary' not in json.dumps(body)
+        assert {'data', 'details'}.isdisjoint(body)
+        assert len(_one_submission(requests)) == 3
+        assert fake_clock.sleeps == [1, 1]
+
+    async def test_reports_a_previous_step_still_running_after_60_seconds(
+        self, patched_http_client, mock_token_for_integration, fake_clock
+    ) -> None:
+        requests: list[tuple[str, str]] = []
+        patched_http_client.set_handler(
+            _plan_step_server([httpx.Response(200, json=_RUNNING)], requests)
+        )
+
+        body = _held(await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS))
+
+        assert body['previous_command'] == {
+            'command_id': _PREDECESSOR,
+            'status': 'running',
+            'finished': False,
+        }
+        assert '60 seconds' in str(body['message'])
+        assert 'check_command_status' in str(body['next_action'])
+        assert sum(fake_clock.sleeps) == 60
+        assert len(_one_submission(requests)) == 61
+
+    async def test_a_shorter_timeout_bounds_the_wait(
+        self, patched_http_client, mock_token_for_integration, fake_clock
+    ) -> None:
+        requests: list[tuple[str, str]] = []
+        patched_http_client.set_handler(
+            _plan_step_server([httpx.Response(200, json=_RUNNING)], requests)
+        )
+
+        body = _held(
+            await mcp.call_tool('execute_command', {**_COMMAND_ARGUMENTS, 'timeout': 5})
+        )
+
+        assert body['previous_command'] == {
+            'command_id': _PREDECESSOR,
+            'status': 'running',
+            'finished': False,
+        }
+        assert sum(fake_clock.sleeps) == 5
+        assert len(_one_submission(requests)) == 6
+
+    async def test_stops_when_the_previous_step_ends_without_running(
+        self, patched_http_client, mock_token_for_integration, fake_clock
+    ) -> None:
+        requests: list[tuple[str, str]] = []
+        denied = {'id': _PREDECESSOR, 'status': 'denied', 'handled_at': None}
+        patched_http_client.set_handler(
+            _plan_step_server([httpx.Response(200, json=denied)], requests)
+        )
+
+        body = _held(await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS))
+
+        assert body['previous_command'] == {
+            'command_id': _PREDECESSOR,
+            'status': 'denied',
+            'finished': False,
+        }
+        assert 'ended as denied without running' in str(body['message'])
+        assert 'Tell the user' in str(body['next_action'])
+        assert 'once it has finished' not in str(body['next_action'])
+        assert len(_one_submission(requests)) == 1
+        assert fake_clock.sleeps == []
+
+    @pytest.mark.parametrize(
+        ('status', 'next_action'),
+        [
+            ('awaiting_purpose', 'state_command_purpose'),
+            ('awaiting_approval', 'approve'),
+        ],
+    )
+    async def test_stops_when_the_previous_step_waits_for_an_answer(
+        self,
+        status: str,
+        next_action: str,
+        patched_http_client,
+        mock_token_for_integration,
+        fake_clock,
+    ) -> None:
+        requests: list[tuple[str, str]] = []
+        waiting = {'id': _PREDECESSOR, 'status': status, 'handled_at': None}
+        patched_http_client.set_handler(
+            _plan_step_server([httpx.Response(200, json=waiting)], requests)
+        )
+
+        body = _held(await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS))
+
+        assert body['previous_command'] == {
+            'command_id': _PREDECESSOR,
+            'status': status,
+            'finished': False,
+        }
+        assert next_action in str(body['next_action'])
+        assert len(_one_submission(requests)) == 1
+        assert fake_clock.sleeps == []
+
+    async def test_an_unreadable_previous_step_keeps_the_held_result(
+        self, patched_http_client, mock_token_for_integration, fake_clock
+    ) -> None:
+        requests: list[tuple[str, str]] = []
+        patched_http_client.set_handler(
+            _plan_step_server(
+                [httpx.Response(403, json={'code': 'permission_denied'})], requests
+            )
+        )
+
+        body = _held(await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS))
+
+        assert body['previous_command'] == {'command_id': _PREDECESSOR}
+        assert 'could not be read' in str(body['message'])
+        assert len(_one_submission(requests)) == 1
+
+    async def test_wait_false_returns_without_reading_the_previous_step(
+        self, patched_http_client, mock_token_for_integration, fake_clock
+    ) -> None:
+        requests: list[tuple[str, str]] = []
+        patched_http_client.set_handler(
+            _plan_step_server([httpx.Response(200, json=_RUNNING)], requests)
+        )
+
+        body = _held(
+            await mcp.call_tool(
+                'execute_command', {**_COMMAND_ARGUMENTS, 'wait': False}
+            )
+        )
+
+        assert body['previous_command'] == {'command_id': _PREDECESSOR}
+        assert _one_submission(requests) == []
+
+    @pytest.mark.parametrize('parallel', [True, False])
+    async def test_a_batch_entry_is_held_without_waiting(
+        self, parallel: bool, patched_http_client, mock_token_for_integration
+    ) -> None:
+        requests: list[tuple[str, str]] = []
+        patched_http_client.set_handler(
+            _plan_step_server([httpx.Response(200, json=_RUNNING)], requests)
+        )
+        arguments = {k: v for k, v in _COMMAND_ARGUMENTS.items() if k != 'server_id'}
+
+        result = _structured(
+            await mcp.call_tool(
+                'execute_command_multi_server',
+                {
+                    **arguments,
+                    'server_ids': [_REFUSAL_SERVER_ID],
+                    'parallel': parallel,
+                },
+            )
+        )
+
+        entries = result['deploy_shell_results']
+        assert isinstance(entries, dict)
+        entry = entries[_REFUSAL_SERVER_ID]
+        assert entry['status'] == 'held'
+        assert entry['code'] == 'command_execution_plan_step_waiting'
+        assert entry['previous_command'] == {'command_id': _PREDECESSOR}
+        assert entry['next_tool_call'] == _NEXT_TOOL_CALL
+        assert 'error_code' not in entry
+        assert (result['successful_count'], result['failed_count']) == (0, 1)
+        assert requests == [('POST', '/api/events/commands/')]
+
+    @pytest.mark.parametrize(
+        'body',
+        [
+            {k: v for k, v in _PLAN_STEP_WAITING.items() if k != 'decision'},
+            {**_PLAN_STEP_WAITING, 'decision': 'denied'},
+        ],
+        ids=['no-decision', 'other-decision'],
+    )
+    async def test_a_conflict_the_server_does_not_hold_is_not_waited_on(
+        self,
+        body: ToolPayload,
+        patched_http_client,
+        mock_token_for_integration,
+    ) -> None:
+        requests: list[tuple[str, str]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append((request.method, request.url.path))
+            return httpx.Response(409, json=body)
+
+        patched_http_client.set_handler(handler)
+
+        result = _structured(await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS))
+
+        assert result['status'] == 'error'
+        assert result['error_code'] == 'command_execution_plan_step_waiting'
+        assert result['next_tool_call'] == _NEXT_TOOL_CALL
+        assert 'previous_command' not in result
+        assert requests == [('POST', '/api/events/commands/')]
+
+    async def test_an_unrelated_conflict_keeps_its_plain_error(
+        self, patched_http_client, mock_token_for_integration
+    ) -> None:
+        requests: list[tuple[str, str]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append((request.method, request.url.path))
+            return httpx.Response(409, json={'code': 'command_conflict'})
+
+        patched_http_client.set_handler(handler)
+
+        result = await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS)
+
+        _assert_wire_result(
+            result,
+            {
+                **_COMMAND_FAILURE,
+                'status_code': 409,
+                'error_code': 'command_conflict',
+            },
+        )
+        assert requests == [('POST', '/api/events/commands/')]
 
 
 class TestPublishedSchema:
