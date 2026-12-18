@@ -68,8 +68,8 @@ Things the code will not tell you at a glance:
   setting entirely.
 - **`@mcp_tool_handler` owns validation, token injection, error shape, and
   logging.** Never write a try/except around an HTTP call in a tool. `region`,
-  `workspace`, `server_id`, `server_ids`, `servers`, `session_id`, `limit`, and
-  `page_size` are validated before the local API token lookup; remote mode
+  `workspace`, `server_id`, `server_ids`, `servers`, `session_id`, `limit`,
+  `page_size`, and `page` are validated before the local API token lookup; remote mode
   reads the JWT after workspace validation and before region resolution and
   the remaining field checks. Other explicitly declared
   `*_id` arguments are checked as single path segments, except `work_session_id`,

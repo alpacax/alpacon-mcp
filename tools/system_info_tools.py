@@ -7,6 +7,8 @@ from pydantic import Field
 
 from utils.api_call import http_call_response
 from utils.common import (
+    PAGE_DESCRIPTION,
+    PAGE_SIZE_DESCRIPTION,
     build_list_params,
     error_response,
     success_response,
@@ -87,7 +89,7 @@ async def get_os_version(
 
 
 @mcp_tool_handler(
-    description='List OS-level user accounts (passwd entries) on a server. Filterable by username search or login-enabled status. Returns UID, home directory, shell, and group memberships for each user. Related: list_iam_users (workspace-level IAM users, different from OS users).',
+    description='List OS-level user accounts (passwd entries) on a server. Filterable by username search or login-enabled status. Returns UID, home directory, shell, and group memberships for each user. Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every user. Related: list_iam_users (workspace-level IAM users, different from OS users).',
     annotations=READ_ONLY,
     meta={'anthropic/searchHint': 'system users accounts passwd uid'},
 )
@@ -97,6 +99,10 @@ async def list_system_users(
     username_filter: str | None = None,
     login_enabled_only: bool = False,
     region: str = '',
+    page: Annotated[
+        int | None, Field(strict=True, description=PAGE_DESCRIPTION)
+    ] = None,
+    limit: Annotated[int | None, Field(description=PAGE_SIZE_DESCRIPTION)] = None,
     **kwargs: str,
 ) -> ToolResponse:
     """List system users on a server.
@@ -113,7 +119,9 @@ async def list_system_users(
     """
     token = kwargs.get('token')
 
-    params = build_list_params(server=server_id, search=username_filter)
+    params = build_list_params(
+        page=page, page_size=limit, server=server_id, search=username_filter
+    )
     # False means "do not filter" here, not "filter on false", and the API wants
     # the string, so this one stays a truthiness check.
     if login_enabled_only:
@@ -149,7 +157,7 @@ async def list_system_users(
 
 
 @mcp_tool_handler(
-    description='List OS-level groups on a server. Filterable by group name search. Returns GID and member lists for each group. Related: list_iam_groups (workspace-level IAM groups, different from OS groups).',
+    description='List OS-level groups on a server. Filterable by group name search. Returns GID and member lists for each group. Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every group. Related: list_iam_groups (workspace-level IAM groups, different from OS groups).',
     annotations=READ_ONLY,
     meta={'anthropic/searchHint': 'system groups gid members'},
 )
@@ -158,6 +166,10 @@ async def list_system_groups(
     workspace: str,
     groupname_filter: str | None = None,
     region: str = '',
+    page: Annotated[
+        int | None, Field(strict=True, description=PAGE_DESCRIPTION)
+    ] = None,
+    limit: Annotated[int | None, Field(description=PAGE_SIZE_DESCRIPTION)] = None,
     **kwargs: str,
 ) -> ToolResponse:
     """List system groups on a server.
@@ -173,7 +185,9 @@ async def list_system_groups(
     """
     token = kwargs.get('token')
 
-    params = build_list_params(server=server_id, search=groupname_filter)
+    params = build_list_params(
+        page=page, page_size=limit, server=server_id, search=groupname_filter
+    )
 
     # Make async call to get system groups
     result = await http_client.get(
@@ -204,7 +218,7 @@ async def list_system_groups(
 
 
 @mcp_tool_handler(
-    description='List installed software packages (rpm/deb) on a server. Searchable by package name and filterable by architecture. Returns package name, version, and architecture.',
+    description='List installed software packages (rpm/deb) on a server. Searchable by package name and filterable by architecture. Returns package name, version, and architecture. Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to read further; rows sharing a name may repeat or go missing across pages.',
     annotations=READ_ONLY,
     meta={'anthropic/searchHint': 'system packages installed software rpm deb'},
 )
@@ -217,6 +231,9 @@ async def list_system_packages(
     ] = None,
     limit: int = 100,
     region: str = '',
+    page: Annotated[
+        int | None, Field(strict=True, description=PAGE_DESCRIPTION)
+    ] = None,
     **kwargs: str,
 ) -> ToolResponse:
     """List installed system packages on a server.
@@ -235,6 +252,7 @@ async def list_system_packages(
     token = kwargs.get('token')
 
     params = build_list_params(
+        page=page,
         page_size=limit,
         server=server_id,
         search=package_name,
