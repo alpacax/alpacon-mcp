@@ -36,3 +36,19 @@ def signal_upstream_auth_error(error_info: AuthSignal) -> None:
     holder.update(error_info)
     if mfa_required:
         holder['mfa_required'] = True
+
+
+def is_set() -> bool:
+    """Whether the request in flight already carries a re-auth signal."""
+    return bool(_signal.get())
+
+
+def withdraw_if_new(was_set: bool) -> AuthSignal:
+    """Withdraw a signal planted after was_set was sampled and return what it held; one
+    set before belongs to another request of the call and stays."""
+    holder = _signal.get()
+    if was_set or not holder:
+        return {}
+    taken = dict(holder)
+    holder.clear()
+    return taken

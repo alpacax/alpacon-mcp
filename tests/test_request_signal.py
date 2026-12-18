@@ -66,3 +66,24 @@ async def test_a_child_task_writes_into_the_request_that_spawned_it():
     await asyncio.create_task(tool())
 
     assert holder == {'mfa_required': True}
+
+
+def test_a_signal_planted_after_the_sample_is_withdrawn():
+    holder = request_signal.begin_request()
+    was_set = request_signal.is_set()
+
+    request_signal.signal_upstream_auth_error({'mfa_required': True})
+
+    assert request_signal.withdraw_if_new(was_set) == {'mfa_required': True}
+    assert holder == {}
+
+
+def test_a_signal_set_before_the_sample_stays():
+    holder = request_signal.begin_request()
+    request_signal.signal_upstream_auth_error({'mfa_required': False})
+    was_set = request_signal.is_set()
+
+    request_signal.signal_upstream_auth_error({'mfa_required': True})
+
+    assert request_signal.withdraw_if_new(was_set) == {}
+    assert holder == {'mfa_required': True}

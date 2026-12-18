@@ -49,7 +49,7 @@ Before a call to a tool marked destructive, such as a delete, deny, cancellation
 
 ## A write whose outcome is unknown
 
-An error carrying `outcome_unknown: true` means the request may have reached the server and may have run. Do not resend it. For a command, check `list_commands` for that server, and resubmit only if it is not there. `list_commands` returns the newest 20 by default, so raise `limit` until the oldest entry predates the call; it returns at most 100, so when 100 newer commands fill the page, or the history cannot settle it, ask a person to check before resubmitting. For another write, read the object back first, for a Work Session with `work_session_list`. A command that timed out while waiting is different: it has a `command_id`, so read it with `check_command_status`.
+An error carrying `outcome_unknown: true` means the request may have reached the server and may have run. Do not resend it. For a command, check `list_commands` for that server, and resubmit only if it is not there. `list_commands` returns the newest 20 by default, so set one `limit` (at most 100), start at page 1 and follow `next` with `page`, keeping that `limit`, until the oldest entry predates the call; a command missing after more than one page proves nothing, since rows move between page reads, so ask a person to check before resubmitting. For another write, read the object back first, for a Work Session with `work_session_list`. A command that timed out while waiting is different: it has a `command_id`, so read it with `check_command_status`.
 
 ## When to read the references
 

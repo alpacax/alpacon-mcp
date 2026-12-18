@@ -68,8 +68,8 @@ Things the code will not tell you at a glance:
   setting entirely.
 - **`@mcp_tool_handler` owns validation, token injection, error shape, and
   logging.** Never write a try/except around an HTTP call in a tool. `region`,
-  `workspace`, `server_id`, `server_ids`, `servers`, `session_id`, `limit`, and
-  `page_size` are validated before the local API token lookup; remote mode
+  `workspace`, `server_id`, `server_ids`, `servers`, `session_id`, `limit`,
+  `page_size`, and `page` are validated before the local API token lookup; remote mode
   reads the JWT after workspace validation and before region resolution and
   the remaining field checks. Other explicitly declared
   `*_id` arguments are checked as single path segments, except `work_session_id`,
@@ -179,6 +179,9 @@ Things the code will not tell you at a glance:
   Prefer the visible nested `work_session.status`: history omits the flat pause
   marker and session id. Read the session only when its current state is absent;
   only a currently paused session gets `requires_human_approval` for the pause.
+  Once a request of the call went through, that read failing for MFA or a sign-in
+  leaves the status `null` and keeps the result, which holds created commands
+  (#557); a sign-in another request of the call needs still replaces it.
   Keep lookups local to the call. An unverified trigger still gets one event-only
   alert; remember its command id when later linking it to a known pause episode.
   Compact nested sessions omit `paused_at`: share one current pause identity
