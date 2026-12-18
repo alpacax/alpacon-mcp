@@ -6,6 +6,7 @@ import pytest
 
 from tests.command_support import mock_http_client as mock_http_client
 from tests.conftest import VALID_SERVER_ID
+from tests.json_assertions import json_array, json_container, json_object, json_string
 from tools.command_tools import (
     check_command_status,
     execute_command,
@@ -47,20 +48,24 @@ class TestWorkSessionPause:
 
         result = await list_commands(workspace='testworkspace', region='ap1')
 
-        entry = result['data']['results'][0]
-        assert entry['work_session'] == session
-        assert entry['work_session_id'] == session['id']
-        assert entry['work_session_status'] == status
-        assert entry['denial_code'] == 'superseded_by_pause'
-        assert 'work_session_paused' not in entry
+        entry = json_array(json_object(result['data'])['results'])[0]
+        assert json_object(entry)['work_session'] == session
+        assert json_object(entry)['work_session_id'] == session['id']
+        assert json_object(entry)['work_session_status'] == status
+        assert json_object(entry)['denial_code'] == 'superseded_by_pause'
+        assert 'work_session_paused' not in json_container(entry)
         if status == 'paused':
-            assert entry['requires_human_approval'] is True
-            assert entry['next_action'].startswith(self._PAUSED)
+            assert json_object(entry)['requires_human_approval'] is True
+            assert json_string(json_object(entry)['next_action']).startswith(
+                self._PAUSED
+            )
         elif status == 'active':
-            assert 'requires_human_approval' not in entry
-            assert 'next_action' not in entry
+            assert 'requires_human_approval' not in json_container(entry)
+            assert 'next_action' not in json_container(entry)
         else:
-            assert 'stop polling' in entry['next_action'].lower()
+            assert (
+                'stop polling' in json_string(json_object(entry)['next_action']).lower()
+            )
         mock_http_client.get.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -82,7 +87,7 @@ class TestWorkSessionPause:
 
         assert result['work_session_status'] == 'paused'
         assert result['requires_human_approval'] is True
-        assert self._PAUSED in result['next_action']
+        assert self._PAUSED in json_string(result['next_action'])
         mock_http_client.get.assert_not_awaited()
 
     @pytest.fixture(autouse=True)
@@ -123,8 +128,8 @@ class TestWorkSessionPause:
         assert result['status'] == 'error'
         assert result['work_session_paused'] is True
         assert result['work_session_id'] == 'ws-1'
-        assert result['next_action'].startswith(self._PAUSED)
-        assert 'paused' in result['message']
+        assert json_string(result['next_action']).startswith(self._PAUSED)
+        assert 'paused' in json_string(result['message'])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('session_status', ['paused', 'expired', None])
@@ -148,7 +153,7 @@ class TestWorkSessionPause:
             'Tell the user. Do not resubmit it unless the user asks for '
             'the command again.'
         )
-        assert result['details']['status'] == 'cancelled'
+        assert json_object(result['details'])['status'] == 'cancelled'
         assert 'requires_human_approval' not in result
         assert result['work_session_paused'] is True
         assert result['work_session_id'] == 'ws-1'
@@ -167,7 +172,7 @@ class TestWorkSessionPause:
         assert result['status'] == 'pending_approval'
         assert result['work_session_paused'] is True
         assert result['work_session_id'] == 'ws-1'
-        assert self._PAUSED in result['next_action']
+        assert self._PAUSED in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('code', ['session_paused', 'superseded_by_pause'])
@@ -181,7 +186,7 @@ class TestWorkSessionPause:
         assert result['status'] == 'error'
         assert result['denial_code'] == code
         assert result['work_session_id'] == 'ws-1'
-        assert result['next_action'].startswith(self._PAUSED)
+        assert json_string(result['next_action']).startswith(self._PAUSED)
         assert 'work_session_paused' not in result
 
     @pytest.mark.asyncio
@@ -245,14 +250,14 @@ class TestWorkSessionPause:
             parallel=parallel,
         )
 
-        entry = result['deploy_shell_results'][VALID_SERVER_ID]
-        assert entry['command_id'] == 'cmd-p1'
-        assert entry['data'] == submitted
-        assert entry['work_session_id'] == 'ws-1'
-        assert entry['requires_human_approval'] is True
-        assert entry['next_action'].startswith(self._PAUSED)
+        entry = json_object(result['deploy_shell_results'])[VALID_SERVER_ID]
+        assert json_object(entry)['command_id'] == 'cmd-p1'
+        assert json_object(entry)['data'] == submitted
+        assert json_object(entry)['work_session_id'] == 'ws-1'
+        assert json_object(entry)['requires_human_approval'] is True
+        assert json_string(json_object(entry)['next_action']).startswith(self._PAUSED)
         for key, value in fields.items():
-            assert entry[key] == value
+            assert json_object(entry)[key] == value
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -282,21 +287,21 @@ class TestWorkSessionPause:
 
         result = await list_commands(workspace='testworkspace', region='ap1')
 
-        entry, unchanged = result['data']['results']
-        assert entry['status'] == 'rejected'
-        assert entry['work_session_id'] == 'ws-1'
-        assert entry['requires_human_approval'] is True
-        assert entry['next_action'].startswith(self._PAUSED)
-        assert unchanged['id'] == ordinary['id']
-        assert unchanged['status'] == ordinary['status']
-        assert unchanged['rejection_hint']
+        entry, unchanged = json_array(json_object(result['data'])['results'])
+        assert json_object(entry)['status'] == 'rejected'
+        assert json_object(entry)['work_session_id'] == 'ws-1'
+        assert json_object(entry)['requires_human_approval'] is True
+        assert json_string(json_object(entry)['next_action']).startswith(self._PAUSED)
+        assert json_object(unchanged)['id'] == ordinary['id']
+        assert json_object(unchanged)['status'] == ordinary['status']
+        assert json_object(unchanged)['rejection_hint']
         assert {
             'work_session_paused',
             'denial_code',
             'work_session_id',
             'requires_human_approval',
             'next_action',
-        }.isdisjoint(unchanged)
+        }.isdisjoint(json_object(unchanged))
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -315,7 +320,7 @@ class TestWorkSessionPause:
             assert result[key] == value
         assert 'requires_human_approval' not in result
         assert 'next_action' not in result
-        assert 'is paused' not in result['message']
+        assert 'is paused' not in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_resumed_history_preserves_pause_evidence(
@@ -336,12 +341,12 @@ class TestWorkSessionPause:
 
         result = await list_commands(workspace='testworkspace', region='ap1')
 
-        entry = result['data']['results'][0]
-        assert entry['work_session_paused'] is True
-        assert entry['denial_code'] == 'superseded_by_pause'
-        assert entry['work_session_status'] == 'active'
-        assert 'requires_human_approval' not in entry
-        assert 'next_action' not in entry
+        entry = json_array(json_object(result['data'])['results'])[0]
+        assert json_object(entry)['work_session_paused'] is True
+        assert json_object(entry)['denial_code'] == 'superseded_by_pause'
+        assert json_object(entry)['work_session_status'] == 'active'
+        assert 'requires_human_approval' not in json_container(entry)
+        assert 'next_action' not in json_container(entry)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('status', ['awaiting_approval', 'queued'])
@@ -354,10 +359,10 @@ class TestWorkSessionPause:
         assert result['requires_human_approval'] is True
         assert (
             'Approval recorded while paused does not release the command'
-            in result['message']
+            in json_string(result['message'])
         )
-        assert 'Resume does not approve' in result['next_action']
-        assert 'runs automatically' not in result['message']
+        assert 'Resume does not approve' in json_string(result['next_action'])
+        assert 'runs automatically' not in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_unknown_session_status_does_not_claim_a_current_pause(
@@ -370,8 +375,8 @@ class TestWorkSessionPause:
         assert result['work_session_paused'] is True
         assert result['work_session_status'] is None
         assert 'requires_human_approval' not in result
-        assert 'Check work_session_get' in result['next_action']
-        assert 'is paused' not in result['message']
+        assert 'Check work_session_get' in json_string(result['next_action'])
+        assert 'is paused' not in json_string(result['message'])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('wait', [True, False])
@@ -399,7 +404,9 @@ class TestWorkSessionPause:
 
         assert result['work_session_status'] == 'paused'
         assert result['requires_human_approval'] is True
-        assert 'delivery waits for both approval and Resume' in result['message']
+        assert 'delivery waits for both approval and Resume' in json_string(
+            result['message']
+        )
         assert mock_http_client.post.call_count == 1
 
     @pytest.mark.asyncio
@@ -413,12 +420,12 @@ class TestWorkSessionPause:
         result = await self._check(status=command_status, work_session_paused=True)
 
         assert result['work_session_status'] == session_status
-        assert 'stop polling' in result['next_action'].lower()
-        assert session_status in result['message']
+        assert 'stop polling' in json_string(result['next_action']).lower()
+        assert session_status in json_string(result['message'])
         assert 'requires_human_approval' not in result
-        assert 'runs automatically' not in result['message']
+        assert 'runs automatically' not in json_string(result['message'])
         assert result['status'] == 'success'
-        assert result['data']['status'] == command_status
+        assert json_object(result['data'])['status'] == command_status
         assert 'category' not in result
 
     @pytest.mark.asyncio
@@ -433,10 +440,10 @@ class TestWorkSessionPause:
         )
 
         assert result['work_session_status'] is None
-        assert 'could not be verified' in result['message']
-        assert 'delivery also waits for Resume' in result['message']
-        assert 'runs automatically' not in result['message']
-        assert 'Check work_session_get' in result['next_action']
+        assert 'could not be verified' in json_string(result['message'])
+        assert 'delivery also waits for Resume' in json_string(result['message'])
+        assert 'runs automatically' not in json_string(result['message'])
+        assert 'Check work_session_get' in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('session_status', ['expired', None])
@@ -464,8 +471,8 @@ class TestWorkSessionPause:
 
         assert result['work_session_status'] == session_status
         if session_status:
-            assert 'stop polling' in result['next_action'].lower()
+            assert 'stop polling' in json_string(result['next_action']).lower()
         else:
-            assert 'Check work_session_get' in result['next_action']
+            assert 'Check work_session_get' in json_string(result['next_action'])
         assert mock_http_client.get.call_count == 2
         assert mock_http_client.post.call_count == 1

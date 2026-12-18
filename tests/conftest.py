@@ -2,7 +2,7 @@
 Autouse fixtures keep tests off the real TokenManager and its token.json.
 """
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping
 from contextlib import ExitStack, asynccontextmanager
 from http import HTTPStatus
 from pathlib import Path
@@ -110,7 +110,7 @@ def authenticated_mcp(monkeypatch):
 @asynccontextmanager
 async def streamable_http_client(
     host: str = '0.0.0.0',  # noqa: S104
-) -> AsyncIterator[httpx.AsyncClient]:
+) -> AsyncGenerator[httpx.AsyncClient]:
     """Drive the streamable-http app's own ASGI lifespan, which is what
     initializes the session manager's task group."""
     app = server_module.create_streamable_http_app(host=host)

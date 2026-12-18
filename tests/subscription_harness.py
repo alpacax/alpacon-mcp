@@ -65,7 +65,6 @@ def _register_test_endpoints() -> None:
 
 
 def main() -> None:
-    # setattr, not assignment: mypy refuses to rebind a method on the class.
     setattr(Auth0TokenVerifier, 'verify_token', _accept_test_token)  # noqa: B010
 
     server.prepare(server.TRANSPORT_STREAMABLE_HTTP)

@@ -1,7 +1,9 @@
 """Unit tests for work_session_tools module."""
 
 import copy
+from collections.abc import Awaitable, Callable
 from http import HTTPStatus
+from typing import cast
 
 import pytest
 from mcp.types import CallToolResult
@@ -13,6 +15,7 @@ from tests.conftest import (
     tool_descriptions,
     work_session_body,
 )
+from tests.json_assertions import json_array, json_container, json_object, json_string
 from tools.work_session_tools import (
     _SCOPES_DESCRIPTION,
     _SESSION_DESCRIPTION,
@@ -57,7 +60,7 @@ class TestWorkSessionCreate:
             'pending_approval' if status == 'pending' else 'success'
         )
         assert result['data'] == {'id': SESSION_ID, 'status': status}
-        assert result['next_action'].endswith(
+        assert json_string(result['next_action']).endswith(
             'If you need more servers, use work_session_update with '
             f'session_id="{SESSION_ID}" and every server the session keeps (the '
             'list replaces the current one) to widen this session instead of '
@@ -94,8 +97,10 @@ class TestWorkSessionCreate:
             region='ap1',
         )
 
-        assert 'work_session_update' not in result.get('next_action', '')
-        assert 'work_session_update' not in result.get('message', '')
+        assert 'work_session_update' not in json_container(
+            result.get('next_action', '')
+        )
+        assert 'work_session_update' not in json_container(result.get('message', ''))
         if 'error' in response:
             assert result['status'] == 'error'
             assert result['message'] == 'Work Session creation refused'
@@ -122,7 +127,7 @@ class TestWorkSessionCreate:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['id'] == SESSION_ID
+        assert json_object(result['data'])['id'] == SESSION_ID
         mock_http_client.post.assert_called_once_with(
             region='ap1',
             workspace='testworkspace',
@@ -220,8 +225,8 @@ class TestWorkSessionCreate:
         assert result['requires_human_approval'] is True
         assert result['approvable_by_agent'] is False
         assert result['session_id'] == 'ws-uuid-pending'
-        assert result['data']['status'] == 'pending'
-        assert 'out-of-band' in result['next_action']
+        assert json_object(result['data'])['status'] == 'pending'
+        assert 'out-of-band' in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     async def test_create_pending_guidance_reads_data_status_and_names_stop_states(
@@ -243,11 +248,11 @@ class TestWorkSessionCreate:
         )
 
         assert result['status'] == 'pending_approval'
-        assert 'data.status' in result['next_action']
-        assert 'data.status' in result['message']
+        assert 'data.status' in json_string(result['next_action'])
+        assert 'data.status' in json_string(result['message'])
         for state in ('rejected', 'cancelled', 'expired', 'revoked', 'completed'):
-            assert state in result['next_action']
-            assert state in result['message']
+            assert state in json_string(result['next_action'])
+            assert state in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_create_active_returns_success(
@@ -270,7 +275,7 @@ class TestWorkSessionCreate:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['id'] == 'ws-uuid-active'
+        assert json_object(result['data'])['id'] == 'ws-uuid-active'
 
     @pytest.mark.asyncio
     async def test_create_with_title_and_description(
@@ -375,7 +380,7 @@ class TestWorkSessionGet:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['id'] == SESSION_ID
+        assert json_object(result['data'])['id'] == SESSION_ID
         mock_http_client.get.assert_called_once_with(
             region='ap1',
             workspace='testworkspace',
@@ -395,7 +400,7 @@ class TestWorkSessionGet:
 
         assert result['status'] == 'success'
         assert result['data'] == {'id': SESSION_ID, 'status': 'paused'}
-        assert result['next_action'].startswith(
+        assert json_string(result['next_action']).startswith(
             'The Work Session is paused. Stop: do not retry'
         )
 
@@ -423,7 +428,7 @@ class TestWorkSessionGet:
 
         assert result['requires_human_approval'] is True
         for status in ('completed', 'revoked', 'expired'):
-            assert status in result['next_action']
+            assert status in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     async def test_get_propagates_api_error(self, mock_http_client, mock_token_manager):
@@ -441,7 +446,7 @@ class TestWorkSessionGet:
         )
 
         assert result['status'] == 'error'
-        assert 'Work Session not found' in result['message']
+        assert 'Work Session not found' in json_string(result['message'])
 
 
 class TestWorkSessionList:
@@ -459,7 +464,7 @@ class TestWorkSessionList:
         result = await work_session_list(workspace='testworkspace', region='ap1')
 
         assert result['status'] == 'success'
-        assert result['data']['count'] == 2
+        assert json_object(result['data'])['count'] == 2
         mock_http_client.get.assert_called_once_with(
             region='ap1',
             workspace='testworkspace',
@@ -518,7 +523,7 @@ class TestWorkSessionList:
         result = await work_session_list(workspace='testworkspace', region='ap1')
 
         assert result['status'] == 'error'
-        assert 'Permission denied' in result['message']
+        assert 'Permission denied' in json_string(result['message'])
 
 
 class TestWorkSessionUpdate:
@@ -593,7 +598,7 @@ class TestWorkSessionUpdate:
         )
 
         assert result['status'] == 'error'
-        assert 'No fields to update' in result['message']
+        assert 'No fields to update' in json_string(result['message'])
         mock_http_client.patch.assert_not_called()
 
     @pytest.mark.asyncio
@@ -653,7 +658,12 @@ class TestWorkSessionUpdate:
         assert result['requires_human_approval'] is True
         assert result['approvable_by_agent'] is False
         assert result['session_id'] == SESSION_ID
-        assert result['data']['pending_modification_request']['id'] == 'mod-req-uuid-1'
+        assert (
+            json_object(json_object(result['data'])['pending_modification_request'])[
+                'id'
+            ]
+            == 'mod-req-uuid-1'
+        )
 
     @pytest.mark.asyncio
     async def test_update_propagates_api_error(
@@ -674,7 +684,7 @@ class TestWorkSessionUpdate:
         )
 
         assert result['status'] == 'error'
-        assert 'not modifiable' in result['message']
+        assert 'not modifiable' in json_string(result['message'])
 
 
 class TestWorkSessionExtend:
@@ -715,7 +725,7 @@ class TestWorkSessionExtend:
     ):
         """reason is a required parameter; omitting it never reaches the server."""
         with pytest.raises(TypeError):
-            await work_session_extend(  # type: ignore[call-arg]
+            await cast(Callable[..., Awaitable[object]], work_session_extend)(
                 session_id=SESSION_ID,
                 workspace='testworkspace',
                 expires_at='2026-06-06T18:00:00+00:00',
@@ -755,9 +765,12 @@ class TestWorkSessionExtend:
         assert result['requires_human_approval'] is True
         assert result['approvable_by_agent'] is False
         assert result['session_id'] == SESSION_ID
-        assert result['data']['pending_extension_request']['id'] == 'ext-req-uuid-1'
-        assert 'work_session_get' in result['next_action']
-        assert 'expires_at' in result['next_action']
+        assert (
+            json_object(json_object(result['data'])['pending_extension_request'])['id']
+            == 'ext-req-uuid-1'
+        )
+        assert 'work_session_get' in json_string(result['next_action'])
+        assert 'expires_at' in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     async def test_extend_propagates_api_error(
@@ -779,7 +792,7 @@ class TestWorkSessionExtend:
         )
 
         assert result['status'] == 'error'
-        assert 'later than current' in result['message']
+        assert 'later than current' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_extend_missing_reason_error_code_mapped(
@@ -805,7 +818,7 @@ class TestWorkSessionExtend:
 
         assert result['status'] == 'error'
         assert result['error_code'] == 'work_session_extension_reason_required'
-        assert 'reason must not be blank' in result['message']
+        assert 'reason must not be blank' in json_string(result['message'])
 
 
 TIMELINE_ENDPOINT = f'/api/work-sessions/sessions/{SESSION_ID}/timeline/'
@@ -854,12 +867,12 @@ class TestWorkSessionTimeline:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['results'] == [
+        assert json_object(result['data'])['results'] == [
             {'type': 'command'},
             {'type': 'sudo_grant'},
         ]
-        assert result['pagination']['stopped_because'] == 'end_of_list'
-        assert result['pagination']['complete'] is True
+        assert json_object(result['pagination'])['stopped_because'] == 'end_of_list'
+        assert json_object(result['pagination'])['complete'] is True
         assert _sent(mock_http_client) == [
             {'cursor': '', **_ALWAYS},
             {'cursor': 'c1', **_ALWAYS},
@@ -890,11 +903,11 @@ class TestWorkSessionTimeline:
         )
 
         report = result['pagination']
-        assert report['complete'] is False
-        assert report['stopped_because'] == 'page_bound'
-        assert report['next_cursor'] == 'c2'
-        assert report['pages_read'] == 2
-        assert 'incomplete' in report['note']
+        assert json_object(report)['complete'] is False
+        assert json_object(report)['stopped_because'] == 'page_bound'
+        assert json_object(report)['next_cursor'] == 'c2'
+        assert json_object(report)['pages_read'] == 2
+        assert 'incomplete' in json_string(json_object(report)['note'])
 
     @pytest.mark.asyncio
     async def test_a_supplied_cursor_and_page_size_are_forwarded(
@@ -910,7 +923,7 @@ class TestWorkSessionTimeline:
             page_size=500,
         )
 
-        assert result['pagination']['started_from_cursor'] is True
+        assert json_object(result['pagination'])['started_from_cursor'] is True
         assert _sent(mock_http_client) == [
             {'page_size': 500, 'cursor': 'resume-me', **_ALWAYS}
         ]
@@ -961,7 +974,7 @@ class TestWorkSessionTimeline:
         assert result['status'] == 'error'
         assert result['error_code'] == 'validation'
         assert result['field'] == 'include_records'
-        assert 'work_session_records' in result['suggestion']
+        assert 'work_session_records' in json_string(result['suggestion'])
         mock_http_client.get.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1010,11 +1023,11 @@ class TestWorkSessionTimeline:
 
         report = result['pagination']
         assert result['status'] == 'success'
-        assert result['data']['results'] == [{'type': 'command'}]
-        assert report['complete'] is True
-        assert report['stopped_because'] == 'unpaginated_server'
-        assert report['next_cursor'] is None
-        assert 'incomplete' not in report['note']
+        assert json_object(result['data'])['results'] == [{'type': 'command'}]
+        assert json_object(report)['complete'] is True
+        assert json_object(report)['stopped_because'] == 'unpaginated_server'
+        assert json_object(report)['next_cursor'] is None
+        assert 'incomplete' not in json_string(json_object(report)['note'])
         assert _sent(mock_http_client) == [{'cursor': '', **_ALWAYS}]
 
     @pytest.mark.asyncio
@@ -1027,9 +1040,9 @@ class TestWorkSessionTimeline:
             session_id=SESSION_ID, workspace='testworkspace', region='ap1'
         )
 
-        assert paginated['pagination']['complete'] is True
-        assert paginated['pagination']['stopped_because'] == 'end_of_list'
-        assert 'note' not in paginated['pagination']
+        assert json_object(paginated['pagination'])['complete'] is True
+        assert json_object(paginated['pagination'])['stopped_because'] == 'end_of_list'
+        assert 'note' not in json_container(paginated['pagination'])
 
     @pytest.mark.asyncio
     async def test_a_later_page_without_next_is_an_error_not_a_whole_list(
@@ -1046,9 +1059,9 @@ class TestWorkSessionTimeline:
         )
 
         assert result['status'] == 'error'
-        assert 'next' in result['message']
+        assert 'next' in json_string(result['message'])
         assert 'data' not in result
-        assert result['pagination']['records_discarded'] == 1
+        assert json_object(result['pagination'])['records_discarded'] == 1
 
     @pytest.mark.asyncio
     async def test_a_body_with_no_results_is_still_an_error(
@@ -1061,7 +1074,7 @@ class TestWorkSessionTimeline:
         )
 
         assert result['status'] == 'error'
-        assert 'results' in result['message']
+        assert 'results' in json_string(result['message'])
         assert 'data' not in result
 
     @pytest.mark.asyncio
@@ -1081,8 +1094,8 @@ class TestWorkSessionTimeline:
         )
 
         assert result['status'] == 'error'
-        assert 'not found' in result['message'].lower()
-        assert result['pagination']['pages_read'] == 0
+        assert 'not found' in json_string(result['message']).lower()
+        assert json_object(result['pagination'])['pages_read'] == 0
 
 
 RECORDS_ENDPOINT = f'/api/work-sessions/sessions/{SESSION_ID}/records/'
@@ -1166,8 +1179,8 @@ class TestWorkSessionRecords:
         )
 
         assert result['status'] == 'success'
-        assert len(result['data']['results']) == 2
-        assert result['data']['next'] == 'page-2'
+        assert len(json_container(json_object(result['data'])['results'])) == 2
+        assert json_object(result['data'])['next'] == 'page-2'
         mock_http_client.get.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -1358,7 +1371,7 @@ class TestWorkSessionAnalyze:
         )
 
         assert result['status'] == 'error'
-        assert 'terminal state' in result['message']
+        assert 'terminal state' in json_string(result['message'])
 
 
 class TestDescriptionIsNotAnExecutionChannel:
@@ -1544,9 +1557,9 @@ class TestWorkSessionTimelineRejection:
             session_id=SESSION_ID, workspace='testworkspace', region='ap1'
         )
 
-        item = result['data']['results'][0]
-        assert item['rejection_cause'] == cause
-        assert item['rejection_hint'] == expected
+        item = json_array(json_object(result['data'])['results'])[0]
+        assert json_object(item)['rejection_cause'] == cause
+        assert json_object(item)['rejection_hint'] == expected
 
     @pytest.mark.asyncio
     async def test_a_rejected_command_item_gets_a_hint_and_others_do_not(
@@ -1568,15 +1581,14 @@ class TestWorkSessionTimelineRejection:
             session_id=SESSION_ID, workspace='testworkspace', region='ap1'
         )
 
-        first, second, third = result['data']['results']
+        first, second, third = json_array(json_object(result['data'])['results'])
         assert result['status'] == 'success'
-        assert first['rejection_gate'] == 'work_session'
-        assert (
-            'The Work Session ended while the command was held'
-            in (first['rejection_hint'])
+        assert json_object(first)['rejection_gate'] == 'work_session'
+        assert 'The Work Session ended while the command was held' in json_string(
+            json_object(first)['rejection_hint']
         )
-        assert 'rejection_hint' not in second
-        assert 'rejection_hint' not in third
+        assert 'rejection_hint' not in json_container(second)
+        assert 'rejection_hint' not in json_container(third)
 
 
 @pytest.mark.asyncio
@@ -1651,8 +1663,8 @@ class TestUnreachedServersAreCounted:
 
         assert result['status'] == 'success'
         assert result['data'] == body
-        assert '2 more servers' in result['hidden_targets_note']
-        assert '`servers_hidden`' in result['hidden_targets_note']
+        assert '2 more servers' in json_string(result['hidden_targets_note'])
+        assert '`servers_hidden`' in json_string(result['hidden_targets_note'])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -1706,10 +1718,10 @@ class TestUnreachedServersAreCounted:
 
         assert result['status'] == 'success'
         assert result['data'] == page
-        assert (
-            's-partial (modification: 3 more servers)' in result['hidden_targets_note']
+        assert 's-partial (modification: 3 more servers)' in json_string(
+            result['hidden_targets_note']
         )
-        assert 's-full' not in result['hidden_targets_note']
+        assert 's-full' not in json_string(result['hidden_targets_note'])
 
     @pytest.mark.asyncio
     async def test_list_without_counts_adds_no_note(

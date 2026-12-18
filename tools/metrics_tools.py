@@ -31,7 +31,6 @@ from utils.types import (
     QueryParam,
     ServerId,
     ToolResponse,
-    ToolResult,
 )
 
 #: `?state=` values `/api/metrics/latest/` accepts; mirrors alpacon-server's
@@ -91,7 +90,7 @@ _SUMMARY_HOURS_DESCRIPTION = (
 _EPOCH = datetime.min.replace(tzinfo=UTC)
 
 type _ProcRecord = Mapping[str, JsonValue]  # one partition or interface from /api/proc/
-type _MetricSummary = dict[str, object]  # one metric's entry in the server summary
+type _MetricSummary = dict[str, JsonValue]  # one metric's entry in the server summary
 
 
 class _TimedRow(TypedDict, total=False):  # one time-series point from /api/metrics/
@@ -213,7 +212,7 @@ class _UsageMetric(Enum):
 
 def parse_usage_metrics(
     metric: _UsageMetric, results: list[_UsageRow]
-) -> dict[str, object]:
+) -> dict[str, JsonValue]:
     """Summarize CPU or memory rows (current, average, min, max, status, health);
     `available` is False when there are no rows or no `usage` values."""
     if not results:
@@ -367,7 +366,7 @@ async def get_memory_usage(
     )
 
 
-def parse_disk_metrics(results: list[_DiskUsageRow]) -> dict[str, object]:
+def parse_disk_metrics(results: list[_DiskUsageRow]) -> dict[str, JsonValue]:
     """Summarize disk rows (current, average, min, max, space_info);
     `available` is False when there are no rows or no `usage` values."""
     if not results:
@@ -422,7 +421,7 @@ async def _disk_devices(
     workspace: str,
     region: str,
     token: str | None,
-) -> ToolResult[list[str]]:
+) -> list[str] | ToolResponse:
     """Sorted devices with `metric` data in the last day, or an error result when
     the lookup fails or finds none."""
     result = await http_client.get(
@@ -494,7 +493,7 @@ async def get_disk_usage(
             region=region,
             token=token,
         )
-        if isinstance(devices, dict):
+        if not isinstance(devices, list):
             return devices
         device = devices[0]
 
@@ -540,7 +539,7 @@ async def get_disk_usage(
     return success_response(data=parsed_data, region=region, workspace=workspace)
 
 
-def parse_network_metrics(results: list[_TrafficRow]) -> dict[str, object]:
+def parse_network_metrics(results: list[_TrafficRow]) -> dict[str, JsonValue]:
     """Summarize traffic rows (average and peak input/output in bps and pps);
     `available` is False when there are no rows."""
     if not results:
@@ -670,7 +669,7 @@ async def get_disk_io(
             region=region,
             token=token,
         )
-        if isinstance(discovered, dict):
+        if not isinstance(discovered, list):
             return discovered
         devices = discovered
         device = devices[0]
@@ -706,7 +705,7 @@ async def get_disk_io(
         data=result,
         server_id=server_id,
         device=device,
-        devices=devices,
+        devices=list(devices) if devices is not None else None,
         start_date=start_date,
         end_date=end_date,
         region=region,
@@ -860,7 +859,9 @@ async def get_top_servers(
         metric = requested_metrics[0]
         result = results[0]
 
-        if isinstance(result, Exception):
+        if isinstance(result, BaseException):
+            if not isinstance(result, Exception):
+                raise result
             return error_response(
                 message=f'Failed to fetch {metric} metrics: {str(result)}',
                 region=region,
@@ -881,7 +882,7 @@ async def get_top_servers(
         )
 
     # Multiple metrics - combine into dict
-    combined_data: dict[str, object] = {}
+    combined_data: dict[str, JsonValue] = {}
     for metric, result in zip(tasks.keys(), results, strict=False):
         if isinstance(result, BaseException):
             if not isinstance(result, Exception):
@@ -897,7 +898,7 @@ async def get_top_servers(
 
     return success_response(
         data=combined_data,
-        metric_types=requested_metrics,
+        metric_types=list(requested_metrics),
         region=region,
         workspace=workspace,
     )
@@ -1130,7 +1131,7 @@ async def get_server_metrics_summary(
             if 'error' in result:
                 # Extract actual error message from response if available
                 if 'response' in result:
-                    error_info = {
+                    error_info: _MetricSummary = {
                         'available': False,
                         'error': f'{result.get("message", _REQUEST_FAILED)} - {result.get("response", "")}',
                     }
@@ -1206,7 +1207,7 @@ async def get_server_metrics_summary(
             'error': 'No active non-loopback interface was found',
         }
 
-    summary = {
+    summary: dict[str, JsonValue] = {
         'server_id': server_id,
         'time_range': {'start': start_date, 'end': end_date, 'hours': hours},
         'metrics': {

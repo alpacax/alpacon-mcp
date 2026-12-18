@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.json_assertions import json_string
 from tools.server_tools import list_servers
 from utils.logger import get_logger
 from utils.token_manager import TokenManager, get_token_manager
@@ -67,7 +68,7 @@ class TestTokenManagement:
 
         # Should return error status
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
 
 class TestModuleImports:

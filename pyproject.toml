@@ -53,6 +53,7 @@ dependencies = [
     # starlette taking its Python 3.14 floor on every version.
     "pydantic>=2.12",
     "starlette>=0.48",
+    "typing-extensions>=4.13",
     "uvicorn>=0.31.1",
 ]
 
@@ -69,12 +70,12 @@ alpacon-mcp-http = "main_http:main"
 
 [project.optional-dependencies]
 dev = [
-    # Floors only: uv.lock pins the version every environment installs.
+    # uv.lock pins installs; ty is also pinned for its PEP 728 behavior.
     "pytest>=9.0",
     "pytest-asyncio>=1.2.0",
     "pytest-cov>=6.0.0",
     "pytest-xdist>=3.9.0",
-    "mypy>=2.4",
+    "ty==1.5.0",
     "ruff>=0.17.1",
     "pre-commit>=4.0.0",
 ]
@@ -157,35 +158,16 @@ quote-style = "single"
 indent-style = "space"
 line-ending = "auto"
 
-[tool.mypy]
-python_version = "3.12"
-namespace_packages = true
-explicit_package_bases = true
-strict = true
-warn_unreachable = true
+[tool.ty.environment]
+python-version = "3.12"
+root = ["."]
 
-[[tool.mypy.overrides]]
-module = "tests.*"
-disallow_untyped_defs = false  # test functions take pytest fixtures untyped
-disallow_incomplete_defs = false
-disallow_untyped_calls = false  # test helpers stay untyped until the tests are annotated
-
-# Modules cleared of explicit Any; each stays that way.
-[[tool.mypy.overrides]]
-module = [
-    "main",
-    "main_http",
-    "server",
-    "tests.*",
-    "tools.*",
-    "utils.*",
-]
-disallow_any_explicit = true
-
-[[tool.mypy.overrides]]
-module = ["tools.resources"]
-disallow_any_explicit = false  # signatures vary per tool; only Callable[..., X] names them
-
-[[tool.mypy.overrides]]
-module = ["utils.types"]
-disallow_any_explicit = false  # ToolResponse waits on PEP 728 extra_items support
+[tool.ty.rules]
+deprecated = "error"
+missing-type-argument = "error"
+possibly-missing-submodule = "error"
+redundant-cast = "error"
+redundant-condition = "error"
+truthiness-test-of-iterable = "error"
+unused-ignore-comment = "error"
+unused-type-ignore-comment = "error"

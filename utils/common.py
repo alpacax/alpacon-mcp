@@ -8,7 +8,7 @@ import re
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
-from typing import Literal, NamedTuple, TypeGuard, assert_never, get_args
+from typing import Literal, NamedTuple, TypeGuard, assert_never, cast, get_args
 from urllib.parse import urlparse
 
 from pydantic import TypeAdapter, ValidationError
@@ -655,11 +655,9 @@ def resolve_time_window(
     return start, end_date
 
 
-def error_response(message: str, **kwargs: object) -> ToolErrorResponse:
+def error_response(message: str, **kwargs: JsonValue) -> ToolErrorResponse:
     """Build an error result; extra kwargs become fields."""
-    response: ToolErrorResponse = {'status': 'error', 'message': message}
-    response.update(kwargs)
-    return response
+    return {**kwargs, 'status': 'error', 'message': message}
 
 
 def empty_value_error(field: str) -> ToolErrorResponse:
@@ -667,37 +665,33 @@ def empty_value_error(field: str) -> ToolErrorResponse:
     return error_response(f'{field} must not be empty')
 
 
-def success_response(data: object = None, **kwargs: object) -> ToolResponse:
+def success_response(data: JsonValue = None, **kwargs: JsonValue) -> ToolResponse:
     """Build a success result; ``data`` is omitted when None."""
-    response: ToolResponse = {'status': 'success'}
     if data is not None:
-        response['data'] = data
-    response.update(kwargs)
-    return response
+        return {'data': data, **kwargs, 'status': 'success'}
+    return {**kwargs, 'status': 'success'}
 
 
 def pending_approval_response(
     message: str,
     *,
     category: str,
-    **kwargs: object,
+    **kwargs: JsonValue,
 ) -> ToolResponse:
     """Build a ``pending_approval`` result (ADR 0015): a human must approve out-of-band;
     the agent cannot. Fixed flags win over kwargs; no risk scores are disclosed."""
     # Apply caller context first so the fixed, security-relevant fields below
     # (the flags and category) always win and cannot be overridden by a kwarg.
-    response: ToolResponse = {**kwargs}
-    response.update(
-        {
-            'status': 'pending_approval',
-            'category': category,
-            'message': message,
-            # Machine-actionable flags: the agent must wait/escalate, not act.
-            'requires_human_approval': True,
-            'approvable_by_agent': False,
-            'next_action': _NEXT_ACTION_BY_CATEGORY.get(category, _DEFAULT_NEXT_ACTION),
-        }
-    )
+    response: ToolResponse = {
+        **kwargs,
+        'status': 'pending_approval',
+        'category': category,
+        'message': message,
+        # Machine-actionable flags: the agent must wait/escalate, not act.
+        'requires_human_approval': True,
+        'approvable_by_agent': False,
+        'next_action': _NEXT_ACTION_BY_CATEGORY.get(category, _DEFAULT_NEXT_ACTION),
+    }
     return response
 
 
@@ -719,7 +713,7 @@ def token_error_response(region: str, workspace: str) -> ToolErrorResponse:
 
 
 def work_session_gate_response(
-    code: WorkSessionGateCode, **kwargs: object
+    code: WorkSessionGateCode, **kwargs: JsonValue
 ) -> ToolResponse:
     """Turn a WorkSession gate code (ADR 0014) into an agent-actionable result:
     ``work_session_not_active`` is pending approval; any other code errors."""
@@ -843,27 +837,24 @@ def plan_limit_response(
     error_code: str | None,
     axis: str,
     next_value: str | None,
-    **kwargs: object,
-) -> ToolResponse:
+    **kwargs: JsonValue,
+) -> ToolErrorResponse:
     """Build the plan-limit 402 result; ``next_action`` says not to retry and names
     the remedy and billing link (from ``region``/``workspace`` kwargs, #296)."""
     # Apply caller context first so the fixed fields below always win and
     # cannot be overridden by a kwarg (mirrors pending_approval_response).
-    response: ToolResponse = {**kwargs}
-    response.update(
-        {
-            'status': 'error',
-            'error_code': error_code,
-            'gate': 'plan',
-            'axis': axis,
-            'next': next_value,
-            'requires_human_approval': False,
-            'next_action': _plan_limit_next_action(
-                axis, kwargs.get('region'), kwargs.get('workspace')
-            ),
-        }
-    )
-    return response
+    response: ToolErrorResponse = {
+        'status': 'error',
+        'error_code': error_code,
+        'gate': 'plan',
+        'axis': axis,
+        'next': next_value,
+        'requires_human_approval': False,
+        'next_action': _plan_limit_next_action(
+            axis, kwargs.get('region'), kwargs.get('workspace')
+        ),
+    }
+    return {**kwargs, **response}
 
 
 def is_http_error(result: object) -> bool:
@@ -887,8 +878,8 @@ def unwrap_http_result(
     /,
     *,
     default_message: str,
-    **id_context: object,
-) -> ToolErrorResponse | None:
+    **id_context: JsonValue,
+) -> ToolResponse | None:
     """Return an error result for an http_client 4xx/5xx envelope, else None.
     Gate codes and 402 plan limits get dedicated results; other codes set error_code.
     The body's gate, missing, next and hint ride every result. The session
@@ -896,7 +887,7 @@ def unwrap_http_result(
     if not (isinstance(result, dict) and 'error' in result):
         return None
 
-    error_kwargs: dict[str, object] = dict(id_context)
+    error_kwargs: dict[str, JsonValue] = dict(id_context)
     status_code = result.get('status_code')
     if status_code is not None:
         error_kwargs['status_code'] = status_code
@@ -921,7 +912,7 @@ def unwrap_http_result(
             message = (
                 f'{_WORK_SESSION_NOT_ACTIVE_MESSAGE}.'
                 if code == 'work_session_not_active'
-                else response['message']
+                else cast(str, response['message'])
             )
             response['message'] = _with_refusal_hint(message, refusal.get('hint'))
         elif code == 'work_session_required' and body is not None:
@@ -952,7 +943,12 @@ def unwrap_http_result(
             )
             if explanation:
                 response['message'] = ' '.join(messages) if messages else explanation
-            if (hint := refusal.get('hint')) and hint not in response['message']:
+            hint = refusal.get('hint')
+            if (
+                isinstance(hint, str)
+                and hint
+                and hint not in cast(str, response['message'])
+            ):
                 response['message'] = f'{response["message"]} {hint}'
         return remember_console_link(_apply_refusal_outcome(response, outcome), body)
 
@@ -973,7 +969,7 @@ def unwrap_http_result(
             )
             if has_call:
                 response['message'] = _with_refusal_hint(
-                    response['next_action'], refusal.get('hint')
+                    cast(str, response['next_action']), refusal.get('hint')
                 )
             return _apply_refusal_outcome(response, outcome)
 
@@ -1128,12 +1124,14 @@ def _refusal_outcome(
 
 
 def _apply_refusal_outcome(
-    response: ToolErrorResponse, outcome: Mapping[str, JsonValue]
-) -> ToolErrorResponse:
+    response: ToolResponse, outcome: Mapping[str, JsonValue]
+) -> ToolResponse:
+    # The outcome only manages refusal guidance, never the status or message.
+    fields = cast(dict[str, JsonValue], response)
     if 'next_tool_call' in outcome:
         for key in ('next_action', 'recovery_hints', 'related_tools'):
-            response.pop(key, None)
-    response.update(outcome)
+            fields.pop(key, None)
+    fields.update(outcome)
     return response
 
 

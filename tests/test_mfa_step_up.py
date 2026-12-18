@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -13,6 +13,7 @@ import pytest
 from mcp.types import ClientCapabilities
 
 from tests.conftest import APPS_CAPS, in_tool_call_round
+from tests.json_assertions import json_object, json_string
 from tools import command_tools, system_info_tools, work_session_tools
 from utils import mfa_step_up, request_signal
 from utils.decorators import with_error_handling
@@ -123,7 +124,7 @@ class TestMfaRequiredResult:
         result = await in_tool_call_round(capabilities, lambda: refused_tool(token=JWT))
 
         assert result['mfa_url'] == LINK
-        assert 'show_mfa' not in result['message']
+        assert 'show_mfa' not in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_link_is_fetched_with_cli_location_workspace_and_callers_token(
@@ -340,7 +341,9 @@ class TestFanOutAndNesting:
 
         assert result['status'] == 'mfa_required'
         assert result['mfa_url'] == LINK
-        assert 'retry the same call once with the same arguments' in result['message']
+        assert 'retry the same call once with the same arguments' in json_string(
+            result['message']
+        )
         assert 'partial_result' not in result
 
     @pytest.mark.asyncio
@@ -438,7 +441,7 @@ class TestReadOnlyRetriesWhole:
         result = await with_error_handling(write_tool)(token=JWT)
 
         assert result['partial_result'] == {'status': 'success', 'ran': 1}
-        assert 'never the whole call' in result['message']
+        assert 'never the whole call' in json_string(result['message'])
 
 
 class TestPartialWrites:
@@ -484,7 +487,9 @@ class TestPartialWrites:
         result = await refused_tool(token=JWT)
 
         assert 'partial_result' not in result
-        assert 'retry the same call once with the same arguments' in result['message']
+        assert 'retry the same call once with the same arguments' in json_string(
+            result['message']
+        )
 
     @pytest.mark.asyncio
     async def test_a_swallowed_step_up_followed_by_an_ordinary_error_is_mfa_required(
@@ -603,7 +608,7 @@ STEP_UP_BODY = {'code': 'auth_mfa_required', 'source': 'command'}
 
 
 @contextmanager
-def _real_stack(handler: Callable[[httpx.Request], httpx.Response]) -> Iterator[None]:
+def _real_stack(handler: Callable[[httpx.Request], httpx.Response]) -> Generator[None]:
     """The real client and decorator stack over a MockTransport, in remote JWT mode."""
     mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     claims = [{'schema_name': 'acme', 'region': 'ap1'}]
@@ -680,15 +685,17 @@ class TestRealStack:
                 servers, 'uptime', 'acme', region='ap1', parallel=parallel
             )
 
-        entries = result['partial_result']['deploy_shell_results']
+        entries = json_object(result['partial_result'])['deploy_shell_results']
         assert result['status'] == 'mfa_required'
         assert result['mfa_url'] == LINK
-        assert entries[SERVER_A]['status'] == 'success'
-        assert entries[SERVER_B]['status'] == 'mfa_required'
-        assert 'never the whole call' in result['message']
+        assert json_object(json_object(entries)[SERVER_A])['status'] == 'success'
+        assert json_object(json_object(entries)[SERVER_B])['status'] == 'mfa_required'
+        assert 'never the whole call' in json_string(result['message'])
         if not parallel:
             assert SERVER_C not in posted
-            assert entries[SERVER_C]['status'] == 'mfa_required'
+            assert (
+                json_object(json_object(entries)[SERVER_C])['status'] == 'mfa_required'
+            )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('parallel', [False, True], ids=['sequential', 'parallel'])
@@ -707,9 +714,10 @@ class TestRealStack:
 
         assert result['status'] == 'mfa_required'
         assert result['mfa_url'] == LINK
-        entries = result['partial_result']['deploy_shell_results']
-        assert entries[SERVER_A]['command_id'] == f'cmd-{SERVER_A}'
-        assert entries[SERVER_B]['category'] == 'WORK_SESSION_PENDING'
+        partial = json_object(result['partial_result'])
+        entries = json_object(partial['deploy_shell_results'])
+        assert json_object(entries[SERVER_A])['command_id'] == f'cmd-{SERVER_A}'
+        assert json_object(entries[SERVER_B])['category'] == 'WORK_SESSION_PENDING'
 
     @pytest.mark.asyncio
     async def test_a_refused_session_read_retries_a_command_that_did_not_run(
@@ -739,9 +747,9 @@ class TestRealStack:
                 work_session_id=SESSION,
             )
 
-        entries = result['deploy_shell_results']
-        assert entries[SERVER_A]['command_id'] == f'cmd-{SERVER_A}'
-        assert entries[SERVER_B]['category'] == 'WORK_SESSION_PENDING'
+        entries = json_object(result['deploy_shell_results'])
+        assert json_object(entries[SERVER_A])['command_id'] == f'cmd-{SERVER_A}'
+        assert json_object(entries[SERVER_B])['category'] == 'WORK_SESSION_PENDING'
         # Any entry here would replace the response with a re-auth challenge.
         assert remote == {}
 
@@ -770,10 +778,11 @@ class TestRealStack:
                 region='ap1',
                 work_session_id=SESSION,
             )
-            entries = result['deploy_shell_results']
-            assert entries[SERVER_A]['command_id'] == f'cmd-{SERVER_A}'
-            assert due in entries[SERVER_B]['next_action']
-            assert 'Do not resend' in entries[SERVER_B]['next_action']
+            entries = json_object(result['deploy_shell_results'])
+            assert json_object(entries[SERVER_A])['command_id'] == f'cmd-{SERVER_A}'
+            next_action = json_string(json_object(entries[SERVER_B])['next_action'])
+            assert due in next_action
+            assert 'Do not resend' in next_action
             assert remote == {}
 
             with pytest.raises(UpstreamAuthError) as raised:
@@ -823,8 +832,8 @@ class TestRealStack:
             )
 
         assert result['category'] == 'WORK_SESSION_PENDING'
-        assert due in result['next_action']
-        assert 'POST /api/webftp/uploads/' in result['next_action']
+        assert due in json_string(result['next_action'])
+        assert 'POST /api/webftp/uploads/' in json_string(result['next_action'])
         assert remote == {}
 
     @pytest.mark.asyncio
@@ -895,7 +904,9 @@ class TestRealStack:
             )
 
         assert result['status'] == 'mfa_required'
-        assert 'retry the same call once with the same arguments' in result['message']
+        assert 'retry the same call once with the same arguments' in json_string(
+            result['message']
+        )
         assert 'already_sent' not in result
         assert sent == ['POST /api/webftp/uploads/']
 
@@ -920,8 +931,8 @@ class TestRealStack:
 
         assert result['status'] == 'mfa_required'
         assert result['already_sent'] == ['POST /api/events/commands/']
-        assert 'never the whole call' in result['message']
-        assert 'same arguments' not in result['message']
+        assert 'never the whole call' in json_string(result['message'])
+        assert 'same arguments' not in json_string(result['message'])
         assert 'partial_result' not in result
         assert posted == ['/api/events/commands/']
         assert link_auth == [f'Bearer {JWT}']

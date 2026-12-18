@@ -21,6 +21,7 @@ from starlette.testclient import TestClient
 
 import server
 from tests.conftest import http_client_fixture
+from tests.json_assertions import json_string
 from tests.oauth._support import (
     OAUTH_ENV,
     PKCE_PARAMS,
@@ -1001,7 +1002,7 @@ class TestRemoteTools:
             request_signal.end_request()
 
         assert result['status'] == AUTHORIZATION_REQUIRED
-        assert WORKSPACE in result['message']
+        assert WORKSPACE in json_string(result['message'])
         assert signal['ledger_org'] == WORKSPACE
         remote.request.assert_not_called()
 
@@ -1033,7 +1034,7 @@ class TestRemoteTools:
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.UNAUTHORIZED
         assert result['detail'] == {'detail': 'Invalid token audience.'}
-        assert 'operator' in result['message']
+        assert 'operator' in json_string(result['message'])
         assert signal == {}
 
     @pytest.mark.asyncio
@@ -1046,7 +1047,7 @@ class TestRemoteTools:
             request_signal.end_request()
 
         assert result['status'] == 'error'
-        assert 'did not produce a token' in result['message']
+        assert 'did not produce a token' in json_string(result['message'])
         assert signal == {}
         remote.request.assert_not_called()
 
@@ -1084,7 +1085,7 @@ class TestRemoteTools:
         with _session(_grant()) as session:
             result = await list_ledger_entries(workspace=WORKSPACE, region='ap1')
         assert result['status'] == 'error'
-        assert 'stdio MCP server' in result['message']
+        assert 'stdio MCP server' in json_string(result['message'])
         session.assert_not_called()
         remote.request.assert_not_called()
 
@@ -1099,7 +1100,7 @@ class TestRemoteTools:
             )
 
         assert result['status'] == 'error'
-        assert 'another workspace' in result['message']
+        assert 'another workspace' in json_string(result['message'])
         read = remote.request.call_args
         assert read.args[:2] == ('GET', f'{LEDGER}entries/{ENTRY_ID}/')
         assert read.kwargs['token'] == grant.token
@@ -1130,7 +1131,7 @@ class TestRemoteTools:
             request_signal.end_request()
 
         assert result['status'] == 'error'
-        assert 'ALPACON_MCP_LEDGER_URL' in result['message']
+        assert 'ALPACON_MCP_LEDGER_URL' in json_string(result['message'])
         assert signal == {}
         session.assert_not_called()
         remote.request.assert_not_called()

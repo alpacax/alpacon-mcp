@@ -9,6 +9,7 @@ from typing import NotRequired, TypedDict
 import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
+from jwt.algorithms import RSAAlgorithm
 from mcp.server.auth.provider import AccessToken
 
 from utils.auth0_env import get_auth0_env
@@ -142,7 +143,7 @@ def _get_signing_key(
     keys = jwks.get('keys')
     for key in keys if isinstance(keys, list) else []:
         if isinstance(key, dict) and key.get('kid') == kid:
-            rsa_key = jwt.algorithms.RSAAlgorithm.from_jwk(json.dumps(key))
+            rsa_key = RSAAlgorithm.from_jwk(json.dumps(key))
             if isinstance(rsa_key, RSAPublicKey):
                 return rsa_key
             logger.error('JWKS key for kid %s is not a public key', escape_for_log(kid))

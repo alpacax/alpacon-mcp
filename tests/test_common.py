@@ -4,12 +4,13 @@ import json
 import traceback
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
-from typing import TypedDict
+from typing import TypedDict, cast
 from unittest.mock import patch
 
 import pytest
 from pydantic import TypeAdapter
 
+from tests.json_assertions import json_string
 from utils.common import (
     _ERROR_CODE_HINT,
     _LIMIT_EXCEEDED_CODE_TO_AXIS,
@@ -22,6 +23,7 @@ from utils.common import (
     INLINE_CREDENTIAL_HINT,
     REFUSAL_GATE_HINT,
     UnexpectedResponseShapeError,
+    WorkSessionGateCode,
     _plan_limit_axis,
     _plan_limit_billing_link,
     build_list_params,
@@ -35,12 +37,12 @@ from utils.common import (
     validate_response,
     work_session_gate_response,
 )
-from utils.types import JsonValue, ToolErrorResponse
+from utils.types import JsonValue, ToolResponse
 
 
 def _unwrap_error(
-    result: object, *, default_message: str, **id_context: object
-) -> ToolErrorResponse:
+    result: object, *, default_message: str, **id_context: JsonValue
+) -> ToolResponse:
     """unwrap_http_result on an envelope the test expects to be an error."""
     out = unwrap_http_result(result, default_message=default_message, **id_context)
     assert out is not None
@@ -122,12 +124,12 @@ def test_typed_outcome_preserves_specialized_envelopes(
     assert result['next'] == next_path
     assert result['hint'] == hint
     if status_code == 402:
-        assert 'Do not retry.' in result['message']
-        assert 'remove one no longer used or upgrade' in result['message']
-        assert result['message'].endswith(hint)
+        assert 'Do not retry.' in json_string(result['message'])
+        assert 'remove one no longer used or upgrade' in json_string(result['message'])
+        assert json_string(result['message']).endswith(hint)
     else:
-        assert result['message'].endswith(hint)
-        assert 'retry' not in result['message']
+        assert json_string(result['message']).endswith(hint)
+        assert 'retry' not in json_string(result['message'])
     assert 'next_action' not in result
     assert result['next_tool_call'] == {
         'tool': 'check_command_status',
@@ -155,7 +157,7 @@ def test_refusal_without_resolved_region_retains_only_metadata(region: object) -
         },
         default_message='Refused',
         workspace='demo',
-        region=region,
+        region=cast(JsonValue, region),
     )
     assert result['next_step'] == _WAIT_STEP
     assert 'next_tool_call' not in result
@@ -172,8 +174,8 @@ def test_server_reach_error_names_admin_without_obsolete_owner():
 
     assert response['status'] == 'error'
     assert response['status_code'] == HTTPStatus.FORBIDDEN
-    assert 'workspace admin' in response['message']
-    assert 'owner' not in response['message']
+    assert 'workspace admin' in json_string(response['message'])
+    assert 'owner' not in json_string(response['message'])
 
 
 class TestSudoDenialNextActions:
@@ -231,7 +233,7 @@ class TestWorkSessionGateResponse:
         out = work_session_gate_response('work_session_required')
         assert out['status'] == 'error'
         assert out['code'] == 'work_session_required'
-        assert 'work_session_create' in out['next_action']
+        assert 'work_session_create' in json_string(out['next_action'])
         assert out['requires_human_approval'] is False
 
     @pytest.mark.parametrize(
@@ -253,9 +255,9 @@ class TestWorkSessionGateResponse:
     def test_expired_session_is_replaced_not_extended(self):
         out = work_session_gate_response('work_session_expired')
 
-        assert 'work_session_create' in out['next_action']
-        assert 'cannot be extended' in out['next_action']
-        assert 'with work_session_extend' not in out['next_action']
+        assert 'work_session_create' in json_string(out['next_action'])
+        assert 'cannot be extended' in json_string(out['next_action'])
+        assert 'with work_session_extend' not in json_string(out['next_action'])
 
     def test_kwargs_are_passed_through(self):
         out = work_session_gate_response(
@@ -270,7 +272,9 @@ class TestWorkSessionGateResponse:
     def test_unknown_code_fails_loudly_instead_of_raising_key_error(self):
         # Mypy rejects this call; the ignore turns into [unused-ignore] if it ever stops.
         with pytest.raises(AssertionError):
-            work_session_gate_response('work_session_unknown')  # type: ignore[arg-type]
+            work_session_gate_response(
+                cast(WorkSessionGateCode, 'work_session_unknown')
+            )
 
 
 class TestUnwrapHttpResultGate:
@@ -340,8 +344,8 @@ class TestUnwrapHttpResultGate:
         )
         assert out['status'] == 'error'
         assert out['error_code'] == 'command_inline_credential'
-        assert 'env' in out['message']
-        assert 'audit log' in out['message']
+        assert 'env' in json_string(out['message'])
+        assert 'audit log' in json_string(out['message'])
 
     def test_removed_home_purge_gets_actionable_hint(self):
         out = _unwrap_error(
@@ -349,8 +353,8 @@ class TestUnwrapHttpResultGate:
         )
 
         assert out['error_code'] == 'home_purge_removed'
-        assert 'Omit the purge option' in out['message']
-        assert 'archive_home=true' in out['message']
+        assert 'Omit the purge option' in json_string(out['message'])
+        assert 'archive_home=true' in json_string(out['message'])
 
     def test_hint_starts_its_own_sentence_after_a_default_message(self):
         envelope = {
@@ -363,7 +367,7 @@ class TestUnwrapHttpResultGate:
 
         assert out is not None
         assert out['status_code'] == HTTPStatus.BAD_REQUEST
-        assert out['message'].startswith('Command execution failed. ')
+        assert json_string(out['message']).startswith('Command execution failed. ')
 
     def test_unhinted_code_has_no_hint_text_appended(self):
         out = _unwrap_error(
@@ -379,8 +383,8 @@ class TestUnwrapHttpResultGate:
         )
         assert out['status'] == 'error'
         assert out['error_code'] == 'workspace_extension_plan_required'
-        assert 'plan' in out['message']
-        assert 'upgrading' in out['message']
+        assert 'plan' in json_string(out['message'])
+        assert 'upgrading' in json_string(out['message'])
 
     def test_workspace_extension_not_enabled_gets_actionable_hint(self):
         out = _unwrap_error(
@@ -389,8 +393,8 @@ class TestUnwrapHttpResultGate:
         )
         assert out['status'] == 'error'
         assert out['error_code'] == 'workspace_extension_not_enabled'
-        assert 'workspace admin' in out['message']
-        assert 'workspace settings' in out['message']
+        assert 'workspace admin' in json_string(out['message'])
+        assert 'workspace settings' in json_string(out['message'])
 
     @pytest.mark.parametrize(
         ('code', 'expected_snippet'),
@@ -419,7 +423,7 @@ class TestUnwrapHttpResultGate:
         out = _unwrap_error(self._envelope(code), default_message='failed')
         assert out['status'] == 'error'
         assert out['error_code'] == code
-        assert expected_snippet in out['message']
+        assert expected_snippet in json_string(out['message'])
 
 
 class TestErrorCodeHint:
@@ -582,7 +586,7 @@ class TestPlanLimitResponse:
         assert out['axis'] == 'server'
         assert out['next'] == '/api/workspaces/workspaces/ws-1/entitlements/'
         assert out['requires_human_approval'] is False
-        assert out['next_action'].startswith('Do not retry.')
+        assert json_string(out['next_action']).startswith('Do not retry.')
 
     def test_next_value_passes_through_none_unmodified(self):
         out = plan_limit_response(
@@ -616,7 +620,9 @@ class TestPlanLimitResponse:
         out = plan_limit_response(
             error_code='x', axis='brand-new-axis', next_value=None
         )
-        assert 'brand-new-axis plan limit was reached' in out['next_action']
+        assert 'brand-new-axis plan limit was reached' in json_string(
+            out['next_action']
+        )
 
 
 class TestUnwrapHttpResultPlanLimit:
@@ -669,12 +675,12 @@ class TestUnwrapHttpResultPlanLimit:
         assert out['workspace'] == 'acme'
         assert out['status_code'] == HTTPStatus.PAYMENT_REQUIRED
         next_action = out['next_action']
-        assert next_action.startswith('Do not retry.')
-        assert 'servers plan limit was reached' in next_action
-        assert 'https://alpacon.io/acme/settings/billing' in next_action
-        assert 'https://www.alpacax.com/alpacon/pricing' in next_action
+        assert json_string(next_action).startswith('Do not retry.')
+        assert 'servers plan limit was reached' in json_string(next_action)
+        assert 'https://alpacon.io/acme/settings/billing' in json_string(next_action)
+        assert 'https://www.alpacax.com/alpacon/pricing' in json_string(next_action)
         # Re-registration guidance (C9) is server-axis only.
-        assert 'delete the old server entry' in next_action
+        assert 'delete the old server entry' in json_string(next_action)
 
     def test_plan_stop_preserves_the_plan_limit_result(self, mock_token_manager):
         mock_token_manager.get_base_url_override.return_value = None
@@ -723,8 +729,11 @@ class TestUnwrapHttpResultPlanLimit:
         assert out['next'] is None
         assert out['requires_human_approval'] is False
         next_action = out['next_action']
-        assert 'users (pending invitations count) plan limit was reached' in next_action
-        assert 'https://alpacon.io/corp/settings/billing' in next_action
+        assert (
+            'users (pending invitations count) plan limit was reached'
+            in json_string(next_action)
+        )
+        assert 'https://alpacon.io/corp/settings/billing' in json_string(next_action)
 
     def test_feature_lock_stays_on_the_generic_path(self):
         # gate:"plan" with no axis is a feature lock, not a plan limit: the
@@ -750,8 +759,8 @@ class TestUnwrapHttpResultPlanLimit:
             default_message='failed',
         )
         assert 'axis' not in out
-        assert 'plan' in out['message']
-        assert 'upgrading' in out['message']
+        assert 'plan' in json_string(out['message'])
+        assert 'upgrading' in json_string(out['message'])
 
     def test_no_next_in_body_is_still_fine(self):
         out = _unwrap_error(
@@ -759,8 +768,8 @@ class TestUnwrapHttpResultPlanLimit:
             default_message='failed',
         )
         assert out['next'] is None
-        assert 'applications plan limit was reached' in out['next_action']
-        assert 'remove one no longer used or upgrade' in out['next_action']
+        assert 'applications plan limit was reached' in json_string(out['next_action'])
+        assert 'remove one no longer used or upgrade' in json_string(out['next_action'])
 
     @pytest.mark.parametrize('axis', sorted(_MONTHLY_PLAN_LIMIT_AXES))
     def test_monthly_axis_remedy_names_the_reset_not_a_day_count(self, axis):
@@ -768,10 +777,10 @@ class TestUnwrapHttpResultPlanLimit:
         out = _unwrap_error(
             self._envelope(code=code, axis=axis), default_message='failed'
         )
-        assert 'resets at the end of the month' in out['next_action']
+        assert 'resets at the end of the month' in json_string(out['next_action'])
         # No fabricated day count: utils.http_client's error dict never
         # carries the Retry-After header.
-        assert 'day' not in out['next_action']
+        assert 'day' not in json_string(out['next_action'])
 
     def test_self_hosted_host_gets_words_not_a_url(self, mock_token_manager):
         mock_token_manager.get_base_url_override.return_value = (
@@ -783,16 +792,20 @@ class TestUnwrapHttpResultPlanLimit:
             region='ap1',
             workspace='onprem',
         )
-        assert 'alpacon.io' not in out['next_action']
-        assert 'Settings → Billing in your Alpacon console' in out['next_action']
+        assert 'alpacon.io' not in json_string(out['next_action'])
+        assert 'Settings → Billing in your Alpacon console' in json_string(
+            out['next_action']
+        )
 
     def test_missing_region_or_workspace_gets_words_not_a_url(self):
         out = _unwrap_error(
             self._envelope(code='server_limit_exceeded', axis='server'),
             default_message='failed',
         )
-        assert 'alpacon.io' not in out['next_action']
-        assert 'Settings → Billing in your Alpacon console' in out['next_action']
+        assert 'alpacon.io' not in json_string(out['next_action'])
+        assert 'Settings → Billing in your Alpacon console' in json_string(
+            out['next_action']
+        )
 
     def test_non_402_status_never_becomes_a_plan_limit_response(self):
         # The plan-limit contract is 402-specific; a different status that
@@ -820,7 +833,9 @@ class TestUnwrapHttpResultPlanLimit:
             default_message='failed',
         )
         assert out['axis'] == 'workspace'
-        assert 'Free workspaces plan limit was reached' in out['next_action']
+        assert 'Free workspaces plan limit was reached' in json_string(
+            out['next_action']
+        )
 
 
 class TestPlanLimitDoesNotTouchOtherPaths:
@@ -1099,8 +1114,8 @@ class TestUnwrapHttpResultRefusalFields:
         assert out['status_code'] == HTTPStatus.FORBIDDEN
         assert out['gate'] == 'token_scope'
         assert out['missing'] == 'scope:command:execute'
-        assert 'lacks the command:execute scope' in out['message']
-        assert 'create_' not in out['message']
+        assert 'lacks the command:execute scope' in json_string(out['message'])
+        assert 'create_' not in json_string(out['message'])
         assert 'hint' not in out
 
     def test_missing_class_outranks_the_gate(self):
@@ -1115,8 +1130,8 @@ class TestUnwrapHttpResultRefusalFields:
 
         assert out['status'] == 'error'
         assert out['error_code'] == 'command_not_preapproved'
-        assert 'No command pre-approval admits this' in out['message']
-        assert 'create_command_acl' not in out['message']
+        assert 'No command pre-approval admits this' in json_string(out['message'])
+        assert 'create_command_acl' not in json_string(out['message'])
 
     def test_several_scope_literals_are_all_named(self):
         out = _unwrap_error(
@@ -1125,7 +1140,7 @@ class TestUnwrapHttpResultRefusalFields:
         )
 
         assert out['missing'] == ['scope:a:read', 'scope:b:write']
-        assert 'lacks the a:read, b:write scope' in out['message']
+        assert 'lacks the a:read, b:write scope' in json_string(out['message'])
 
     def test_server_hint_passes_through_and_replaces_the_local_code_hint(self):
         server_hint = 'Ask a Command ACL admin on the web console.'
@@ -1142,7 +1157,7 @@ class TestUnwrapHttpResultRefusalFields:
         assert out['status'] == 'error'
         assert out['hint'] == server_hint
         assert out['message'] == f'HTTP 405. {server_hint}'
-        assert COMMAND_ACL_MOVED_HINT not in out['message']
+        assert COMMAND_ACL_MOVED_HINT not in json_string(out['message'])
 
     def test_server_hint_outranks_the_stdio_code_hint(
         self, monkeypatch, ledger_tool_selection
@@ -1161,7 +1176,7 @@ class TestUnwrapHttpResultRefusalFields:
 
         assert out['status_code'] == HTTPStatus.METHOD_NOT_ALLOWED
         assert out['message'] == 'HTTP 405. Ask.'
-        assert COMMAND_ACL_MOVED_STDIO_HINT not in out['message']
+        assert COMMAND_ACL_MOVED_STDIO_HINT not in json_string(out['message'])
 
     def test_stdio_code_hint_outranks_the_gate_hint(
         self, monkeypatch, ledger_tool_selection
@@ -1189,7 +1204,7 @@ class TestUnwrapHttpResultRefusalFields:
         )
 
         assert out['message'] == 'HTTP 403. Ask.'
-        assert REFUSAL_GATE_HINT['role'] not in out['message']
+        assert REFUSAL_GATE_HINT['role'] not in json_string(out['message'])
 
     def test_next_rides_the_result_as_sent(self):
         out = _unwrap_error(
@@ -1327,7 +1342,7 @@ def test_environment_refusal_without_server_message_keeps_local_guidance(fields)
         default_message='Command execution failed',
     )
     assert result['error_code'] == 'command_dangerous_env'
-    assert 'inside the command' in result['message']
+    assert 'inside the command' in json_string(result['message'])
 
 
 def test_environment_refusal_with_server_message_adds_no_second_hint():
@@ -1378,8 +1393,8 @@ def test_environment_refusal_without_names_keeps_local_guidance(code):
     )
     assert result['error_code'] == code
     assert 'refused_keys' not in result
-    assert 'Invalid input.' not in result['message']
-    assert 'inside the command' in result['message']
+    assert 'Invalid input.' not in json_string(result['message'])
+    assert 'inside the command' in json_string(result['message'])
 
 
 @pytest.mark.parametrize('code', ['command_invalid_env', 'command_dangerous_env'])

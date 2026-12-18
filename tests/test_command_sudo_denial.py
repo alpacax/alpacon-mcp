@@ -7,6 +7,7 @@ import pytest
 from server import mcp
 from tests.command_support import mock_http_client as mock_http_client
 from tests.conftest import VALID_SERVER_ID, tool_descriptions
+from tests.json_assertions import json_array, json_container, json_object, json_string
 from tools.command.submission import _CommandRecord
 from tools.command.sudo_denial import (
     _CANCELLED_GRANT_HINT,
@@ -195,9 +196,9 @@ class TestListCommandsSudoDenialAnnotation:
 
         result = await list_commands(workspace='testworkspace')
 
-        entry = result['data']['results'][0]
-        assert 'risk' in entry['sudo_hint']
-        assert 'sudo_denial' not in entry
+        entry = json_array(json_object(result['data'])['results'])[0]
+        assert 'risk' in json_string(json_object(entry)['sudo_hint'])
+        assert 'sudo_denial' not in json_container(entry)
 
     @pytest.mark.asyncio
     async def test_annotates_entry_with_pending_block(
@@ -210,9 +211,15 @@ class TestListCommandsSudoDenialAnnotation:
 
         result = await list_commands(workspace='testworkspace')
 
-        entry = result['data']['results'][0]
-        assert entry['sudo_denial']['status'] == 'pending_approval'
-        assert entry['sudo_denial']['category'] == 'SUDO_APPROVAL_REQUIRED'
+        entry = json_array(json_object(result['data'])['results'])[0]
+        assert (
+            json_object(json_object(entry)['sudo_denial'])['status']
+            == 'pending_approval'
+        )
+        assert (
+            json_object(json_object(entry)['sudo_denial'])['category']
+            == 'SUDO_APPROVAL_REQUIRED'
+        )
 
     @pytest.mark.asyncio
     async def test_only_denied_entries_are_annotated(
@@ -228,9 +235,12 @@ class TestListCommandsSudoDenialAnnotation:
 
         result = await list_commands(workspace='testworkspace')
 
-        clean, denied = result['data']['results']
-        assert 'sudo_hint' not in clean
-        assert denied['sudo_denial']['category'] == 'SUDO_PRESENCE_REQUIRED'
+        clean, denied = json_array(json_object(result['data'])['results'])
+        assert 'sudo_hint' not in json_container(clean)
+        assert (
+            json_object(json_object(denied)['sudo_denial'])['category']
+            == 'SUDO_PRESENCE_REQUIRED'
+        )
 
     @pytest.mark.asyncio
     async def test_non_list_results_are_tolerated(
@@ -254,7 +264,9 @@ class TestListCommandsSudoDenialAnnotation:
         result = await list_commands(workspace='testworkspace')
 
         assert result['status'] == 'success'
-        assert 'sudo_hint' in result['data']['results'][1]
+        assert 'sudo_hint' in json_container(
+            json_array(json_object(result['data'])['results'])[1]
+        )
 
 
 class TestSudoGuidanceInToolDescriptions:
@@ -402,26 +414,30 @@ class TestHeldSudoApproval:
 
         denial = result['sudo_denial']
         assert result['status'] == 'success'
-        assert denial['status'] == 'pending_approval'
-        assert denial['approvable_by_agent'] is False
-        assert denial['held'] == _held()
-        assert f'decided by {_HELD_DEADLINE}' in denial['wait_hint']
-        assert (
-            'reads authorized only after that time, ask the user' in denial['wait_hint']
+        assert json_object(denial)['status'] == 'pending_approval'
+        assert json_object(denial)['approvable_by_agent'] is False
+        assert json_object(denial)['held'] == _held()
+        assert f'decided by {_HELD_DEADLINE}' in json_string(
+            json_object(denial)['wait_hint']
+        )
+        assert 'reads authorized only after that time, ask the user' in json_string(
+            json_object(denial)['wait_hint']
         )
         assert (
             f'check_command_status with command_id {_HELD_COMMAND_ID}'
-            in denial['wait_hint']
+            in json_string(json_object(denial)['wait_hint'])
         )
-        assert 'sudo_grant_status' in denial['wait_hint']
-        assert 're-submit the whole command' in denial['wait_hint']
+        assert 'sudo_grant_status' in json_string(json_object(denial)['wait_hint'])
+        assert 're-submit the whole command' in json_string(
+            json_object(denial)['wait_hint']
+        )
         assert (
             'held turning null while it still reads pending_approval means the '
-            'request was cancelled' in denial['wait_hint']
+            'request was cancelled' in json_string(json_object(denial)['wait_hint'])
         )
-        assert 'not a place to wait' in denial['wait_hint']
-        assert 'denied outright' not in denial['wait_hint']
-        assert 'follow the newest' not in denial['wait_hint']
+        assert 'not a place to wait' in json_string(json_object(denial)['wait_hint'])
+        assert 'denied outright' not in json_string(json_object(denial)['wait_hint'])
+        assert 'follow the newest' not in json_string(json_object(denial)['wait_hint'])
         mock_http_client.get.assert_awaited_once_with(
             region='ap1',
             workspace='testworkspace',
@@ -447,8 +463,10 @@ class TestHeldSudoApproval:
             )
 
         assert result['status'] == 'success'
-        assert result['sudo_denial']['held'] == _held()
-        assert _HELD_COMMAND_ID in result['sudo_denial']['wait_hint']
+        assert json_object(result['sudo_denial'])['held'] == _held()
+        assert _HELD_COMMAND_ID in json_string(
+            json_object(result['sudo_denial'])['wait_hint']
+        )
 
     @pytest.mark.asyncio
     async def test_an_older_server_without_held_keeps_todays_sudo_denial(
@@ -458,7 +476,7 @@ class TestHeldSudoApproval:
 
         assert result['status'] == 'success'
         assert result['sudo_denial'] == _TODAYS_SUDO_DENIAL
-        assert result['data']['sudo_grant_status'] == 'pending_approval'
+        assert json_object(result['data'])['sudo_grant_status'] == 'pending_approval'
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -475,10 +493,14 @@ class TestHeldSudoApproval:
 
         denial = result['sudo_denial']
         assert result['status'] == 'success'
-        assert 'held' not in denial
-        assert denial['next_action'].startswith(_CANCELLED_GRANT_HINT)
-        assert denial['message'] == denial['next_action']
-        assert 'Wait for approval' not in denial['next_action']
+        assert 'held' not in json_container(denial)
+        assert json_string(json_object(denial)['next_action']).startswith(
+            _CANCELLED_GRANT_HINT
+        )
+        assert json_object(denial)['message'] == json_object(denial)['next_action']
+        assert 'Wait for approval' not in json_string(
+            json_object(denial)['next_action']
+        )
 
     @pytest.mark.asyncio
     async def test_a_null_expiry_is_reported_as_no_known_deadline(
@@ -490,9 +512,9 @@ class TestHeldSudoApproval:
 
         denial = result['sudo_denial']
         assert result['status'] == 'success'
-        assert denial['held'] == _held(expires_at=None)
-        assert 'no deadline' in denial['wait_hint']
-        assert 'check_command_status' in denial['wait_hint']
+        assert json_object(denial)['held'] == _held(expires_at=None)
+        assert 'no deadline' in json_string(json_object(denial)['wait_hint'])
+        assert 'check_command_status' in json_string(json_object(denial)['wait_hint'])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -509,8 +531,8 @@ class TestHeldSudoApproval:
 
         denial = result['sudo_denial']
         assert result['status'] == 'success'
-        assert denial['held']['expires_at'] is None
-        assert 'no deadline' in denial['wait_hint']
+        assert json_object(json_object(denial)['held'])['expires_at'] is None
+        assert 'no deadline' in json_string(json_object(denial)['wait_hint'])
 
     @pytest.mark.asyncio
     async def test_a_passed_deadline_asks_the_user_instead_of_waiting(
@@ -521,22 +543,28 @@ class TestHeldSudoApproval:
         result = await self._check(mock_http_client, row)
 
         denial = result['sudo_denial']
-        assert denial['held'] == {
+        assert json_object(denial)['held'] == {
             'approval_request': _HELD_REQUEST_ID,
             'expires_at': _PASSED_DEADLINE,
         }
-        assert f'deadline ({_PASSED_DEADLINE}) has passed' in denial['wait_hint']
-        assert 'ask the user whether to re-submit' in denial['wait_hint']
-        assert 'check_command_status' not in denial['wait_hint']
-        assert denial['message'] == denial['wait_hint']
-        assert result['sudo_hint'] == denial['wait_hint']
-        assert denial['next_action'] == (
+        assert f'deadline ({_PASSED_DEADLINE}) has passed' in json_string(
+            json_object(denial)['wait_hint']
+        )
+        assert 'ask the user whether to re-submit' in json_string(
+            json_object(denial)['wait_hint']
+        )
+        assert 'check_command_status' not in json_string(
+            json_object(denial)['wait_hint']
+        )
+        assert json_object(denial)['message'] == json_object(denial)['wait_hint']
+        assert result['sudo_hint'] == json_object(denial)['wait_hint']
+        assert json_object(denial)['next_action'] == (
             'Do not wait on this approval, since its deadline has passed, and do '
             'not re-submit on your own: ask the user whether to re-submit the '
             'whole command, which may request a new approval.'
         )
-        assert denial['status'] == 'pending_approval'
-        assert denial['approvable_by_agent'] is False
+        assert json_object(denial)['status'] == 'pending_approval'
+        assert json_object(denial)['approvable_by_agent'] is False
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -571,11 +599,11 @@ class TestHeldSudoApproval:
 
         denial = result['sudo_denial']
         assert result['status'] == 'success'
-        assert denial['held'] == {
+        assert json_object(denial)['held'] == {
             'approval_request': _HELD_REQUEST_ID,
             'expires_at': _HELD_DEADLINE,
         }
-        assert 'check_command_status' in denial['wait_hint']
+        assert 'check_command_status' in json_string(json_object(denial)['wait_hint'])
 
     @pytest.mark.asyncio
     async def test_an_approval_request_that_is_not_a_uuid_is_not_passed_on(
@@ -586,8 +614,13 @@ class TestHeldSudoApproval:
         result = await self._check(mock_http_client, row)
 
         assert result['status'] == 'success'
-        assert 'approval_request' not in result['sudo_denial']['held']
-        assert result['sudo_denial']['held']['status_path'] == _HELD_STATUS_PATH
+        assert 'approval_request' not in json_container(
+            json_object(result['sudo_denial'])['held']
+        )
+        assert (
+            json_object(json_object(result['sudo_denial'])['held'])['status_path']
+            == _HELD_STATUS_PATH
+        )
 
     @pytest.mark.asyncio
     async def test_a_hard_denial_alone_ignores_held(
@@ -618,10 +651,10 @@ class TestHeldSudoApproval:
         denial = result['sudo_denial']
         assert result['status'] == 'success'
         assert result['sudo_hint'] == _SUDO_DENIAL_HINTS['SUDO_RISK_DENIED']
-        assert denial['category'] == 'SUDO_APPROVAL_REQUIRED'
-        assert 'held' not in denial
-        assert denial['next_action'] == ' '.join(
-            [_TODAYS_SUDO_DENIAL['next_action'], _OUTRIGHT_RISK]
+        assert json_object(denial)['category'] == 'SUDO_APPROVAL_REQUIRED'
+        assert 'held' not in json_container(denial)
+        assert json_object(denial)['next_action'] == ' '.join(
+            [json_string(_TODAYS_SUDO_DENIAL['next_action']), _OUTRIGHT_RISK]
         )
 
     @pytest.mark.asyncio
@@ -636,13 +669,13 @@ class TestHeldSudoApproval:
         denial = result['sudo_denial']
         assert result['status'] == 'success'
         assert result['sudo_hint'] == _SUDO_DENIAL_HINTS['SUDO_RISK_DENIED']
-        assert denial['category'] == 'SUDO_APPROVAL_REQUIRED'
-        assert denial['next_action'] == ' '.join(
-            [_TODAYS_SUDO_DENIAL['next_action'], _OUTRIGHT_RISK]
+        assert json_object(denial)['category'] == 'SUDO_APPROVAL_REQUIRED'
+        assert json_object(denial)['next_action'] == ' '.join(
+            [json_string(_TODAYS_SUDO_DENIAL['next_action']), _OUTRIGHT_RISK]
         )
-        assert denial['held'] == _held()
-        assert denial['wait_hint'].endswith(_OUTRIGHT_RISK)
-        assert 'follow the newest' not in denial['wait_hint']
+        assert json_object(denial)['held'] == _held()
+        assert json_string(json_object(denial)['wait_hint']).endswith(_OUTRIGHT_RISK)
+        assert 'follow the newest' not in json_string(json_object(denial)['wait_hint'])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('codes', _HARD_AND_PENDING, ids=_HARD_AND_PENDING_IDS)
@@ -664,10 +697,10 @@ class TestHeldSudoApproval:
         denial = result['sudo_denial']
         assert result['status'] == 'success'
         assert result['sudo_hint'] == _SUDO_DENIAL_HINTS['SUDO_RISK_DENIED']
-        assert denial['category'] == 'SUDO_APPROVAL_REQUIRED'
-        assert denial['next_action'] == denial['message']
-        assert 'held' not in denial
-        assert denial['next_action'] == ' '.join(
+        assert json_object(denial)['category'] == 'SUDO_APPROVAL_REQUIRED'
+        assert json_object(denial)['next_action'] == json_object(denial)['message']
+        assert 'held' not in json_container(denial)
+        assert json_object(denial)['next_action'] == ' '.join(
             [_SETTLED_GRANT_HINTS[grant_status], _OUTRIGHT_RISK]
         )
 
@@ -685,9 +718,15 @@ class TestHeldSudoApproval:
         denial = result['sudo_denial']
         assert result['status'] == 'success'
         assert result['sudo_hint'] == _SUDO_DENIAL_HINTS['SUDO_RISK_DENIED']
-        assert 'ask the user whether to re-submit' in denial['next_action']
-        assert 'ask the user whether to re-submit' in denial['message']
-        assert 'denied outright (SUDO_RISK_DENIED)' in denial['wait_hint']
+        assert 'ask the user whether to re-submit' in json_string(
+            json_object(denial)['next_action']
+        )
+        assert 'ask the user whether to re-submit' in json_string(
+            json_object(denial)['message']
+        )
+        assert 'denied outright (SUDO_RISK_DENIED)' in json_string(
+            json_object(denial)['wait_hint']
+        )
 
     @pytest.mark.asyncio
     async def test_several_pending_denials_say_held_names_only_the_newest(
@@ -702,14 +741,14 @@ class TestHeldSudoApproval:
 
         denial = result['sudo_denial']
         assert result['status'] == 'success'
-        assert denial['category'] == 'SUDO_APPROVAL_REQUIRED'
-        assert result['sudo_hint'] == denial['message']
+        assert json_object(denial)['category'] == 'SUDO_APPROVAL_REQUIRED'
+        assert result['sudo_hint'] == json_object(denial)['message']
         assert (
             'more than one approval (SUDO_INTENT_DEVIATION, SUDO_APPROVAL_REQUIRED)'
-            in denial['wait_hint']
+            in json_string(json_object(denial)['wait_hint'])
         )
-        assert 'follow the newest' in denial['next_action']
-        assert 'denied outright' not in denial['wait_hint']
+        assert 'follow the newest' in json_string(json_object(denial)['next_action'])
+        assert 'denied outright' not in json_string(json_object(denial)['wait_hint'])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -729,11 +768,11 @@ class TestHeldSudoApproval:
 
         denial = result['sudo_denial']
         assert result['status'] == 'success'
-        assert denial['category'] == 'SUDO_APPROVAL_REQUIRED'
-        assert says in denial['message']
-        assert denial['next_action'] == denial['message']
-        assert result['sudo_hint'] == denial['message']
-        assert 'held' not in denial
+        assert json_object(denial)['category'] == 'SUDO_APPROVAL_REQUIRED'
+        assert says in json_string(json_object(denial)['message'])
+        assert json_object(denial)['next_action'] == json_object(denial)['message']
+        assert result['sudo_hint'] == json_object(denial)['message']
+        assert 'held' not in json_container(denial)
 
     @pytest.mark.asyncio
     async def test_a_settled_grant_after_several_pending_denials_warns_of_the_others(
@@ -749,8 +788,10 @@ class TestHeldSudoApproval:
 
         denial = result['sudo_denial']
         assert result['status'] == 'success'
-        assert denial['next_action'].startswith(_SETTLED_GRANT_HINTS['authorized'])
-        assert 'follow the newest' in denial['next_action']
+        assert json_string(json_object(denial)['next_action']).startswith(
+            _SETTLED_GRANT_HINTS['authorized']
+        )
+        assert 'follow the newest' in json_string(json_object(denial)['next_action'])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -767,8 +808,8 @@ class TestHeldSudoApproval:
 
         denial = result['sudo_denial']
         assert result['status'] == 'success'
-        assert denial['next_action'] == _UNBOUND_GRANT_HINT
-        assert denial['message'] == _UNBOUND_GRANT_HINT
+        assert json_object(denial)['next_action'] == _UNBOUND_GRANT_HINT
+        assert json_object(denial)['message'] == _UNBOUND_GRANT_HINT
         assert result['sudo_hint'] == _UNBOUND_GRANT_HINT
 
     @pytest.mark.asyncio
@@ -793,8 +834,8 @@ class TestHeldSudoApproval:
 
         denial = result['sudo_denial']
         assert result['status'] == 'success'
-        assert 'held' not in denial
-        assert denial['next_action'] == _SETTLED_GRANT_HINTS['rejected']
+        assert 'held' not in json_container(denial)
+        assert json_object(denial)['next_action'] == _SETTLED_GRANT_HINTS['rejected']
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -815,17 +856,19 @@ class TestHeldSudoApproval:
 
         denial = result['sudo_denial']
         assert result['status'] == 'success'
-        assert denial['category'] == 'SUDO_APPROVAL_REQUIRED'
-        assert denial['held'] == _held()
+        assert json_object(denial)['category'] == 'SUDO_APPROVAL_REQUIRED'
+        assert json_object(denial)['held'] == _held()
         other = next(c for c in codes if c != 'SUDO_APPROVAL_REQUIRED')
         note = _OTHER_DENIAL_NOTE.format(
             code=other,
             hint=_SUDO_DENIAL_HINTS[other],
             spent=' and uses up this approval',
         )
-        assert denial['next_action'].endswith(note)
-        assert denial['wait_hint'].endswith(note)
-        assert 'follow the newest' not in denial['next_action']
+        assert json_string(json_object(denial)['next_action']).endswith(note)
+        assert json_string(json_object(denial)['wait_hint']).endswith(note)
+        assert 'follow the newest' not in json_string(
+            json_object(denial)['next_action']
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -850,9 +893,9 @@ class TestHeldSudoApproval:
             code=codes[1], hint=_SUDO_DENIAL_HINTS[codes[1]], spent=''
         )
         assert result['status'] == 'success'
-        assert denial['category'] == codes[0]
-        assert denial['next_action'].endswith(note)
-        assert result['sudo_hint'] == denial['message']
+        assert json_object(denial)['category'] == codes[0]
+        assert json_string(json_object(denial)['next_action']).endswith(note)
+        assert result['sudo_hint'] == json_object(denial)['message']
         assert 'approval' not in note
 
     @pytest.mark.asyncio
@@ -867,11 +910,13 @@ class TestHeldSudoApproval:
 
         result = await list_commands(workspace='testworkspace')
 
-        entry = result['data']['results'][0]
+        entry = json_array(json_object(result['data'])['results'])[0]
         assert result['status'] == 'success'
-        assert entry['sudo_hint'] == _SUDO_DENIAL_HINTS['SUDO_RISK_DENIED']
-        assert 'held' not in entry['sudo_denial']
-        assert entry['sudo_denial']['next_action'].endswith(_OUTRIGHT_RISK)
+        assert json_object(entry)['sudo_hint'] == _SUDO_DENIAL_HINTS['SUDO_RISK_DENIED']
+        assert 'held' not in json_container(json_object(entry)['sudo_denial'])
+        assert json_string(
+            json_object(json_object(entry)['sudo_denial'])['next_action']
+        ).endswith(_OUTRIGHT_RISK)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('grant_status', ['rejected', 'expired'])
@@ -888,7 +933,8 @@ class TestHeldSudoApproval:
 
         assert result['status'] == 'success'
         assert (
-            result['sudo_denial']['next_action'] == _SETTLED_GRANT_HINTS[grant_status]
+            json_object(result['sudo_denial'])['next_action']
+            == _SETTLED_GRANT_HINTS[grant_status]
         )
 
     @pytest.mark.asyncio
@@ -904,10 +950,10 @@ class TestHeldSudoApproval:
 
         result = await self._check(mock_http_client, row)
 
-        next_action = result['sudo_denial']['next_action']
+        next_action = json_object(result['sudo_denial'])['next_action']
         assert result['status'] == 'success'
-        assert 'If none did' in next_action
-        assert 'do not re-submit; ask the user' in next_action
+        assert 'If none did' in json_string(next_action)
+        assert 'do not re-submit; ask the user' in json_string(next_action)
 
     @pytest.mark.asyncio
     async def test_list_commands_keeps_todays_denial_for_a_settled_grant(
@@ -921,7 +967,12 @@ class TestHeldSudoApproval:
         result = await list_commands(workspace='testworkspace')
 
         assert result['status'] == 'success'
-        assert result['data']['results'][0]['sudo_denial'] == _TODAYS_SUDO_DENIAL
+        assert (
+            json_object(json_array(json_object(result['data'])['results'])[0])[
+                'sudo_denial'
+            ]
+            == _TODAYS_SUDO_DENIAL
+        )
 
     @pytest.mark.asyncio
     async def test_list_commands_keeps_its_result_even_when_a_row_carries_held(
@@ -935,4 +986,9 @@ class TestHeldSudoApproval:
         result = await list_commands(workspace='testworkspace')
 
         assert result['status'] == 'success'
-        assert result['data']['results'][0]['sudo_denial'] == _TODAYS_SUDO_DENIAL
+        assert (
+            json_object(json_array(json_object(result['data'])['results'])[0])[
+                'sudo_denial'
+            ]
+            == _TODAYS_SUDO_DENIAL
+        )

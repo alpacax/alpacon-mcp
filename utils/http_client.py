@@ -353,7 +353,7 @@ class AlpaconHTTPClient:
                     continue
 
                 if timed_out:
-                    error_response = {
+                    error_response: dict[str, JsonValue] = {
                         'error': _ERR_TIMEOUT,
                         'message': f'Request timed out after {self.max_retries} retries',
                     }

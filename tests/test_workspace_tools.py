@@ -2,6 +2,7 @@
 
 import json
 from http import HTTPStatus
+from typing import cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -9,6 +10,7 @@ from mcp.types import CallToolResult
 
 from server import mcp
 from tests.conftest import HTTP_ERROR_ENVELOPE, http_client_fixture, published_rule
+from tests.json_assertions import json_array, json_container, json_object, json_string
 from tools.workspace_tools import (
     get_current_user,
     get_workspace_access_control,
@@ -18,6 +20,7 @@ from tools.workspace_tools import (
     list_workspaces,
     update_workspace_preferences,
 )
+from utils.error_handler import ServedRegion
 from utils.token_manager import TokenManager
 
 mock_http_client = http_client_fixture('tools.workspace_tools')
@@ -56,26 +59,32 @@ class TestListWorkspaces:
         # Verify response structure
         assert result['status'] == 'success'
         assert result['region'] == 'ap1'
-        assert result['data']['source'] == 'token_file'
-        assert 'workspaces' in result['data']
+        assert json_object(result['data'])['source'] == 'token_file'
+        assert 'workspaces' in json_container(result['data'])
         # Local mode reads token.json, which the JWT claim filter never touches.
-        assert result['data']['unusable_entries'] == 0
+        assert json_object(result['data'])['unusable_entries'] == 0
 
         # Verify workspace data
-        workspaces = result['data']['workspaces']
-        assert len(workspaces) == 3  # production, staging, development
+        workspaces = json_object(result['data'])['workspaces']
+        assert len(json_container(workspaces)) == 3  # production, staging, development
 
         # Check specific workspace details
-        workspace_names = [ws['workspace'] for ws in workspaces]
+        workspace_names = [
+            json_object(ws)['workspace'] for ws in json_array(workspaces)
+        ]
         assert 'production' in workspace_names
         assert 'staging' in workspace_names
         assert 'development' in workspace_names
 
         # Verify workspace structure
-        production_ws = next(ws for ws in workspaces if ws['workspace'] == 'production')
-        assert production_ws['region'] == 'ap1'
-        assert production_ws['has_token'] is True
-        assert production_ws['domain'] == 'production.ap1.alpacon.io'
+        production_ws = next(
+            ws
+            for ws in json_array(workspaces)
+            if json_object(ws)['workspace'] == 'production'
+        )
+        assert json_object(production_ws)['region'] == 'ap1'
+        assert json_object(production_ws)['has_token'] is True
+        assert json_object(production_ws)['domain'] == 'production.ap1.alpacon.io'
 
         # Verify token manager was called
         mock_token_manager.get_all_tokens.assert_called_once()
@@ -87,16 +96,22 @@ class TestListWorkspaces:
         assert result['status'] == 'success'
         assert result['region'] == 'us1'
 
-        workspaces = result['data']['workspaces']
-        assert len(workspaces) == 2  # backup, disaster-recovery
+        workspaces = json_object(result['data'])['workspaces']
+        assert len(json_container(workspaces)) == 2  # backup, disaster-recovery
 
-        workspace_names = [ws['workspace'] for ws in workspaces]
+        workspace_names = [
+            json_object(ws)['workspace'] for ws in json_array(workspaces)
+        ]
         assert 'backup' in workspace_names
         assert 'disaster-recovery' in workspace_names
 
         # Verify domain format
-        backup_ws = next(ws for ws in workspaces if ws['workspace'] == 'backup')
-        assert backup_ws['domain'] == 'backup.us1.alpacon.io'
+        backup_ws = next(
+            ws
+            for ws in json_array(workspaces)
+            if json_object(ws)['workspace'] == 'backup'
+        )
+        assert json_object(backup_ws)['domain'] == 'backup.us1.alpacon.io'
 
     @pytest.mark.asyncio
     async def test_list_workspaces_empty_region(self, mock_token_manager):
@@ -109,14 +124,14 @@ class TestListWorkspaces:
 
         assert result['status'] == 'success'
         assert result['region'] == 'us1'
-        assert result['data']['workspaces'] == []
+        assert json_object(result['data'])['workspaces'] == []
 
     @pytest.mark.asyncio
     async def test_list_workspaces_unknown_region_is_rejected(self, mock_token_manager):
         """An unserved region is a validation error, not an empty list.
         @mcp_tool_handler puts this tool behind the region gate, so a typo reads as one.
         """
-        result = await list_workspaces(region='nonexistent')  # type: ignore[arg-type]
+        result = await list_workspaces(region=cast(ServedRegion, 'nonexistent'))
 
         assert result['status'] == 'error'
         assert result['error_code'] == 'validation'
@@ -136,18 +151,28 @@ class TestListWorkspaces:
         result = await list_workspaces(region='ap1')
 
         assert result['status'] == 'success'
-        workspaces = result['data']['workspaces']
+        workspaces = json_object(result['data'])['workspaces']
 
         # Find workspaces and check token status
-        production_ws = next(ws for ws in workspaces if ws['workspace'] == 'production')
-        staging_ws = next(ws for ws in workspaces if ws['workspace'] == 'staging')
+        production_ws = next(
+            ws
+            for ws in json_array(workspaces)
+            if json_object(ws)['workspace'] == 'production'
+        )
+        staging_ws = next(
+            ws
+            for ws in json_array(workspaces)
+            if json_object(ws)['workspace'] == 'staging'
+        )
         development_ws = next(
-            ws for ws in workspaces if ws['workspace'] == 'development'
+            ws
+            for ws in json_array(workspaces)
+            if json_object(ws)['workspace'] == 'development'
         )
 
-        assert production_ws['has_token'] is True
-        assert staging_ws['has_token'] is False
-        assert development_ws['has_token'] is False
+        assert json_object(production_ws)['has_token'] is True
+        assert json_object(staging_ws)['has_token'] is False
+        assert json_object(development_ws)['has_token'] is False
 
     @pytest.mark.asyncio
     async def test_list_workspaces_reports_pinned_url_domain(
@@ -179,15 +204,23 @@ class TestListWorkspaces:
         ):
             result = await list_workspaces(region='us1')
 
-        workspaces = result['data']['workspaces']
-        acme_ws = next(ws for ws in workspaces if ws['workspace'] == 'acme')
-        plain_ws = next(ws for ws in workspaces if ws['workspace'] == 'plain')
+        workspaces = json_object(result['data'])['workspaces']
+        acme_ws = next(
+            ws
+            for ws in json_array(workspaces)
+            if json_object(ws)['workspace'] == 'acme'
+        )
+        plain_ws = next(
+            ws
+            for ws in json_array(workspaces)
+            if json_object(ws)['workspace'] == 'plain'
+        )
 
         # Config URL is normalized exactly as http_client.get_base_url uses it.
-        assert acme_ws['domain'] == 'https://acme.us1.alpacon.io'
-        assert acme_ws['has_token'] is True
+        assert json_object(acme_ws)['domain'] == 'https://acme.us1.alpacon.io'
+        assert json_object(acme_ws)['has_token'] is True
         # Env-var override applies to display too, even for bare-string entries.
-        assert plain_ws['domain'] == 'https://pinned-by-env.us1.alpacon.io'
+        assert json_object(plain_ws)['domain'] == 'https://pinned-by-env.us1.alpacon.io'
 
     @pytest.mark.asyncio
     async def test_list_workspaces_skips_a_non_object_top_level_value(self, tmp_path):
@@ -203,9 +236,10 @@ class TestListWorkspaces:
             result = await list_workspaces()
 
         assert result['status'] == 'success'
-        assert [ws['workspace'] for ws in result['data']['workspaces']] == [
-            'production'
-        ]
+        assert [
+            json_object(ws)['workspace']
+            for ws in json_array(json_object(result['data'])['workspaces'])
+        ] == ['production']
 
     @pytest.mark.asyncio
     async def test_list_workspaces_malformed_token_file_returns_error_envelope(
@@ -218,8 +252,10 @@ class TestListWorkspaces:
 
         assert result['status'] == 'error'
         # The prefix is with_error_handling's, not a hand-written try/except.
-        assert result['message'].startswith('Failed in list_workspaces:')
-        assert "'list' object has no attribute 'items'" in result['message']
+        assert json_string(result['message']).startswith('Failed in list_workspaces:')
+        assert "'list' object has no attribute 'items'" in json_string(
+            result['message']
+        )
 
     @pytest.mark.asyncio
     async def test_list_workspaces_default_region(self, mock_token_manager):
@@ -227,11 +263,11 @@ class TestListWorkspaces:
 
         assert result['status'] == 'success'
         assert result['region'] == 'all'
-        assert result['data']['source'] == 'token_file'
+        assert json_object(result['data'])['source'] == 'token_file'
 
-        workspaces = result['data']['workspaces']
+        workspaces = json_object(result['data'])['workspaces']
         # Should include all workspaces from all regions (3 + 2 = 5)
-        assert len(workspaces) == 5
+        assert len(json_container(workspaces)) == 5
 
 
 @pytest.fixture
@@ -264,8 +300,8 @@ class TestListWorkspacesJwtMode:
 
         mock_get_workspaces.assert_called_once_with('jwt-token')
         assert result['status'] == 'success'
-        assert result['data']['source'] == 'jwt'
-        assert result['data']['workspaces'] == [
+        assert json_object(result['data'])['source'] == 'jwt'
+        assert json_object(result['data'])['workspaces'] == [
             {
                 'workspace': 'acme',
                 'region': 'ap1',
@@ -288,7 +324,10 @@ class TestListWorkspacesJwtMode:
         ):
             result = await list_workspaces(region='us1')
 
-        assert [ws['workspace'] for ws in result['data']['workspaces']] == ['globex']
+        assert [
+            json_object(ws)['workspace']
+            for ws in json_array(json_object(result['data'])['workspaces'])
+        ] == ['globex']
         assert result['region'] == 'us1'
 
     @pytest.mark.asyncio
@@ -303,8 +342,8 @@ class TestListWorkspacesJwtMode:
         ):
             result = await list_workspaces()
 
-        assert result['data']['unusable_entries'] == 2
-        assert len(result['data']['workspaces']) == 1
+        assert json_object(result['data'])['unusable_entries'] == 2
+        assert len(json_container(json_object(result['data'])['workspaces'])) == 1
 
     @pytest.mark.asyncio
     async def test_a_region_filter_does_not_narrow_the_unusable_count(self, jwt_mode):
@@ -321,8 +360,11 @@ class TestListWorkspacesJwtMode:
         ):
             result = await list_workspaces(region='us1')
 
-        assert [ws['workspace'] for ws in result['data']['workspaces']] == ['globex']
-        assert result['data']['unusable_entries'] == 1
+        assert [
+            json_object(ws)['workspace']
+            for ws in json_array(json_object(result['data'])['workspaces'])
+        ] == ['globex']
+        assert json_object(result['data'])['unusable_entries'] == 1
 
     @pytest.mark.asyncio
     async def test_missing_jwt_is_rejected_before_the_tool_runs(self):
@@ -336,7 +378,7 @@ class TestListWorkspacesJwtMode:
             result = await list_workspaces()
 
         assert result['status'] == 'error'
-        assert 'No JWT token found' in result['message']
+        assert 'No JWT token found' in json_string(result['message'])
         mock_get_workspaces.assert_not_called()
 
 
@@ -372,7 +414,7 @@ class TestGetCurrentUser:
         result = await get_current_user(workspace='production', region='ap1')
 
         assert result['status'] == 'success'
-        assert result['data']['username'] == 'alice'
+        assert json_object(result['data'])['username'] == 'alice'
         mock_http_client.get.assert_called_once_with(
             region='ap1',
             workspace='production',
@@ -386,7 +428,7 @@ class TestGetCurrentUser:
         result = await get_current_user(workspace='', region='ap1')
 
         assert result['status'] == 'error'
-        assert 'workspace' in result['message'].lower()
+        assert 'workspace' in json_string(result['message']).lower()
 
 
 class TestGetWorkspaceAccessControl:
@@ -403,7 +445,7 @@ class TestGetWorkspaceAccessControl:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['work_session_ttl'] == 3600
+        assert json_object(result['data'])['work_session_ttl'] == 3600
         mock_http_client.get.assert_called_once_with(
             region='ap1',
             workspace='testworkspace',
@@ -434,7 +476,7 @@ class TestGetWorkspaceSecurity:
         result = await get_workspace_security(workspace='testworkspace', region='ap1')
 
         assert result['status'] == 'success'
-        assert result['data']['mfa_required'] is True
+        assert json_object(result['data'])['mfa_required'] is True
         mock_http_client.get.assert_called_once_with(
             region='ap1',
             workspace='testworkspace',
@@ -449,7 +491,7 @@ class TestGetWorkspaceSecurity:
         result = await get_workspace_security(workspace='testworkspace', region='ap1')
 
         assert result['status'] == 'error'
-        assert 'JWT' in result['message']
+        assert 'JWT' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
     @pytest.mark.asyncio
@@ -463,7 +505,7 @@ class TestGetWorkspaceSecurity:
 
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.NOT_FOUND
-        assert 'not available on this deployment' in result['message']
+        assert 'not available on this deployment' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_other_http_error(self, mock_http_client, mock_jwt_token):
@@ -477,7 +519,7 @@ class TestGetWorkspaceSecurity:
 
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.INTERNAL_SERVER_ERROR
-        assert 'not available on this deployment' not in result['message']
+        assert 'not available on this deployment' not in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_success_payload_with_status_code_404_is_not_misread(
@@ -493,7 +535,7 @@ class TestGetWorkspaceSecurity:
         result = await get_workspace_security(workspace='testworkspace', region='ap1')
 
         assert result['status'] == 'success'
-        assert result['data']['status_code'] == HTTPStatus.NOT_FOUND
+        assert json_object(result['data'])['status_code'] == HTTPStatus.NOT_FOUND
 
 
 class TestListWorkspaceMfaMethods:
@@ -509,7 +551,7 @@ class TestListWorkspaceMfaMethods:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['allowed_mfa_methods'] == ['totp']
+        assert json_object(result['data'])['allowed_mfa_methods'] == ['totp']
         mock_http_client.get.assert_called_once_with(
             region='ap1',
             workspace='testworkspace',
@@ -526,7 +568,7 @@ class TestListWorkspaceMfaMethods:
         )
 
         assert result['status'] == 'error'
-        assert 'JWT' in result['message']
+        assert 'JWT' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
     @pytest.mark.asyncio
@@ -543,7 +585,7 @@ class TestListWorkspaceMfaMethods:
 
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.NOT_FOUND
-        assert 'not available on this deployment' in result['message']
+        assert 'not available on this deployment' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_other_http_error(self, mock_http_client, mock_jwt_token):
@@ -559,7 +601,7 @@ class TestListWorkspaceMfaMethods:
 
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.INTERNAL_SERVER_ERROR
-        assert 'not available on this deployment' not in result['message']
+        assert 'not available on this deployment' not in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_success_payload_with_status_code_404_is_not_misread(
@@ -577,7 +619,7 @@ class TestListWorkspaceMfaMethods:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['allowed_mfa_methods'] == ['totp']
+        assert json_object(result['data'])['allowed_mfa_methods'] == ['totp']
 
 
 class TestGetWorkspacePreferences:
@@ -594,7 +636,7 @@ class TestGetWorkspacePreferences:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['timezone'] == 'Asia/Seoul'
+        assert json_object(result['data'])['timezone'] == 'Asia/Seoul'
         mock_http_client.get.assert_called_once_with(
             region='ap1',
             workspace='testworkspace',
@@ -639,8 +681,11 @@ class TestGetWorkspacePreferences:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['agent_rollout_policy']['mode'] == 'latest'
-        assert result['data']['auto_agent_upgrade'] is True
+        assert (
+            json_object(json_object(result['data'])['agent_rollout_policy'])['mode']
+            == 'latest'
+        )
+        assert json_object(result['data'])['auto_agent_upgrade'] is True
 
 
 class TestUpdateWorkspacePreferences:
@@ -671,7 +716,7 @@ class TestUpdateWorkspacePreferences:
         # Then the error carries the code and a hint saying what to change
         assert result['status'] == 'error'
         assert result['error_code'] == code
-        assert phrase in result['message']
+        assert phrase in json_string(result['message'])
 
     def test_allowed_domains_is_not_in_tool_schema(self):
         tool = mcp._tool_manager.get_tool('update_workspace_preferences')
@@ -946,7 +991,7 @@ class TestUpdateWorkspacePreferencesAgentRolloutPolicy:
 
         assert result['status'] == 'error'
         assert result['error_code'] == 'preferences_agent_rollout_mode_unavailable'
-        assert 'pinned' in result['message']
+        assert 'pinned' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_window_days_invalid_400_surfaces_as_readable_error(
@@ -969,7 +1014,7 @@ class TestUpdateWorkspacePreferencesAgentRolloutPolicy:
 
         assert result['status'] == 'error'
         assert result['error_code'] == 'preferences_agent_rollout_window_days_invalid'
-        assert 'window.days' in result['message']
+        assert 'window.days' in json_string(result['message'])
 
 
 @pytest.mark.asyncio

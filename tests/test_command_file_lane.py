@@ -6,6 +6,7 @@ import pytest
 
 from tests.command_support import mock_http_client as mock_http_client
 from tests.conftest import VALID_SERVER_ID, tool_descriptions
+from tests.json_assertions import json_array, json_container, json_object, json_string
 from tools.command.file_lane import (
     _FILE_PHASE_GENERIC_HINT,
     _FILE_PHASE_HINTS,
@@ -106,9 +107,12 @@ class TestFilePhaseHints:
 
         result = await list_commands(workspace='testworkspace')
 
-        first, second = result['data']['results']
-        assert first['error_phase_hint'] == _FILE_PHASE_HINTS['file_open_failed']
-        assert 'error_phase_hint' not in second
+        first, second = json_array(json_object(result['data'])['results'])
+        assert (
+            json_object(first)['error_phase_hint']
+            == _FILE_PHASE_HINTS['file_open_failed']
+        )
+        assert 'error_phase_hint' not in json_container(second)
 
 
 class TestHeldCommandSuggestsTheFileLane:
@@ -178,7 +182,7 @@ class TestHeldCommandSuggestsTheFileLane:
                 'region': 'ap1',
             },
         }
-        assert 'read_from_server=true' in result['message']
+        assert 'read_from_server=true' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_without_the_field_only_the_prose_hint_is_added(
@@ -188,9 +192,9 @@ class TestHeldCommandSuggestsTheFileLane:
 
         assert result['status'] == 'pending_approval'
         assert 'execute_file_suggestion' not in result
-        assert 'read_from_server=true' in result['message']
+        assert 'read_from_server=true' in json_string(result['message'])
         # The hold itself still reads as before.
-        assert 'Do not resubmit the command' in result['message']
+        assert 'Do not resubmit the command' in json_string(result['message'])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -223,7 +227,7 @@ class TestHeldCommandSuggestsTheFileLane:
 
         assert result['status'] == 'pending_approval'
         assert 'execute_file_suggestion' not in result
-        assert 'read_from_server=true' in result['message']
+        assert 'read_from_server=true' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_a_script_body_points_at_execute_file_with_write_file(
@@ -235,12 +239,12 @@ class TestHeldCommandSuggestsTheFileLane:
 
         assert result['status'] == 'pending_approval'
         assert result['script_body_suggestion'] == {'signal': 'embedded_script'}
-        assert 'write_file=true' in result['message']
-        assert 'Multi-step work inside a container' in result['message']
+        assert 'write_file=true' in json_string(result['message'])
+        assert 'Multi-step work inside a container' in json_string(result['message'])
         # The generic read_from_server hint gives way to the specific one.
-        assert 'read_from_server=true' not in result['message']
+        assert 'read_from_server=true' not in json_string(result['message'])
         assert 'execute_file_suggestion' not in result
-        assert 'Do not resubmit the command' in result['message']
+        assert 'Do not resubmit the command' in json_string(result['message'])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -261,8 +265,8 @@ class TestHeldCommandSuggestsTheFileLane:
         result = await self._held(extra)
 
         assert 'script_body_suggestion' not in result
-        assert 'write_file=true' not in result['message']
-        assert 'read_from_server=true' in result['message']
+        assert 'write_file=true' not in json_string(result['message'])
+        assert 'read_from_server=true' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_a_script_path_suggestion_wins_over_a_script_body(
@@ -279,9 +283,9 @@ class TestHeldCommandSuggestsTheFileLane:
             }
         )
 
-        assert result['execute_file_suggestion']['tool'] == 'execute_file'
+        assert json_object(result['execute_file_suggestion'])['tool'] == 'execute_file'
         assert 'script_body_suggestion' not in result
-        assert 'write_file=true' not in result['message']
+        assert 'write_file=true' not in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_missing_args_take_an_empty_list(
@@ -296,11 +300,11 @@ class TestHeldCommandSuggestsTheFileLane:
             }
         )
 
-        arguments = result['execute_file_suggestion']['arguments']
-        assert arguments['interpreter'] == '/bin/bash'
-        assert arguments['args'] == []
-        assert 'interpreter_name' not in result['execute_file_suggestion']
-        assert 'instruction' not in result['execute_file_suggestion']
+        arguments = json_object(result['execute_file_suggestion'])['arguments']
+        assert json_object(arguments)['interpreter'] == '/bin/bash'
+        assert json_object(arguments)['args'] == []
+        assert 'interpreter_name' not in json_object(result['execute_file_suggestion'])
+        assert 'instruction' not in json_object(result['execute_file_suggestion'])
 
     @pytest.mark.asyncio
     async def test_a_bare_interpreter_is_left_for_the_caller(
@@ -318,10 +322,10 @@ class TestHeldCommandSuggestsTheFileLane:
         )
 
         suggestion = result['execute_file_suggestion']
-        assert suggestion['tool'] == 'execute_file'
-        assert suggestion['interpreter_name'] == 'bash'
-        assert 'command -v bash' in suggestion['instruction']
-        assert suggestion['arguments'] == {
+        assert json_object(suggestion)['tool'] == 'execute_file'
+        assert json_object(suggestion)['interpreter_name'] == 'bash'
+        assert 'command -v bash' in json_string(json_object(suggestion)['instruction'])
+        assert json_object(suggestion)['arguments'] == {
             'server_id': VALID_SERVER_ID,
             'path': '/opt/deploy.sh',
             'interpreter': None,
@@ -330,7 +334,7 @@ class TestHeldCommandSuggestsTheFileLane:
             'workspace': 'testworkspace',
             'region': 'ap1',
         }
-        assert 'read_from_server=true' in result['message']
+        assert 'read_from_server=true' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_the_held_run_identity_carries_into_the_call(
@@ -349,10 +353,10 @@ class TestHeldCommandSuggestsTheFileLane:
             work_session_id=work_session_id,
         )
 
-        arguments = result['execute_file_suggestion']['arguments']
-        assert arguments['username'] == 'deploy'
-        assert arguments['groupname'] == 'ops'
-        assert arguments['work_session_id'] == work_session_id
+        arguments = json_object(result['execute_file_suggestion'])['arguments']
+        assert json_object(arguments)['username'] == 'deploy'
+        assert json_object(arguments)['groupname'] == 'ops'
+        assert json_object(arguments)['work_session_id'] == work_session_id
 
     @pytest.mark.parametrize(
         ('recorded', 'expected'),
@@ -363,8 +367,10 @@ class TestHeldCommandSuggestsTheFileLane:
             (None, None),
         ],
     )
-    def test_rerun_carries_the_recorded_group_unchanged(self, recorded, expected):
-        row = {'server': {'id': 'srv-1'}, 'groupname': recorded}
+    def test_rerun_carries_the_recorded_group_unchanged(
+        self, recorded: str | None, expected: str | None
+    ):
+        row: dict[str, JsonValue] = {'server': {'id': 'srv-1'}, 'groupname': recorded}
         coordinates = _rerun_coordinates(row)
         assert coordinates.get('groupname') == expected
         assert ('groupname' in coordinates) is (expected is not None)
@@ -407,7 +413,7 @@ class TestHeldCommandSuggestsTheFileLane:
                 timeout=10,
             )
 
-        assert result['execute_file_suggestion']['arguments'] == {
+        assert json_object(result['execute_file_suggestion'])['arguments'] == {
             'server_id': VALID_SERVER_ID,
             'path': '/opt/deploy.sh',
             'interpreter': '/bin/bash',
@@ -455,8 +461,8 @@ class TestHeldCommandSuggestsTheFileLane:
                 timeout=10,
             )
 
-        arguments = result['execute_file_suggestion']['arguments']
-        assert arguments['work_session_id'] == work_session_id
+        arguments = json_object(result['execute_file_suggestion'])['arguments']
+        assert json_object(arguments)['work_session_id'] == work_session_id
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -483,7 +489,7 @@ class TestHeldCommandSuggestsTheFileLane:
 
         assert result['status'] == 'pending_approval'
         assert 'execute_file_suggestion' not in result
-        assert 'read_from_server=true' in result['message']
+        assert 'read_from_server=true' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_a_run_fed_stdin_gets_no_script_body_hint(
@@ -496,7 +502,7 @@ class TestHeldCommandSuggestsTheFileLane:
 
         assert result['status'] == 'pending_approval'
         assert 'script_body_suggestion' not in result
-        assert 'write_file=true' not in result['message']
+        assert 'write_file=true' not in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_check_command_status_carries_the_script_body_hint(
@@ -515,7 +521,7 @@ class TestHeldCommandSuggestsTheFileLane:
 
         assert result['status'] == 'pending_approval'
         assert result['script_body_suggestion'] == {'signal': 'embedded_script'}
-        assert 'write_file=true' in result['message']
+        assert 'write_file=true' in json_string(result['message'])
 
 
 _OTHER_SERVER_ID = '550e8400-e29b-41d4-a716-446655440002'
@@ -557,19 +563,23 @@ class TestUseFileExecutionRefusal:
         assert result['status'] == 'error'
         assert result['error_code'] == 'use_file_execution'
         assert result['command_id'] == 'cmd-uf1'
-        assert result['message'].startswith('Run this script as a file instead.')
+        assert json_string(result['message']).startswith(
+            'Run this script as a file instead.'
+        )
         assert result['rejection_cause'] == 'use_file_execution'
         assert result['rejection_gate'] == 'approval'
-        assert 'execute_file' in result['rejection_hint']
-        assert result['rejection_hint'] not in result['message']
+        assert 'execute_file' in json_string(result['rejection_hint'])
+        assert json_string(result['rejection_hint']) not in json_string(
+            result['message']
+        )
         next_action = result['next_action']
-        assert 'execute_file' in next_action
-        assert 'write_file=true' in next_action
-        assert f'server_id={VALID_SERVER_ID}' in next_action
-        assert 'username=deploy' in next_action
-        assert 'interpreter' in next_action
+        assert 'execute_file' in json_string(next_action)
+        assert 'write_file=true' in json_string(next_action)
+        assert f'server_id={VALID_SERVER_ID}' in json_string(next_action)
+        assert 'username=deploy' in json_string(next_action)
+        assert 'interpreter' in json_string(next_action)
         # A single-server call has no fleet batch to warn about.
-        assert 'original target set' not in next_action
+        assert 'original target set' not in json_string(next_action)
 
     @pytest.mark.asyncio
     async def test_refusal_is_read_ahead_of_the_status(
@@ -617,9 +627,9 @@ class TestUseFileExecutionRefusal:
             )
 
         next_action = result['next_action']
-        assert 'groupname=ops' in next_action
-        assert 'work_session_id=ws-uuid-abcd' in next_action
-        assert next_action.count('no stdin') == 1
+        assert 'groupname=ops' in json_string(next_action)
+        assert 'work_session_id=ws-uuid-abcd' in json_string(next_action)
+        assert json_string(next_action).count('no stdin') == 1
 
     @pytest.mark.asyncio
     async def test_stdin_flagged_from_the_call_when_the_row_omits_data(
@@ -642,7 +652,7 @@ class TestUseFileExecutionRefusal:
             )
 
         assert result['error_code'] == 'use_file_execution'
-        assert result['next_action'].count('no stdin') == 1
+        assert json_string(result['next_action']).count('no stdin') == 1
 
     @pytest.mark.asyncio
     async def test_other_rejection_keeps_generic_error(
@@ -688,7 +698,7 @@ class TestUseFileExecutionRefusal:
             )
 
         assert result['error_code'] == 'use_file_execution'
-        assert 'execute_file' in result['message']
+        assert 'execute_file' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_state_command_purpose_surfaces_refusal(
@@ -710,7 +720,7 @@ class TestUseFileExecutionRefusal:
 
         assert result['error_code'] == 'use_file_execution'
         # The server comes off the polled row when the caller has none.
-        assert f'server_id={VALID_SERVER_ID}' in result['next_action']
+        assert f'server_id={VALID_SERVER_ID}' in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     async def test_state_command_purpose_flags_stdin_from_the_row(
@@ -729,7 +739,7 @@ class TestUseFileExecutionRefusal:
             )
 
         assert result['error_code'] == 'use_file_execution'
-        assert result['next_action'].count('no stdin') == 1
+        assert json_string(result['next_action']).count('no stdin') == 1
 
     @pytest.mark.asyncio
     async def test_list_commands_marks_only_refused_servers(
@@ -749,12 +759,16 @@ class TestUseFileExecutionRefusal:
 
         result = await list_commands(workspace='testworkspace', region='ap1')
 
-        refused, ran = result['data']['results']
-        assert refused['error_code'] == 'use_file_execution'
-        assert f'server_id={VALID_SERVER_ID}' in refused['next_action']
-        assert 'do not resubmit the original target set' in refused['next_action']
-        assert 'error_code' not in ran
-        assert 'next_action' not in ran
+        refused, ran = json_array(json_object(result['data'])['results'])
+        assert json_object(refused)['error_code'] == 'use_file_execution'
+        assert f'server_id={VALID_SERVER_ID}' in json_string(
+            json_object(refused)['next_action']
+        )
+        assert 'do not resubmit the original target set' in json_string(
+            json_object(refused)['next_action']
+        )
+        assert 'error_code' not in json_container(ran)
+        assert 'next_action' not in json_container(ran)
 
     @pytest.mark.asyncio
     async def test_list_commands_flags_stdin_from_the_row(
@@ -766,8 +780,8 @@ class TestUseFileExecutionRefusal:
 
         result = await list_commands(workspace='testworkspace', region='ap1')
 
-        (refused,) = result['data']['results']
-        assert refused['next_action'].count('no stdin') == 1
+        (refused,) = json_array(json_object(result['data'])['results'])
+        assert json_string(json_object(refused)['next_action']).count('no stdin') == 1
 
     @pytest.mark.asyncio
     async def test_tool_descriptions_name_the_refusal(self):

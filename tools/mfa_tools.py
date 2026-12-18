@@ -45,7 +45,7 @@ _LINK_SHOWN = (
 _NO_LINK = 'Failed to get the MFA link'
 
 # The SDK forbids a CallToolResult union; the metadata keeps the dict output schema.
-MFAToolResult = Annotated[CallToolResult, ToolResponse]
+MFAToolResult = Annotated[CallToolResult, dict[str, object]]
 
 mcp.add_resource(
     TextResource(
@@ -110,12 +110,12 @@ async def show_mfa(workspace: str, region: str = '', **kwargs: str) -> MFAToolRe
             meta: dict[str, object] = {MFA_LINK_META_KEY: {'mfa_url': url}}
             if apps == 'declared':
                 return _tool_result(
-                    {'status': 'mfa_link_shown', 'message': _LINK_SHOWN, **ids}, meta
+                    {**ids, 'status': 'mfa_link_shown', 'message': _LINK_SHOWN}, meta
                 )
             message = lead(outcome, names_show_mfa=False) + _RETRY
             # unknown: a pre-2026-07-28 host declares nothing yet may render the panel.
             return _tool_result(
-                {'status': 'mfa_required', 'mfa_url': url, 'message': message, **ids},
+                {**ids, 'status': 'mfa_required', 'mfa_url': url, 'message': message},
                 meta if apps == 'unknown' else None,
             )
 

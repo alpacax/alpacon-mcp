@@ -10,7 +10,7 @@ import shutil
 from collections.abc import AsyncIterator
 from http import HTTPStatus
 from pathlib import Path
-from typing import Annotated, NamedTuple
+from typing import Annotated, BinaryIO, NamedTuple, cast
 
 import httpx
 import pybase64
@@ -152,7 +152,7 @@ async def _ensure_parent_dir(local_path: str) -> None:
 async def _save_stream(response: httpx.Response, local_path: str) -> int:
     """Write the body to `local_path`, return bytes written; failure deletes it."""
     try:
-        dest_file = await asyncio.to_thread(open, local_path, 'wb')
+        dest_file = cast(BinaryIO, await asyncio.to_thread(open, local_path, 'wb'))
     except OSError as e:
         raise _LocalSaveError(str(e)) from e
     file_size = 0
@@ -179,7 +179,7 @@ async def _save_stream(response: httpx.Response, local_path: str) -> int:
 
 async def _aiter_file(path: str, chunk_size: int = _CHUNK_SIZE) -> AsyncIterator[bytes]:
     """Yield file chunks for streaming uploads. Single-shot: not replayable on retry."""
-    src_file = await asyncio.to_thread(open, path, 'rb')
+    src_file = cast(BinaryIO, await asyncio.to_thread(open, path, 'rb'))
     try:
         while chunk := await asyncio.to_thread(src_file.read, chunk_size):
             yield chunk
@@ -249,7 +249,7 @@ def _download_stalled(
     region: str,
     remote: bool,
     rendering: RefusalRendering = DEFAULT_REFUSAL_RENDERING,
-) -> ToolErrorResponse:
+) -> ToolResponse:
     file_id = download.file_id
     match outcome:
         case Refused(response):
@@ -284,7 +284,7 @@ def _download_stalled(
 
 async def _download_ready(
     download: _HostDownload, *, region: str, workspace: str, token: str, remote: bool
-) -> ToolErrorResponse | None:
+) -> ToolResponse | None:
     """None once the server reports the file is behind the presigned URL."""
     deadline = deadline_after(_DOWNLOAD_TIMEOUT)
     command = await await_command_handled(
@@ -1037,7 +1037,7 @@ async def webftp_bulk_upload(
 
     return success_response(
         message=f'Bulk upload completed: {successful}/{len(local_file_paths)} files',
-        data=upload_results,
+        data=[dict(result) for result in upload_results],
         server_id=server_id,
         remote_directory=remote_directory,
         total_files=len(local_file_paths),
@@ -1086,7 +1086,7 @@ async def webftp_bulk_download(
             if os.path.dirname(path) != base_dir:
                 return error_response(
                     'All remote_paths must share the same parent directory',
-                    remote_paths=remote_paths,
+                    remote_paths=list(remote_paths),
                 )
 
     download_data: dict[str, object] = {
@@ -1133,7 +1133,7 @@ async def webftp_bulk_download(
             message=f'Bulk download completed: {len(remote_paths)} items saved as ZIP',
             data=result,
             server_id=server_id,
-            remote_paths=remote_paths,
+            remote_paths=list(remote_paths),
             local_file_path=local_file_path,
             file_size=file_size,
             download_url=download_url,
@@ -1145,7 +1145,7 @@ async def webftp_bulk_download(
             message='Bulk download request created (file processing in progress)',
             data=result,
             server_id=server_id,
-            remote_paths=remote_paths,
+            remote_paths=list(remote_paths),
             region=region,
             workspace=workspace,
         )

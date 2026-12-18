@@ -20,6 +20,7 @@ from tests.conftest import (
     published_rule,
     tool_descriptions,
 )
+from tests.json_assertions import json_array, json_object, json_string
 from tools.webftp_tools import (
     _MAX_UPLOAD_CONTENT_BYTES,
     _STATUS_ERROR,
@@ -188,7 +189,7 @@ class TestWebFtpSessionCreate:
         )
 
         assert result['status'] == _STATUS_ERROR
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.post.assert_not_called()
 
 
@@ -220,7 +221,7 @@ class TestWebFtpSessionsList:
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
         assert result['server_id'] is None
-        assert result['data']['count'] == 2
+        assert json_object(result['data'])['count'] == 2
 
         # Verify HTTP client was called correctly
         mock_http_client.get.assert_called_once_with(
@@ -260,7 +261,7 @@ class TestWebFtpSessionsList:
         result = await webftp_sessions_list(workspace='testworkspace')
 
         assert result['status'] == _STATUS_ERROR
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
     @pytest.mark.asyncio
@@ -274,7 +275,7 @@ class TestWebFtpSessionsList:
         result = await webftp_sessions_list(workspace='testworkspace', region='ap1')
 
         assert result['status'] == _STATUS_ERROR
-        assert 'Permission denied' in result['message']
+        assert 'Permission denied' in json_string(result['message'])
 
 
 class TestWebFtpUploadFile:
@@ -318,7 +319,9 @@ class TestWebFtpUploadFile:
                 )
 
                 assert result['status'] == 'success'
-                assert 'uploaded successfully and processed' in result['message']
+                assert 'uploaded successfully and processed' in json_string(
+                    result['message']
+                )
                 assert result['server_id'] == VALID_SERVER_ID
                 assert result['local_file_path'] == '/local/test.txt'
                 assert result['remote_file_path'] == '/remote/test.txt'
@@ -362,7 +365,7 @@ class TestWebFtpUploadFile:
             )
 
         assert result['status'] == 'error'
-        assert 'uploaded_file:upload' in result['message']
+        assert 'uploaded_file:upload' in json_string(result['message'])
         assert result['upload_id'] == 'upload-123'
         mock_http_client.get.assert_not_called()
 
@@ -381,7 +384,7 @@ class TestWebFtpUploadFile:
             )
 
             assert result['status'] == _STATUS_ERROR
-            assert 'Local file not found' in result['message']
+            assert 'Local file not found' in json_string(result['message'])
             mock_http_client.post.assert_not_called()
 
     @pytest.mark.asyncio
@@ -410,7 +413,7 @@ class TestWebFtpUploadFile:
             )
 
             assert result['status'] == _STATUS_ERROR
-            assert 'Failed to upload to S3' in result['message']
+            assert 'Failed to upload to S3' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_upload_file_no_token(self, mock_http_client, mock_token_manager):
@@ -424,7 +427,7 @@ class TestWebFtpUploadFile:
         )
 
         assert result['status'] == _STATUS_ERROR
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
 
 class TestWebFtpDownloadFile:
@@ -780,7 +783,7 @@ class TestWebFtpDownloadFile:
         )
 
         assert result['status'] == _STATUS_ERROR
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
 
 class TestWebFtpUploadsList:
@@ -810,7 +813,7 @@ class TestWebFtpUploadsList:
         assert result['status'] == 'success'
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
-        assert result['data']['count'] == 2
+        assert json_object(result['data'])['count'] == 2
 
         # Verify HTTP client was called correctly
         mock_http_client.get.assert_called_once_with(
@@ -848,7 +851,7 @@ class TestWebFtpUploadsList:
         result = await webftp_uploads_list(workspace='testworkspace')
 
         assert result['status'] == _STATUS_ERROR
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
 
@@ -879,7 +882,7 @@ class TestWebFtpDownloadsList:
         assert result['status'] == 'success'
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
-        assert result['data']['count'] == 2
+        assert json_object(result['data'])['count'] == 2
 
         # Verify HTTP client was called correctly
         mock_http_client.get.assert_called_once_with(
@@ -917,7 +920,7 @@ class TestWebFtpDownloadsList:
         result = await webftp_downloads_list(workspace='testworkspace')
 
         assert result['status'] == _STATUS_ERROR
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
 
@@ -1022,7 +1025,7 @@ class TestWebFtpCheckStatus:
         )
 
         assert result['status'] == _STATUS_ERROR
-        assert 'Invalid transfer_type' in result['message']
+        assert 'Invalid transfer_type' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
     @pytest.mark.asyncio
@@ -1041,7 +1044,7 @@ class TestWebFtpCheckStatus:
         )
 
         assert result['status'] == _STATUS_ERROR
-        assert 'File not found' in result['message']
+        assert 'File not found' in json_string(result['message'])
 
 
 class TestWebFtpBulkUpload:
@@ -1086,7 +1089,9 @@ class TestWebFtpBulkUpload:
         assert result['status'] == 'success'
         assert result['successful_count'] == 3
         assert result['failed_count'] == 0
-        assert all(r['status'] == 'uploaded' for r in result['data'])
+        assert all(
+            json_object(r)['status'] == 'uploaded' for r in json_array(result['data'])
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -1139,7 +1144,7 @@ class TestWebFtpBulkUpload:
             )
 
         assert result['status'] == 'error'
-        assert 'JSON object' in result['message']
+        assert 'JSON object' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_bulk_upload_slot_with_a_non_string_id_is_an_error(
@@ -1159,7 +1164,7 @@ class TestWebFtpBulkUpload:
             )
 
         assert result['status'] == 'error'
-        assert '0.id: ' in result['message']
+        assert '0.id: ' in json_string(result['message'])
         httpx_cls.assert_not_called()
 
     @pytest.mark.asyncio
@@ -1191,7 +1196,7 @@ class TestWebFtpBulkUpload:
 
         assert result['successful_count'] == 2
         assert result['failed_count'] == 1
-        statuses = [r['status'] for r in result['data']]
+        statuses = [json_object(r)['status'] for r in json_array(result['data'])]
         assert statuses.count('uploaded') == 2
         assert statuses.count('failed') == 1
 
@@ -1283,9 +1288,9 @@ class TestWebFtpBulkUpload:
             )
 
         data = result['data']
-        assert data[1]['status'] == _STATUS_ERROR
-        assert data[1]['file'] == 'b.txt'
-        assert 'boom' in data[1]['message']
+        assert json_object(json_array(data)[1])['status'] == _STATUS_ERROR
+        assert json_object(json_array(data)[1])['file'] == 'b.txt'
+        assert 'boom' in json_string(json_object(json_array(data)[1])['message'])
         assert result['successful_count'] == 2
         assert result['failed_count'] == 1
 
@@ -1328,7 +1333,7 @@ class TestWebFtpBulkUpload:
         )
 
         assert result['status'] == _STATUS_ERROR
-        assert 'must not be empty' in result['message']
+        assert 'must not be empty' in json_string(result['message'])
         mock_http_client.post.assert_not_called()
 
     @pytest.mark.asyncio
@@ -1391,7 +1396,7 @@ class TestWebFtpBulkDownload:
             )
 
         assert result['status'] == _STATUS_ERROR
-        assert 'Failed to download from S3' in result['message']
+        assert 'Failed to download from S3' in json_string(result['message'])
         assert result['download_url'] == 'https://s3.example.com/zip'
 
     @pytest.mark.asyncio
@@ -1414,7 +1419,7 @@ class TestWebFtpBulkDownload:
             )
 
         assert result['status'] == _STATUS_ERROR
-        assert 'Failed to save file locally' in result['message']
+        assert 'Failed to save file locally' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_save_stream_unlinks_partial_file_on_error(self):
@@ -1451,7 +1456,7 @@ class TestWebFtpBulkDownload:
         )
 
         assert result['status'] == _STATUS_ERROR
-        assert 'must not be empty' in result['message']
+        assert 'must not be empty' in json_string(result['message'])
         mock_http_client.post.assert_not_called()
 
     @pytest.mark.asyncio
@@ -1468,7 +1473,7 @@ class TestWebFtpBulkDownload:
         )
 
         assert result['status'] == _STATUS_ERROR
-        assert 'same parent directory' in result['message']
+        assert 'same parent directory' in json_string(result['message'])
         mock_http_client.post.assert_not_called()
 
     @pytest.mark.asyncio
@@ -1487,7 +1492,7 @@ class TestWebFtpBulkDownload:
         )
 
         assert result['status'] == 'success'
-        assert 'processing in progress' in result['message']
+        assert 'processing in progress' in json_string(result['message'])
 
 
 class TestUploadContent:
@@ -1530,7 +1535,7 @@ class TestUploadContent:
         )
 
         assert result['status'] == 'error'
-        assert 'uploaded_file:upload' in result['message']
+        assert 'uploaded_file:upload' in json_string(result['message'])
         assert result['upload_id'] == 'upload-9'
         mock_httpx.put.assert_not_called()
         mock_http_client.get.assert_not_called()
@@ -1653,7 +1658,7 @@ class TestUploadContent:
 
         assert result['status'] == 'error'
         assert result['code'] == 'invalid_content'
-        assert result['message'].startswith('Invalid base64 content: ')
+        assert json_string(result['message']).startswith('Invalid base64 content: ')
         mock_http_client.post.assert_not_called()
         mock_httpx.put.assert_not_called()
 
@@ -1741,8 +1746,8 @@ class TestRemoteModeUnsupported:
                 region='ap1',
             )
         assert result['status'] == 'error'
-        assert 'remote mode' in result['message']
-        assert 'webftp_upload_content' in result['message']
+        assert 'remote mode' in json_string(result['message'])
+        assert 'webftp_upload_content' in json_string(result['message'])
         assert result.get('code') == 'remote_mode_unsupported'
         mock_http_client.post.assert_not_called()
 
@@ -1758,7 +1763,7 @@ class TestRemoteModeUnsupported:
                 region='ap1',
             )
         assert result['status'] == 'error'
-        assert 'remote mode' in result['message']
+        assert 'remote mode' in json_string(result['message'])
         assert result.get('code') == 'remote_mode_unsupported'
         mock_http_client.post.assert_not_called()
 
@@ -1776,7 +1781,7 @@ class TestRemoteModeUnsupported:
                 region='ap1',
             )
         assert result['status'] == 'error'
-        assert 'remote mode' in result['message']
+        assert 'remote mode' in json_string(result['message'])
         assert result.get('code') == 'remote_mode_unsupported'
         mock_http_client.post.assert_not_called()
 
@@ -2275,7 +2280,7 @@ class TestNonObjectResponseBodies:
             )
 
         assert result['status'] == 'error'
-        assert 'id: ' in result['message']
+        assert 'id: ' in json_string(result['message'])
         mock_upload.assert_not_called()
 
     @pytest.mark.asyncio
@@ -2398,7 +2403,7 @@ class TestNonObjectResponseBodies:
         )
 
         assert result['status'] == 'error'
-        assert 'success: ' in result['message']
+        assert 'success: ' in json_string(result['message'])
 
 
 @pytest.mark.asyncio

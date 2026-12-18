@@ -1,9 +1,10 @@
 """Type aliases shared across modules; importing it has no side effects."""
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import Annotated, Any
+from typing import Annotated, Literal
 
 from pydantic import Field
+from typing_extensions import ReadOnly, TypedDict
 
 # Every value response.json() can produce; AlpaconHTTPClient methods return it.
 type JsonValue = (
@@ -52,10 +53,23 @@ type RequestBody = Mapping[str, object]  # a JSON request body
 
 type ApiMethod = Callable[..., Awaitable[JsonValue]]  # a bound AlpaconHTTPClient method
 
-# What a tool returns, whatever its status; a TypedDict once mypy supports PEP 728
-# extra_items, since the response helpers merge caller-chosen **kwargs into it.
-ToolResponse = dict[str, Any]  # not object: callers index it without narrowing
+type ToolStatus = Literal[
+    'authorization_required',
+    'error',
+    'mfa_link_shown',
+    'mfa_required',
+    'pending_approval',
+    'purpose_required',
+    'success',
+]
 
-# The {'status': 'error', ...} ToolResponse; the decorator can return it for any tool.
-ToolErrorResponse = dict[str, Any]
+
+class ToolResponse(TypedDict, extra_items=JsonValue):
+    status: ReadOnly[ToolStatus]
+
+
+class ToolErrorResponse(ToolResponse, extra_items=JsonValue):
+    status: Literal['error']
+
+
 type ToolResult[R] = R | ToolErrorResponse

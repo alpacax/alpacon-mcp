@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from tests.conftest import HTTP_ERROR_ENVELOPE, http_client_fixture, published_rule
+from tests.json_assertions import json_container, json_object, json_string
 from tools.system_info_tools import (
     get_disk_info,
     get_network_interfaces,
@@ -70,7 +71,7 @@ class TestGetSystemInfo:
         result = await get_system_info(server_id=SERVER_ID, workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
     @pytest.mark.asyncio
@@ -86,7 +87,7 @@ class TestGetSystemInfo:
         )
 
         assert result['status'] == 'error'
-        assert result['message'].startswith('Failed to ')
+        assert json_string(result['message']).startswith('Failed to ')
         assert result['status_code'] == HTTPStatus.NOT_FOUND
         assert result['server_id'] == SERVER_ID
         assert result['region'] == 'ap1'
@@ -119,8 +120,8 @@ class TestGetOsVersion:
         assert result['server_id'] == SERVER_ID
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
-        assert result['data']['name'] == 'Ubuntu'
-        assert result['data']['version'] == '20.04.2 LTS'
+        assert json_object(result['data'])['name'] == 'Ubuntu'
+        assert json_object(result['data'])['version'] == '20.04.2 LTS'
 
         # Verify HTTP client was called correctly
         mock_http_client.get.assert_called_once_with(
@@ -138,7 +139,7 @@ class TestGetOsVersion:
         result = await get_os_version(server_id=SERVER_ID, workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
 
 class TestListSystemUsers:
@@ -189,7 +190,7 @@ class TestListSystemUsers:
         assert result['login_enabled_only'] is True
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
-        assert result['data']['count'] == 3
+        assert json_object(result['data'])['count'] == 3
 
         # Verify HTTP client was called correctly
         mock_http_client.get.assert_called_once_with(
@@ -230,7 +231,7 @@ class TestListSystemUsers:
         result = await list_system_users(server_id=SERVER_ID, workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_list_users_error_envelope(
@@ -245,7 +246,7 @@ class TestListSystemUsers:
         )
 
         assert result['status'] == 'error'
-        assert result['message'].startswith('Failed to ')
+        assert json_string(result['message']).startswith('Failed to ')
         assert result['status_code'] == HTTPStatus.NOT_FOUND
         assert result['server_id'] == SERVER_ID
         assert 'data' not in result
@@ -277,7 +278,7 @@ class TestListSystemGroups:
         assert result['groupname_filter'] == 'docker'
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
-        assert result['data']['count'] == 4
+        assert json_object(result['data'])['count'] == 4
 
         # Verify HTTP client was called correctly
         mock_http_client.get.assert_called_once_with(
@@ -318,7 +319,7 @@ class TestListSystemGroups:
         )
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
 
 class TestListSystemPackages:
@@ -361,7 +362,7 @@ class TestListSystemPackages:
         assert result['limit'] == 50
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
-        assert result['data']['count'] == 2
+        assert json_object(result['data'])['count'] == 2
 
         # Verify HTTP client was called correctly
         mock_http_client.get.assert_called_once_with(
@@ -409,7 +410,7 @@ class TestListSystemPackages:
         )
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
 
 class TestGetNetworkInterfaces:
@@ -448,8 +449,8 @@ class TestGetNetworkInterfaces:
         assert result['server_id'] == SERVER_ID
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
-        assert 'interfaces' in result['data']
-        assert len(result['data']['interfaces']) == 2
+        assert 'interfaces' in json_container(result['data'])
+        assert len(json_container(json_object(result['data'])['interfaces'])) == 2
 
         # Verify HTTP client was called correctly
         mock_http_client.get.assert_called_once_with(
@@ -471,7 +472,7 @@ class TestGetNetworkInterfaces:
         )
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_network_interfaces_error_envelope(
@@ -486,7 +487,7 @@ class TestGetNetworkInterfaces:
         )
 
         assert result['status'] == 'error'
-        assert result['message'].startswith('Failed to ')
+        assert json_string(result['message']).startswith('Failed to ')
         assert result['status_code'] == HTTPStatus.NOT_FOUND
         assert result['server_id'] == SERVER_ID
         assert 'data' not in result
@@ -537,13 +538,13 @@ class TestGetDiskInfo:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['server_id'] == SERVER_ID
-        assert result['data']['region'] == 'ap1'
-        assert result['data']['workspace'] == 'testworkspace'
-        assert 'disks' in result['data']
-        assert 'partitions' in result['data']
-        assert result['data']['disks'] == disks_data
-        assert result['data']['partitions'] == partitions_data
+        assert json_object(result['data'])['server_id'] == SERVER_ID
+        assert json_object(result['data'])['region'] == 'ap1'
+        assert json_object(result['data'])['workspace'] == 'testworkspace'
+        assert 'disks' in json_container(result['data'])
+        assert 'partitions' in json_container(result['data'])
+        assert json_object(result['data'])['disks'] == disks_data
+        assert json_object(result['data'])['partitions'] == partitions_data
 
         # Verify both endpoints were called
         assert mock_http_client.get.call_count == 2
@@ -570,7 +571,7 @@ class TestGetDiskInfo:
         result = await get_disk_info(server_id=SERVER_ID, workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'Partitions service unavailable' in result['message']
+        assert 'Partitions service unavailable' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_disk_info_error_envelope(self, mock_http_client, mock_token_manager):
@@ -590,7 +591,7 @@ class TestGetDiskInfo:
 
         assert result['status'] == 'error'
         assert result['status_code'] == HTTP_ERROR_ENVELOPE['status_code']
-        assert result['message'].count('Failed') == 1
+        assert json_string(result['message']).count('Failed') == 1
 
     @pytest.mark.asyncio
     async def test_disk_info_no_token(self, mock_http_client, mock_token_manager):
@@ -599,7 +600,7 @@ class TestGetDiskInfo:
         result = await get_disk_info(server_id=SERVER_ID, workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
 
 class TestGetSystemTime:
@@ -624,8 +625,8 @@ class TestGetSystemTime:
         assert result['server_id'] == SERVER_ID
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
-        assert result['data']['current_time'] == '2024-01-01T12:00:00Z'
-        assert result['data']['timezone'] == 'UTC'
+        assert json_object(result['data'])['current_time'] == '2024-01-01T12:00:00Z'
+        assert json_object(result['data'])['timezone'] == 'UTC'
 
         # Verify HTTP client was called correctly
         mock_http_client.get.assert_called_once_with(
@@ -643,7 +644,7 @@ class TestGetSystemTime:
         result = await get_system_time(server_id=SERVER_ID, workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
 
 class TestGetServerOverview:
@@ -680,20 +681,26 @@ class TestGetServerOverview:
             )
 
             assert result['status'] == 'success'
-            assert result['data']['server_id'] == SERVER_ID
-            assert result['data']['region'] == 'ap1'
-            assert result['data']['workspace'] == 'testworkspace'
+            assert json_object(result['data'])['server_id'] == SERVER_ID
+            assert json_object(result['data'])['region'] == 'ap1'
+            assert json_object(result['data'])['workspace'] == 'testworkspace'
 
             # Verify all sections are present
-            assert 'system_info' in result['data']
-            assert 'os_version' in result['data']
-            assert 'system_time' in result['data']
-            assert 'network_interfaces' in result['data']
-            assert 'disk_info' in result['data']
+            assert 'system_info' in json_container(result['data'])
+            assert 'os_version' in json_container(result['data'])
+            assert 'system_time' in json_container(result['data'])
+            assert 'network_interfaces' in json_container(result['data'])
+            assert 'disk_info' in json_container(result['data'])
 
             # Verify data was populated correctly
-            assert result['data']['system_info']['hostname'] == 'web-server'
-            assert result['data']['os_version']['name'] == 'Ubuntu'
+            assert (
+                json_object(json_object(result['data'])['system_info'])['hostname']
+                == 'web-server'
+            )
+            assert (
+                json_object(json_object(result['data'])['os_version'])['name']
+                == 'Ubuntu'
+            )
 
             # Verify all functions were called
             mock_sys_info.assert_called_once()
@@ -723,14 +730,14 @@ class TestGetServerOverview:
             )
 
         assert result['status'] == 'success'
-        assert list(result['data']) == [
+        assert list(json_object(result['data'])) == [
             'server_id',
             'region',
             'workspace',
             *parts,
         ]
         for key in parts:
-            assert result['data'][key] == {'from': key}
+            assert json_object(result['data'])[key] == {'from': key}
 
     @pytest.mark.asyncio
     async def test_server_overview_partial_failure(
@@ -767,14 +774,26 @@ class TestGetServerOverview:
             assert result['status'] == 'success'
 
             # Successful functions should have data
-            assert result['data']['system_info']['hostname'] == 'web-server'
-            assert result['data']['network_interfaces']['interfaces'] == []
+            assert (
+                json_object(json_object(result['data'])['system_info'])['hostname']
+                == 'web-server'
+            )
+            assert (
+                json_object(json_object(result['data'])['network_interfaces'])[
+                    'interfaces'
+                ]
+                == []
+            )
 
             # Failed functions should have error information
-            assert 'error' in result['data']['os_version']
-            assert 'OS service unavailable' in result['data']['os_version']['error']
-            assert 'error' in result['data']['system_time']
-            assert 'Time service error' in result['data']['system_time']['error']
+            assert 'error' in json_container(json_object(result['data'])['os_version'])
+            assert 'OS service unavailable' in json_string(
+                json_object(json_object(result['data'])['os_version'])['error']
+            )
+            assert 'error' in json_container(json_object(result['data'])['system_time'])
+            assert 'Time service error' in json_string(
+                json_object(json_object(result['data'])['system_time'])['error']
+            )
 
     @pytest.mark.asyncio
     async def test_server_overview_exception(
@@ -796,8 +815,8 @@ class TestGetServerOverview:
             )
 
             assert result['status'] == 'error'
-            assert 'Failed in get_server_overview' in result['message']
-            assert 'Async processing failed' in result['message']
+            assert 'Failed in get_server_overview' in json_string(result['message'])
+            assert 'Async processing failed' in json_string(result['message'])
 
 
 class TestListSystemUsersParams:

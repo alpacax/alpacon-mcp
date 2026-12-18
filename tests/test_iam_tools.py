@@ -3,6 +3,7 @@
 import pytest
 
 from tests.conftest import HTTP_ERROR_ENVELOPE, http_client_fixture, published_rule
+from tests.json_assertions import json_container, json_object, json_string
 from tools.iam_tools import (
     add_iam_member,
     assign_application_system_users,
@@ -98,7 +99,7 @@ class TestIAMUsersManagement:
 
         assert result['status'] == 'success'
         assert result['data'] == sample_users_list
-        assert len(result['data']['results']) == 2
+        assert len(json_container(json_object(result['data'])['results'])) == 2
 
         mock_http_client.get.assert_called_once_with(
             region='ap1',
@@ -115,7 +116,7 @@ class TestIAMUsersManagement:
         result = await list_iam_users(workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
     @pytest.mark.asyncio
@@ -209,7 +210,7 @@ class TestIAMUsersManagement:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['first_name'] == 'Updated'
+        assert json_object(result['data'])['first_name'] == 'Updated'
 
         expected_data = {'first_name': 'Updated', 'is_active': True}
 
@@ -239,7 +240,7 @@ class TestIAMUsersManagement:
         result = await delete_iam_user(user_id=USER_ID, workspace='testworkspace')
 
         assert result['status'] == 'success'
-        assert result['data']['message'] == 'User deleted successfully'
+        assert json_object(result['data'])['message'] == 'User deleted successfully'
         assert result['user_id'] == USER_ID
 
         mock_http_client.delete.assert_called_once_with(
@@ -276,7 +277,7 @@ class TestIAMGroupsManagement:
 
         assert result['status'] == 'success'
         assert result['data'] == groups_data
-        assert len(result['data']['results']) == 3
+        assert len(json_container(json_object(result['data'])['results'])) == 3
 
         mock_http_client.get.assert_called_once_with(
             region='ap1',
@@ -311,7 +312,7 @@ class TestIAMGroupsManagement:
         result = await list_iam_groups(workspace='testworkspace', name=blank_name)
 
         assert result['status'] == 'error'
-        assert "'name'" in result['message']
+        assert "'name'" in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
     @pytest.mark.asyncio
@@ -372,7 +373,7 @@ class TestErrorHandling:
         )
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.post.assert_not_called()
 
 
@@ -581,7 +582,7 @@ class TestIAMMembershipManagement:
 
         assert result['status'] == 'success'
         assert result['data'] == memberships_data
-        assert len(result['data']['results']) == 2
+        assert len(json_container(json_object(result['data'])['results'])) == 2
 
         mock_http_client.get.assert_called_once_with(
             region='ap1',
@@ -812,7 +813,7 @@ class TestIAMApplicationManagement:
 
         assert result['status'] == 'success'
         assert result['data'] == apps_data
-        assert len(result['data']['results']) == 2
+        assert len(json_container(json_object(result['data'])['results'])) == 2
 
         mock_http_client.get.assert_called_once_with(
             region='ap1',
@@ -925,7 +926,7 @@ class TestIAMApplicationManagement:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['name'] == 'my-service-v2'
+        assert json_object(result['data'])['name'] == 'my-service-v2'
         assert result['app_id'] == APP_ID
 
         mock_http_client.patch.assert_called_once_with(

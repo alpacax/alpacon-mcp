@@ -1,6 +1,7 @@
 """Work Session pause guidance for command results."""
 
 from collections.abc import MutableMapping
+from typing import cast
 
 from tools.command.submission import _COMMAND_IN_PROGRESS, _CommandRecord
 from utils.common import (
@@ -10,7 +11,7 @@ from utils.common import (
 )
 from utils.decorators import validate_path_identifier
 from utils.http_client import http_client
-from utils.types import JsonValue
+from utils.types import JsonValue, ToolResponse
 
 
 async def _current_work_session(
@@ -64,7 +65,7 @@ def _work_session_status(session: JsonValue) -> str | None:
 
 
 async def _attach_work_session_pause(
-    response: MutableMapping[str, JsonValue],
+    response: MutableMapping[str, JsonValue] | ToolResponse,
     result: _CommandRecord,
     *,
     region: str,
@@ -110,11 +111,14 @@ async def _attach_work_session_pause(
                 'The Work Session has ended. Stop polling and tell the user; '
                 'do not resubmit a command against this session.'
             )
-            response.pop('requires_human_approval', None)
+            if 'requires_human_approval' in response:
+                del response['requires_human_approval']
             if response.get('status') == 'pending_approval':
-                response['status'] = 'success'
+                # This branch only updates pending responses, including raw command rows.
+                cast(MutableMapping[str, JsonValue], response)['status'] = 'success'
                 response['data'] = dict(result)
-                response.pop('category', None)
+                if 'category' in response:
+                    del response['category']
         elif status is None:
             response['next_action'] = (
                 'This command records a past Work Session pause. Check work_session_get '

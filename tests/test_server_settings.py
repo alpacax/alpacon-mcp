@@ -43,7 +43,10 @@ def test_round_is_bound_inside_the_request_state_boundary(remote_env):
     boundary = next(
         i for i, m in enumerate(middleware) if isinstance(m, RequestStateBoundary)
     )
-    assert boundary < middleware.index(bind_tool_call_round)
+    round_binding = next(
+        i for i, m in enumerate(middleware) if m is bind_tool_call_round
+    )
+    assert boundary < round_binding
 
 
 def _advertised_extensions(server_instance):

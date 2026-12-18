@@ -21,7 +21,7 @@ from utils.error_handler import ServedRegion
 from utils.http_client import http_client
 from utils.token_manager import TokenManager, get_token_manager
 from utils.tool_annotations import IDEMPOTENT_WRITE, READ_ONLY
-from utils.types import ToolErrorResponse, ToolResponse
+from utils.types import JsonValue, ToolErrorResponse, ToolResponse
 
 # Mirrors alpacon-server's AgentUpgradePolicy choices
 # (workspaces/api/agent_rollout.py); kept here rather than imported since this
@@ -134,9 +134,9 @@ def _validate_rollout_policy(policy: object) -> str | None:
 def _collect_workspaces_from_tokens(
     token_manager: TokenManager,
     target_region: str | None = None,
-) -> list[dict[str, object]]:
+) -> list[dict[str, JsonValue]]:
     """Workspace info dicts from token.json, limited to `target_region` when given."""
-    workspaces = []
+    workspaces: list[dict[str, JsonValue]] = []
     for region_key, region_data in token_manager.get_all_tokens().items():
         if target_region and region_key != target_region:
             continue
@@ -216,7 +216,7 @@ async def list_workspaces(
     if is_auth_enabled():
         token = kwargs['token']  # always set: the decorator rejected a missing one
         jwt_workspaces, unusable_entries = get_token_workspaces_with_dropped(token)
-        workspaces: list[dict[str, object]] = []
+        workspaces: list[dict[str, JsonValue]] = []
         for ws in jwt_workspaces:
             ws_name = ws.get('schema_name', '')
             ws_region = ws.get('region', '')
@@ -233,7 +233,7 @@ async def list_workspaces(
 
         return success_response(
             data={
-                'workspaces': workspaces,
+                'workspaces': list(workspaces),
                 'unusable_entries': unusable_entries,
                 'source': 'jwt',
                 'region': region or 'all',
@@ -247,7 +247,7 @@ async def list_workspaces(
 
     return success_response(
         data={
-            'workspaces': workspaces,
+            'workspaces': list(workspaces),
             'unusable_entries': 0,
             'source': 'token_file',
             'region': region or 'all',

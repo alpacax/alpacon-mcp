@@ -11,7 +11,7 @@ from utils.common import (
     exclude_none,
     pending_approval_response,
 )
-from utils.types import JsonValue
+from utils.types import JsonValue, ToolResponse
 
 # Non-interactive sudo denial codes, as they reach the command output via
 # alpacon_approval.c's [A-Z0-9_] sanitizer (UPPERCASE). Kept in sync with
@@ -290,7 +290,7 @@ def _held_approval(
 
 
 def _attach_sudo_denial(
-    target: MutableMapping[str, JsonValue],
+    target: MutableMapping[str, JsonValue] | ToolResponse,
     source: _CommandRecord | None = None,
     *,
     command_id: str | None = None,
@@ -322,9 +322,10 @@ def _attach_sudo_denial(
     # Only the category is disclosed—never the risk score or reasoning.
     sudo_denial = pending_approval_response(_SUDO_DENIAL_HINTS[code], category=code)
     if held:
-        sudo_denial.update(held)  # a lapsed hold replaces message and next_action
-    elif settled or unbound:
-        sudo_denial.update(message=settled or unbound, next_action=settled or unbound)
+        sudo_denial = {**sudo_denial, **held, 'status': 'pending_approval'}
+    elif message := settled or unbound:
+        sudo_denial['message'] = message
+        sudo_denial['next_action'] = message
     others = dict.fromkeys(
         c for c in human if c not in _SUDO_APPROVAL_CODES and c != code
     )
@@ -346,4 +347,4 @@ def _attach_sudo_denial(
             sudo_denial[key] = ' '.join([str(sudo_denial[key]), *notes])
     # A re-run is denied on a hard denial again, so it is the hint when present.
     target['sudo_hint'] = _SUDO_DENIAL_HINTS[hard] if hard else sudo_denial['message']
-    target['sudo_denial'] = sudo_denial
+    target['sudo_denial'] = dict(sudo_denial)

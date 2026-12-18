@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import pytest
 
 from tests.command_support import _GATE_ENVELOPE_NOT_ACTIVE, HTTP_CLIENT_MODULES
 from tests.conftest import http_client_fixture, tool_descriptions
+from tests.json_assertions import json_object, json_string
 from tools.command_tools import (
     execute_command,
     execute_command_multi_server,
@@ -106,7 +108,7 @@ async def run_refused(
     mock_http_client,
     session: dict[str, object] | None,
     work_session_id: str = SESSION_ID,
-    refusal: dict[str, object] = _GATE_ENVELOPE_NOT_ACTIVE,
+    refusal: Mapping[str, object] = _GATE_ENVELOPE_NOT_ACTIVE,
 ) -> ToolResponse:
     """Run a command the server refuses because ``session`` is not active yet."""
     mock_http_client.post.return_value = refusal
@@ -179,10 +181,12 @@ class TestCreate:
         assert result['admission_state'] == 'risk_band_pending'
         assert result['requires_human_approval'] is False
         assert result['approvable_by_agent'] is False
-        assert 'No approver has been asked yet' in result['message']
-        assert 'work_session_get' in result['next_action']
-        assert 'to change its rating' in result['next_action']
-        assert 'A human must approve' not in result['message'] + result['next_action']
+        assert 'No approver has been asked yet' in json_string(result['message'])
+        assert 'work_session_get' in json_string(result['next_action'])
+        assert 'to change its rating' in json_string(result['next_action'])
+        assert 'A human must approve' not in json_string(
+            result['message']
+        ) + json_string(result['next_action'])
 
     @pytest.mark.asyncio
     async def test_waiting_for_an_approver_keeps_the_approval_result(
@@ -195,7 +199,7 @@ class TestCreate:
         assert result['status'] == 'pending_approval'
         assert result['admission_state'] == 'approval_pending'
         assert result['requires_human_approval'] is True
-        assert 'pending human approval' in result['message']
+        assert 'pending human approval' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_waiting_for_an_approver_adds_only_the_state(
@@ -236,7 +240,7 @@ class TestCreate:
         assert result['data'] == body
         if body['status'] == 'pending':
             assert result['requires_human_approval'] is True
-            assert 'pending human approval' in result['message']
+            assert 'pending human approval' in json_string(result['message'])
 
 
 class TestGet:
@@ -259,8 +263,8 @@ class TestGet:
     ):
         result = await get(mock_http_client, recorded('waiting_for_rating'))
 
-        assert 'No approver has been asked yet' in result['next_action']
-        assert 'to change its rating' in result['next_action']
+        assert 'No approver has been asked yet' in json_string(result['next_action'])
+        assert 'to change its rating' in json_string(result['next_action'])
         assert result['requires_human_approval'] is False
 
     @pytest.mark.asyncio
@@ -270,8 +274,10 @@ class TestGet:
         result = await get(mock_http_client, recorded('rated_waiting_for_approver'))
 
         assert result['requires_human_approval'] is True
-        assert 'A human must approve this Work Session' in result['next_action']
-        assert 'retry' not in result['next_action']
+        assert 'A human must approve this Work Session' in json_string(
+            result['next_action']
+        )
+        assert 'retry' not in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     async def test_a_rule_rejection_returns_the_gate_and_the_next_step(
@@ -279,11 +285,14 @@ class TestGet:
     ):
         result = await get(mock_http_client, recorded('rejected_by_rule'))
 
-        assert result['data']['rejection_gate'] == 'approval'
-        assert result['data']['next_step'] == {'kind': 'stop'}
-        assert 'risk_level' not in result['data']['ai_suggestion']
-        assert result['next_action'].startswith('A workspace rule rejected')
-        assert 'Stop' in result['next_action']
+        data = json_object(result['data'])
+        assert data['rejection_gate'] == 'approval'
+        assert data['next_step'] == {'kind': 'stop'}
+        assert 'risk_level' not in json_object(data['ai_suggestion'])
+        assert json_string(result['next_action']).startswith(
+            'A workspace rule rejected'
+        )
+        assert 'Stop' in json_string(result['next_action'])
         assert 'requires_human_approval' not in result
 
     @pytest.mark.asyncio
@@ -300,7 +309,9 @@ class TestGet:
     ):
         result = await get(mock_http_client, recorded(scenario))
 
-        assert ('risk_level' in result['data']['ai_suggestion']) is rated
+        assert (
+            'risk_level' in json_object(json_object(result['data'])['ai_suggestion'])
+        ) is rated
         assert 'risk_level' not in result
 
     @pytest.mark.asyncio
@@ -330,7 +341,9 @@ class TestGet:
 
         assert result['admission_state'] == 'approved_by_person'
         assert result['requires_human_approval'] is True
-        assert result['next_action'].startswith('The Work Session is paused.')
+        assert json_string(result['next_action']).startswith(
+            'The Work Session is paused.'
+        )
 
 
 class TestUpdateAndList:
@@ -350,7 +363,7 @@ class TestUpdateAndList:
         assert result['status'] == 'success'
         assert result['admission_state'] == 'risk_band_pending'
         assert result['requires_human_approval'] is False
-        assert 'No approver has been asked yet' in result['next_action']
+        assert 'No approver has been asked yet' in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -378,7 +391,7 @@ class TestUpdateAndList:
         assert result['status'] == 'pending_approval'
         assert result['category'] == 'WORK_SESSION_MOD_PENDING'
         assert result['requires_human_approval'] is True
-        assert 'queued as a modification request' in result['message']
+        assert 'queued as a modification request' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_an_applied_edit_is_not_to_be_sent_again(
@@ -394,8 +407,8 @@ class TestUpdateAndList:
         )
 
         assert result['admission_state'] == 'approval_pending'
-        assert 'work_session_get' in result['next_action']
-        assert 'retry' not in result['next_action']
+        assert 'work_session_get' in json_string(result['next_action'])
+        assert 'retry' not in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     async def test_a_list_names_the_state_of_each_session(
@@ -461,7 +474,7 @@ class TestMalformedDecision:
         result = await create(mock_http_client, MALFORMED)
 
         assert result['status'] == 'success'
-        assert result['data']['id'] == SESSION_ID
+        assert json_object(result['data'])['id'] == SESSION_ID
 
     @pytest.mark.asyncio
     async def test_a_read_and_an_edit_succeed(
@@ -504,10 +517,12 @@ class TestRefusedWhileTheSessionWaits:
         assert result['category'] == 'WORK_SESSION_PENDING'
         assert result['admission_state'] == 'risk_band_pending'
         assert result['requires_human_approval'] is False
-        assert 'A human must approve' not in result['message'] + result['next_action']
-        assert 'no approver has been asked yet' in result['message']
-        assert 'to change its rating' in result['next_action']
-        assert 'retry' in result['next_action']
+        assert 'A human must approve' not in json_string(
+            result['message']
+        ) + json_string(result['next_action'])
+        assert 'no approver has been asked yet' in json_string(result['message'])
+        assert 'to change its rating' in json_string(result['next_action'])
+        assert 'retry' in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     async def test_a_command_refused_after_the_rating_asks_for_a_person(
@@ -520,8 +535,8 @@ class TestRefusedWhileTheSessionWaits:
 
         assert result['admission_state'] == 'approval_pending'
         assert result['requires_human_approval'] is True
-        assert 'A human must approve' in result['message']
-        assert 'A human must approve' in result['next_action']
+        assert 'A human must approve' in json_string(result['message'])
+        assert 'A human must approve' in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -542,7 +557,7 @@ class TestRefusedWhileTheSessionWaits:
 
         assert 'admission_state' not in result
         assert result['requires_human_approval'] is True
-        assert 'A human must approve' in result['message']
+        assert 'A human must approve' in json_string(result['message'])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -563,8 +578,10 @@ class TestRefusedWhileTheSessionWaits:
         assert result['code'] == 'work_session_not_active'
         assert 'category' not in result
         assert result['requires_human_approval'] is False
-        assert 'A human must approve' not in result['message'] + result['next_action']
-        assert 'retry' in result['next_action']
+        assert 'A human must approve' not in json_string(
+            result['message']
+        ) + json_string(result['next_action'])
+        assert 'retry' in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -586,9 +603,11 @@ class TestRefusedWhileTheSessionWaits:
         assert result['status'] == 'error'
         assert 'category' not in result
         assert result['requires_human_approval'] is False
-        assert 'A human must approve' not in result['message'] + result['next_action']
-        assert f'is {session["status"]}' in result['message']
-        assert result['next_action'].startswith('Stop')
+        assert 'A human must approve' not in json_string(
+            result['message']
+        ) + json_string(result['next_action'])
+        assert f'is {session["status"]}' in json_string(result['message'])
+        assert json_string(result['next_action']).startswith('Stop')
 
     @pytest.mark.asyncio
     async def test_a_session_paused_since_the_refusal_waits_for_a_person_to_resume(
@@ -600,8 +619,10 @@ class TestRefusedWhileTheSessionWaits:
 
         assert result['status'] == 'error'
         assert result['requires_human_approval'] is True
-        assert 'A human must approve' not in result['message'] + result['next_action']
-        assert 'Only a person can resume' in result['next_action']
+        assert 'A human must approve' not in json_string(
+            result['message']
+        ) + json_string(result['next_action'])
+        assert 'Only a person can resume' in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -632,10 +653,10 @@ class TestRefusedWhileTheSessionWaits:
             work_session_id=SESSION_ID,
         )
 
-        entries = result['deploy_shell_results']
+        entries = json_object(result['deploy_shell_results'])
         assert result['successful_count'] == 1
-        assert entries[accepted]['command_id'] == 'command-1'
-        assert entries[refused]['message']
+        assert json_object(entries[accepted])['command_id'] == 'command-1'
+        assert json_object(entries[refused])['message']
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -653,12 +674,13 @@ class TestRefusedWhileTheSessionWaits:
 
         with pytest.raises(type(required)):
             await _attach_refused_session_wait(
-                [work_session_gate_response('work_session_not_active')],
+                {None: work_session_gate_response('work_session_not_active')},
                 {
                     'workspace': 'testworkspace',
                     'region': 'ap1',
                     'work_session_id': SESSION_ID,
                 },
+                {},
             )
 
     @pytest.mark.asyncio
@@ -690,12 +712,19 @@ class TestRefusedWhileTheSessionWaits:
         mock_http_client.get.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_each_server_of_a_fleet_command_names_the_wait_from_one_read(
-        self, mock_http_client, mock_token_manager
+    @pytest.mark.parametrize(
+        ('scenario', 'state', 'status'),
+        [
+            ('waiting_for_rating', 'risk_band_pending', 'pending_approval'),
+            ('opened_by_rule_after_rating', 'opened_by_rule', 'error'),
+        ],
+    )
+    async def test_each_refused_server_uses_the_state_from_one_read(
+        self, mock_http_client, mock_token_manager, scenario, state, status
     ):
         servers = [SERVER_ID, '550e8400-e29b-41d4-a716-446655440002']
         mock_http_client.post.return_value = _GATE_ENVELOPE_NOT_ACTIVE
-        mock_http_client.get.return_value = recorded('waiting_for_rating')
+        mock_http_client.get.return_value = recorded(scenario)
 
         result = await execute_command_multi_server(
             server_ids=servers,
@@ -703,13 +732,16 @@ class TestRefusedWhileTheSessionWaits:
             workspace='testworkspace',
             region='ap1',
             work_session_id=SESSION_ID,
+            parallel=False,
         )
 
-        entries = result['deploy_shell_results']
-        assert [entries[s]['admission_state'] for s in servers] == [
-            'risk_band_pending',
-            'risk_band_pending',
-        ]
+        entries = json_object(result['deploy_shell_results'])
+        assert list(entries) == servers
+        for server in servers:
+            entry = json_object(entries[server])
+            assert entry['status'] == status
+            assert entry['admission_state'] == state
+            assert ('category' in entry) is (status == 'pending_approval')
         mock_http_client.get.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -757,7 +789,7 @@ class TestRefusedWhileTheSessionWaits:
         assert result['status'] == 'error'
         assert result['admission_state'] == state
         assert result['requires_human_approval'] is False
-        assert step in result['next_action']
+        assert step in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -787,7 +819,7 @@ class TestRefusedWhileTheSessionWaits:
             work_session_id=SESSION_ID,
         )
 
-        assert result['message'].startswith(
+        assert json_string(result['message']).startswith(
             'Could not write /opt/deploy.sh on the host, so nothing was submitted: '
             + explanation
         )

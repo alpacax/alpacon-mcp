@@ -36,7 +36,7 @@ Thank you for your interest in contributing to the Alpacon MCP server! This guid
    pre-commit install
    ```
 
-   ruff, mypy, and pre-commit live only in `.venv`, so activate it in every new shell. If you ran `uv tool install` under earlier instructions, undo it with `uv tool uninstall ruff pre-commit`—that copy sits outside `uv.lock`, so a shell without the venv active runs an unpinned version.
+   ruff, ty, and pre-commit live only in `.venv`, so activate it in every new shell. If you ran `uv tool install` under earlier instructions, undo it with `uv tool uninstall ruff pre-commit`—that copy sits outside `uv.lock`, so a shell without the venv active runs an unpinned version.
 
 3. **Configure Development Tokens**
    ```bash
@@ -60,7 +60,7 @@ Thank you for your interest in contributing to the Alpacon MCP server! This guid
    # Lint, formatting, and type check
    ruff check .
    ruff format --check .
-   mypy .
+   uv run ty check
    ```
 
 ## 📋 Development guidelines
@@ -70,11 +70,11 @@ Thank you for your interest in contributing to the Alpacon MCP server! This guid
 We use the following tools for code quality:
 
 - **ruff** for linting, import sorting, and formatting
-- **mypy** for type checking
+- **ty** for type checking
 
-Both run as pre-commit hooks, and CI runs `ruff check`, `ruff format --check`, `mypy`, and `pytest` under a coverage floor set in `.github/workflows/test.yml`, plus a non-blocking `pip-audit` of `uv.lock` on the Python 3.14 leg.
+Both run as pre-commit hooks, and CI runs `ruff check`, `ruff format --check`, `ty check`, and `pytest` under a coverage floor set in `.github/workflows/test.yml`, plus a non-blocking `pip-audit` of `uv.lock` on the Python 3.14 leg.
 
-`uv.lock` pins both versions, so `pre-commit autoupdate` has nothing to update. Upgrade one with `uv lock --upgrade-package ruff` and commit the lockfile.
+`uv.lock` pins both versions, so `pre-commit autoupdate` has nothing to update. Upgrade Ruff with `uv lock --upgrade-package ruff`. To upgrade ty, update its exact version in `pyproject.toml` and run `uv lock`.
 
 Keep imports at the top of the file. A function/method-local import needs a real reason—breaking a circular import, gating an optional/heavy dependency, or deferring for a documented ordering hazard—and a one-line comment stating that reason.
 
@@ -86,7 +86,7 @@ ruff format .
 ruff check .
 
 # Type checking
-mypy .
+uv run ty check
 
 # Or run all at once
 pre-commit run --all-files
