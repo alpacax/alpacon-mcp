@@ -14,7 +14,7 @@ from typing import NamedTuple
 import httpx
 
 from utils.logger import get_logger
-from utils.webftp_shapes import TransferRequest
+from utils.webftp_shapes import TransferRequest, TransferState
 
 logger = get_logger('webftp')
 _in_storage = ContextVar('webftp_storage', default=False)
@@ -40,6 +40,35 @@ for _name in (
 
 class StorageError(Exception):
     """A storage failure safe to include in a tool result."""
+
+
+class DownloadVerifier:
+    """Check the received bytes against each verified value supplied by status."""
+
+    def __init__(self, state: TransferState) -> None:
+        verified = state.get('integrity') == 'verified'
+        self._size = state.get('size') if verified else None
+        self._sha256 = state.get('sha256') if verified else None
+        self._digest = hashlib.sha256() if self._sha256 is not None else None
+
+    def exceeds_size(self, received: int) -> bool:
+        return self._size is not None and received > self._size
+
+    def update(self, chunk: bytes) -> None:
+        if self._digest is not None:
+            self._digest.update(chunk)
+
+    def mismatch(self, size: int, *, file_id: str, tool: str) -> str | None:
+        if self._size is not None and size != self._size:
+            field = 'size'
+        elif self._digest is not None and self._digest.hexdigest() != self._sha256:
+            field = 'SHA-256 digest'
+        else:
+            return None
+        return (
+            f'The downloaded bytes do not match the verified {field} for file {file_id}. '
+            f'Re-run {tool} with the same arguments to fetch and check the file again.'
+        )
 
 
 def storage_url(url: str) -> httpx.URL | None:

@@ -147,6 +147,130 @@ async def test_mint_after_settlement_with_isolated_get(
     assert 'X-Amz-' not in caplog.text
 
 
+_ABC_SHA256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+_VERIFIED_ABC = {**READY, 'size': 3, 'sha256': _ABC_SHA256}
+
+
+@pytest.mark.parametrize('kind', ['file', 'zip', 'script'])
+@pytest.mark.parametrize(
+    'state,accepted',
+    [
+        pytest.param(_VERIFIED_ABC, True, id='match'),
+        pytest.param({**READY, 'sha256': None}, False, id='size-only'),
+        pytest.param({**READY, 'size': None}, False, id='digest-only'),
+        pytest.param({**READY, 'size': 3}, False, id='same-length'),
+        pytest.param({**_VERIFIED_ABC, 'size': 4}, False, id='same-digest'),
+        pytest.param({**READY, 'size': None, 'sha256': None}, True, id='no-values'),
+        pytest.param({**READY, 'integrity': 'unverified'}, True, id='unverified'),
+        pytest.param(WIRE['released']['status'], True, id='legacy'),
+    ],
+)
+async def test_download_integrity(
+    wire_client, tmp_path, monkeypatch, kind, state, accepted
+):
+    def route(req):
+        if req.url.path.endswith('/status/'):
+            return httpx.Response(200, json=state)
+        if req.url.path.endswith('/download-link/'):
+            return httpx.Response(200, json={**MINT, 'url': SIGNED})
+        if req.url.host == WORKSPACE:
+            return httpx.Response(201, json=BRIDGE)
+        return httpx.Response(200, content=b'abc')
+
+    calls = wire_client(route)
+    monkeypatch.setattr(ftp, '_CHUNK_SIZE', 2)
+    dest = tmp_path / 'target'
+    original = b'original\x00\xff'
+    dest.write_bytes(original)
+    with (
+        patch('tools.command_tools._submit_file_execution', return_value={}) as submit,
+        patch(
+            'tools.command_tools._settle_submission', return_value={'status': 'success'}
+        ),
+    ):
+        if kind == 'script':
+            result = await execute_file(
+                **ARGS, path='/opt/script', read_from_server=True
+            )
+        elif kind == 'zip':
+            result = await ftp.webftp_bulk_download(
+                **ARGS, remote_paths=['/abc', '/other'], local_file_path=str(dest)
+            )
+        else:
+            result = await _download(dest)
+    assert [str(r.url) for r in calls if r.url.host != WORKSPACE] == [SIGNED]
+    assert list(tmp_path.iterdir()) == [dest]
+    assert dest.read_bytes() == (b'abc' if accepted and kind != 'script' else original)
+    if kind == 'script' and accepted:
+        assert submit.await_count == 1 and submit.call_args.kwargs['content'] == 'abc'
+    else:
+        submit.assert_not_called()
+    if accepted:
+        assert result['status'] == 'success'
+    else:
+        assert result['status'] == 'error'
+        assert result['error_code'] == 'webftp_checksum_mismatch'
+        assert result['file_id'] == FILE
+        tool = {
+            'file': 'webftp_download_file',
+            'zip': 'webftp_bulk_download',
+            'script': 'execute_file',
+        }[kind]
+        assert f'Re-run {tool}' in result['message']
+        assert FILE in result['message']
+        assert 'webftp_download_link' not in result['message']
+        assert SIGNED not in str(result)
+        if kind == 'script':
+            assert result['download_id'] == FILE
+        else:
+            assert result['code'] == 'download_failed'
+
+
+@pytest.mark.parametrize('verified', [True, False])
+async def test_stop_at_first_chunk_over_verified_size(
+    wire_client, tmp_path, monkeypatch, verified
+):
+    received = []
+
+    async def chunks():
+        for chunk in (b'ab', b'cd', b'ef'):
+            received.append(chunk)
+            yield chunk
+
+    def route(req):
+        if req.url.path.endswith('/status/'):
+            return httpx.Response(
+                200,
+                json={
+                    'success': True,
+                    'size': 2,
+                    'integrity': 'verified' if verified else 'unverified',
+                },
+            )
+        if req.url.path.endswith('/download-link/'):
+            return httpx.Response(200, json={**MINT, 'url': SIGNED})
+        if req.url.host == WORKSPACE:
+            return httpx.Response(201, json=BRIDGE)
+        return httpx.Response(200, content=chunks())
+
+    wire_client(route)
+    monkeypatch.setattr(ftp, '_CHUNK_SIZE', 2)
+    dest = tmp_path / 'target'
+    dest.write_bytes(b'original')
+    result = await _download(dest)
+    assert list(tmp_path.iterdir()) == [dest]
+    if verified:
+        assert received == [b'ab', b'cd']
+        assert dest.read_bytes() == b'original'
+        assert result['error_code'] == 'webftp_checksum_mismatch'
+        assert result['file_id'] == FILE
+        assert 'Re-run webftp_download_file' in result['message']
+    else:
+        assert received == [b'ab', b'cd', b'ef']
+        assert result['status'] == 'success'
+        assert dest.read_bytes() == b'abcdef'
+
+
 @pytest.mark.parametrize('legacy', WIRE['released']['downloadCreateResponses'])
 async def test_legacy_discovery(mock_token_manager, mock_http_client, tmp_path, legacy):
     mock_http_client.post.return_value = {'id': FILE, 'command': 'cmd', **legacy}
@@ -228,6 +352,13 @@ async def test_status_codes(
     else:
         assert result['error_code'] == failure['code']
         assert result['message'] == failure['message']
+
+
+async def test_upload_status_message(mock_http_client, mock_token_manager):
+    mock_http_client.get.return_value = {'success': False, 'message': SIGNED}
+    result = await ftp.webftp_check_status(FILE, 'upload', 'ws')
+    assert result['message'] == 'Upload failed'
+    assert result['data'] == {'success': False, 'message': None}
 
 
 @pytest.mark.parametrize(
@@ -771,11 +902,12 @@ async def test_withheld_upload_scope_sends_no_bytes(wire_client):
 
 
 @pytest.mark.parametrize('caller', ['zip', 'single', 'hosted', 'resume', 'script'])
+@pytest.mark.parametrize('initial', [RUNNING, {'success': None}, {}])
 async def test_command_completion_without_status_scope(
-    wire_client, caller, tmp_path, monkeypatch, fake_clock
+    wire_client, caller, tmp_path, monkeypatch, fake_clock, initial
 ):
     # The agent can have reported while verification runs.
-    commands = iter([{**RUNNING, 'handled_at': 'now'}, COMPLETED])
+    commands = iter([{**initial, 'handled_at': 'now'}, COMPLETED])
 
     def route(req):
         if req.url.path == BASE + 'status/':
@@ -869,7 +1001,16 @@ async def test_zip_mint_is_final_after_command(wire_client, tmp_path, status, co
 
 
 @pytest.mark.parametrize(
-    'case', ['failed', 'timeout', 'no_command', 'hidden', 'forbidden', 'status_only']
+    'case',
+    [
+        'failed',
+        'timeout',
+        'handled',
+        'no_command',
+        'hidden',
+        'forbidden',
+        'status_only',
+    ],
 )
 async def test_no_mint_without_completion(
     wire_client, case, tmp_path, fake_clock, monkeypatch
@@ -887,6 +1028,8 @@ async def test_no_mint_without_completion(
         if req.url.path == COMMAND:
             if case == 'hidden':
                 return httpx.Response(403, json=SCOPE_MISSING)
+            if case == 'handled':
+                return httpx.Response(200, json={'handled_at': 'now', 'success': None})
             return httpx.Response(200, json=RUNNING if case == 'timeout' else FAILED)
         return httpx.Response(201, json=CREATE if case == 'no_command' else BRIDGE)
 
@@ -896,7 +1039,7 @@ async def test_no_mint_without_completion(
     else:
         result = await _download(tmp_path / 'file')
     assert result['status'] == 'error' and result['file_id'] == FILE
-    if case in ('failed', 'timeout'):
+    if case in ('failed', 'timeout', 'handled'):
         assert result['code'] == (
             'download_failed' if case == 'failed' else 'download_timeout'
         )
@@ -908,6 +1051,7 @@ async def test_no_mint_without_completion(
         'hidden': 1,
         'failed': 1,
         'timeout': 2,
+        'handled': 2,
     }.get(case, 0)
     assert all(
         r.url.host == WORKSPACE and r.url.path != BASE + 'download-link/' for r in calls
@@ -935,7 +1079,7 @@ async def test_storage_sends_only_the_original_request(
             if req.url.path.endswith('/download-link/'):
                 return httpx.Response(200, json={**MINT, 'url': signed})
             if req.url.path.endswith('/status/'):
-                return httpx.Response(200, json=READY)
+                return httpx.Response(200, json=_VERIFIED_ABC)
             if req.url.path.endswith('/downloads/'):
                 return httpx.Response(201, json=BRIDGE)
             if req.url.path.endswith(('/uploads/', '/uploads/bulk/')):
@@ -1240,7 +1384,7 @@ async def test_bulk_upload_preserves_byte_count_and_sanitizes_message(
         )
     (row,) = result['data']
     assert row['size'] == expected
-    assert row['message'] == 'The storage request failed.'
+    assert row['message'] is None
     assert 'signature-518' not in str(result)
     assert row['status'] == 'uploaded' and row['success'] is True
 
@@ -1266,4 +1410,35 @@ async def test_local_upload_timeout_has_resolved_status_call(
         'webftp_check_status(file_id="up_1-x", transfer_type="upload", workspace="dev-team", region="us1")'
         in result['message']
     )
+    assert SIGNED not in str(result)
+
+
+async def test_bulk_upload_status_response(
+    mock_http_client, mock_token_manager, tmp_path
+):
+    ids = ['one', 'two', 'three']
+    paths = [tmp_path / name for name in ids]
+    for path in paths:
+        path.write_bytes(b'abc')
+    mock_http_client.post.side_effect = [
+        [{'id': name, 'upload_url': SIGNED} for name in ids],
+        {},
+    ]
+    mock_http_client.get.side_effect = [
+        WIRE['released']['status'],
+        {
+            'error': 'HTTP Error',
+            'status_code': 404,
+            'response': '{"code":"webftp_transfer_not_found"}',
+        },
+    ]
+    with patch.object(ftp, 'put_object', return_value=3):
+        result = await ftp.webftp_bulk_upload(
+            **ARGS, local_file_paths=list(map(str, paths)), remote_directory='/srv'
+        )
+    assert result['status_code'] == 404 and result['upload_id'] == 'two'
+    assert result['error_code'] == 'webftp_transfer_not_found'
+    assert [row['file_id'] for row in result['data']] == ids
+    assert result['data'][0]['success'] is True
+    assert all(row.get('success') is None for row in result['data'][1:])
     assert SIGNED not in str(result)

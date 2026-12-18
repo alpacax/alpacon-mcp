@@ -27,6 +27,7 @@ from utils.http_client import http_client
 from utils.types import ToolErrorResponse
 from utils.webftp_shapes import TRANSFER_REQUEST, UPLOAD_TRIGGER
 from utils.webftp_storage import (
+    DownloadVerifier,
     StorageError,
     declarations,
     storage_client,
@@ -254,18 +255,27 @@ async def _read_file_from_host(
     if isinstance(body, str):
         return _failed(body, download_id=download_id)
 
-    if not body:
-        return error_response(
-            f'{path} is empty on the host, so nothing was submitted: an empty '
-            'entrypoint has nothing to verify.',
-            error_code='file_exec_empty_content',
-        )
     if len(body) > FILE_CONTENT_MAX_BYTES:
         return error_response(
             f'{path} on the host is over the 64 KB (65536-byte) ceiling, so '
             'nothing was submitted. Split the script, or move bulk data out of '
             'the entrypoint into a file it reads.',
             error_code='file_exec_content_too_large',
+        )
+    verifier = DownloadVerifier(transfer)
+    verifier.update(body)
+    if reason := verifier.mismatch(len(body), file_id=download_id, tool='execute_file'):
+        return error_response(
+            prefix + reason,
+            error_code='webftp_checksum_mismatch',
+            file_id=download_id,
+            download_id=download_id,
+        )
+    if not body:
+        return error_response(
+            f'{path} is empty on the host, so nothing was submitted: an empty '
+            'entrypoint has nothing to verify.',
+            error_code='file_exec_empty_content',
         )
     try:
         return body.decode('utf-8')

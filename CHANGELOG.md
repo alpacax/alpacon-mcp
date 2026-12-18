@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Local WebFTP downloads, including ZIPs, and `execute_file` script reads now check each size or SHA-256 digest the server marks as verified (#566). On a mismatch, the client leaves the destination untouched or skips script submission and returns `webftp_checksum_mismatch`, the file ID and instructions to rerun the same tool to fetch and check the file again. Downloads without verified values work as before.
 - An agent that read `download_url` from an upload result now gets the file ID in `upload_id` instead (#566). `webftp_upload_file` and `webftp_upload_content` omit both `upload_url` and `download_url` and wait up to 60 seconds for completion when status is available. On `upload_timeout`, use the returned `webftp_check_status` call to check that ID before sending the file again.
 
 ### Removed

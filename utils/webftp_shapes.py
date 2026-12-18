@@ -61,7 +61,7 @@ def safe_reason(text: str | None) -> str | None:
     if text and re.search(
         r'https?://|x-amz-(signature|security-token|credential)', text, re.I
     ):
-        return 'The storage request failed.'
+        return None
     return text
 
 

@@ -836,6 +836,8 @@ Download a file or folder from a server. The tool waits for the transfer to succ
 - Local mode: streams to a temporary file beside `local_file_path`, then moves it into place. A failure leaves an existing destination untouched.
 - Hosted mode: returns `file_id`. Call `webftp_download_link` with that ID when ready to fetch.
 
+When status reports `integrity: "verified"`, the client checks the downloaded bytes against each available value (`size` and `sha256`). This applies to local files, folder and bulk ZIPs, and scripts read by `execute_file`. A mismatch leaves the destination untouched or stops script submission. The error includes `error_code: "webftp_checksum_mismatch"`, `file_id` and instructions to rerun the same tool to fetch and check the file again. The client skips this check when the server supplies no verified values.
+
 A failed transfer returns `download_failed` and the reason when available. On `download_timeout`, follow the returned `file_id` with `webftp_check_status`. Once `data.success` is true, call `webftp_download_link` with the same ID.
 
 When the server offers on-demand links, the client checks transfer status first. If the token lacks `downloaded_file:status`, the client waits for the transfer command to finish successfully before requesting a link. The token needs access to that command and `downloaded_file:download` to use this path. If the server reports `webftp_not_ready`, keep the `file_id` and request a link later. A refused request never leads to a fetch from a URL in history.

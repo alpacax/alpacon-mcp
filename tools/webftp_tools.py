@@ -72,6 +72,7 @@ from utils.webftp_shapes import (
     transfer_data,
 )
 from utils.webftp_storage import (
+    DownloadVerifier,
     StorageError,
     declarations,
     put_bytes,
@@ -143,9 +144,10 @@ async def _stream_s3_to_file(
     url: str,
     local_path: str,
     *,
+    verifier: DownloadVerifier,
     timeout: float | None = None,
 ) -> int:
-    """Stream a presigned S3 GET to a local file. Returns bytes written."""
+    """Stream the signed GET to a temporary file and return the byte count received."""
     await _ensure_parent_dir(local_path)
     try:
         async with (
@@ -155,7 +157,7 @@ async def _stream_s3_to_file(
             if response.status_code != HTTPStatus.OK:
                 await response.aread()
                 raise _S3DownloadError(storage_failure(response))
-            return await _save_stream(response, local_path)
+            return await _save_stream(response, local_path, verifier)
     except StorageError as e:
         raise _S3DownloadError(str(e)) from None
 
@@ -171,8 +173,10 @@ async def _ensure_parent_dir(local_path: str) -> None:
         raise _LocalSaveError(str(e)) from e
 
 
-async def _save_stream(response: httpx.Response, local_path: str) -> int:
-    """Write the body to `local_path`, return bytes written; failure deletes it."""
+async def _save_stream(
+    response: httpx.Response, local_path: str, verifier: DownloadVerifier
+) -> int:
+    """Return bytes received and discard partial files, including oversized ones."""
     try:
         dest_file = await asyncio.to_thread(open, local_path, 'wb')
     except OSError as e:
@@ -182,6 +186,9 @@ async def _save_stream(response: httpx.Response, local_path: str) -> int:
     try:
         async for chunk in response.aiter_bytes(chunk_size=_CHUNK_SIZE):
             file_size += len(chunk)
+            if verifier.exceeds_size(file_size):
+                return file_size
+            verifier.update(chunk)
             await asyncio.to_thread(dest_file.write, chunk)
         success = True
     except OSError as e:
@@ -369,12 +376,27 @@ async def _finish_download(
         )
         if not isinstance(link, FetchLink):
             return link
+        verifier = DownloadVerifier(state)
         try:
             file_size = await _stream_s3_to_file(
                 link.url,
                 part_path,
+                verifier=verifier,
                 timeout=_BULK_DOWNLOAD_TIMEOUT if remote_paths else _DOWNLOAD_TIMEOUT,
             )
+            if reason := verifier.mismatch(
+                file_size,
+                file_id=file_id,
+                tool='webftp_bulk_download'
+                if remote_paths is not None
+                else 'webftp_download_file',
+            ):
+                return error_response(
+                    reason,
+                    code='download_failed',
+                    error_code='webftp_checksum_mismatch',
+                    file_id=file_id,
+                )
             await asyncio.to_thread(_move_into_place, part_path, local_file_path)
         except _S3DownloadError as exc:
             return error_response(f'Failed to download from S3: {exc}', file_id=file_id)
@@ -1050,7 +1072,7 @@ async def webftp_bulk_upload(
                     or 'gate' in state
                     or state['status'] != 'error'
                 ):
-                    return state
+                    return {**state, 'data': upload_results}
                 row.update(state)
                 row['status'] = 'failed'
             else:

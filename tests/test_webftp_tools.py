@@ -39,7 +39,12 @@ from tools.webftp_tools import (
     webftp_upload_file,
     webftp_uploads_list,
 )
-from utils.webftp_storage import StorageError, UploadTarget, put_object
+from utils.webftp_storage import (
+    DownloadVerifier,
+    StorageError,
+    UploadTarget,
+    put_object,
+)
 
 mock_http_client = http_client_fixture('tools.webftp_tools')
 
@@ -444,12 +449,13 @@ class TestWebFtpDownloadFile:
     def _stream_writing(body=b'new bytes', log=None, seen=None):
         """Stand in for the S3 GET, writing ``body`` where the tool asks."""
 
-        async def _stream(url, path, *, timeout):
+        async def _stream(url, path, *, timeout, verifier):
             if log is not None:
                 log.append('GET ' + url)
             if seen is not None:
                 seen.update(timeout=timeout, mode=Path(path).stat().st_mode & 0o777)
             Path(path).write_bytes(body)
+            verifier.update(body)
             return len(body)
 
         return _stream
@@ -1503,7 +1509,9 @@ class TestWebFtpBulkDownload:
             patch('tools.webftp_tools.open', MagicMock(), create=True),
         ):
             with pytest.raises(RuntimeError, match='mid-stream failure'):
-                await _save_stream(response, '/tmp/partial.zip')
+                await _save_stream(
+                    response, '/tmp/partial.zip', DownloadVerifier({'success': True})
+                )
 
             mock_unlink.assert_called_once_with('/tmp/partial.zip')
 

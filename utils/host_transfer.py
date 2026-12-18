@@ -98,7 +98,12 @@ async def _poll[T](
 
 
 async def _read_command(
-    command_id: str, *, region: str, workspace: str, token: str | None
+    command_id: str,
+    *,
+    region: str,
+    workspace: str,
+    token: str | None,
+    require_success: bool = False,
 ) -> Refused | Failed | CommandHidden | _Pending | None:
     command = await http_client.get(
         region=region,
@@ -122,6 +127,8 @@ async def _read_command(
         return _PENDING
     if status == 'failed':
         return Failed(safe_reason(state.get('result')))
+    if require_success and state.get('success') is None:
+        return _PENDING
     if state.get('handled_at') is None and not (
         status == 'completed' and state.get('success') is True
     ):
@@ -141,12 +148,17 @@ async def await_command_handled(
     token: str | None,
     deadline: float,
     interval: float,
+    require_success: bool = False,
 ) -> Stalled | CommandHidden | None:
     """Wait until the host has handled command_id; None once it succeeded."""
 
     async def check() -> Stalled | CommandHidden | _Pending | None:
         return await _read_command(
-            command_id, region=region, workspace=workspace, token=token
+            command_id,
+            region=region,
+            workspace=workspace,
+            token=token,
+            require_success=require_success,
         )
 
     return await _poll(check, deadline=deadline, interval=interval)
@@ -296,6 +308,7 @@ async def await_download_ready(
         token=token,
         deadline=deadline,
         interval=interval,
+        require_success=True,
     )
     if isinstance(command, CommandHidden):
         return state
