@@ -1215,12 +1215,16 @@ def test_paging_arguments_follow_region_so_positional_calls_keep_working(tool):
 async def test_a_page_that_is_not_an_integer_is_refused_before_any_request(
     tool, bad_page
 ):
+    arguments = {'workspace': 'w', 'region': 'ap1', 'page': bad_page}
+    if tool == 'search_events':
+        arguments['search_query'] = 'disk'
+    elif tool.startswith('list_system_') or tool == 'list_server_notes':
+        arguments['server_id'] = SERVER_ID
+
     with patch(
         'utils.http_client.AlpaconHTTPClient.request', new_callable=AsyncMock
     ) as request:
-        with pytest.raises(ToolError, match='page'):
-            await mcp.call_tool(
-                tool, {'workspace': 'w', 'region': 'ap1', 'page': bad_page}
-            )
+        with pytest.raises(ToolError, match=r'1 validation error .*\npage\n'):
+            await mcp.call_tool(tool, arguments)
 
     request.assert_not_awaited()
