@@ -118,6 +118,34 @@ class TestListEvents:
 
         assert result['status'] == 'error'
 
+    @pytest.mark.asyncio
+    async def test_list_events_sends_the_requested_page(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.get.return_value = {'count': 120, 'results': []}
+
+        result = await list_events(
+            workspace='testworkspace', page=3, limit=50, region='ap1'
+        )
+
+        assert result['status'] == 'success'
+        assert mock_http_client.get.call_args.kwargs['params'] == {
+            'page': 3,
+            'page_size': 50,
+            'ordering': '-added_at',
+        }
+
+    @pytest.mark.parametrize('page', [0, -1])
+    @pytest.mark.asyncio
+    async def test_list_events_rejects_a_non_positive_page(
+        self, page, mock_http_client, mock_token_manager
+    ):
+        result = await list_events(workspace='testworkspace', page=page, region='ap1')
+
+        assert result['status'] == 'error'
+        assert result['field'] == 'page'
+        mock_http_client.get.assert_not_called()
+
 
 class TestGetEvent:
     @pytest.mark.asyncio
@@ -282,6 +310,24 @@ class TestSearchEvents:
         result = await search_events(search_query='test', workspace='testworkspace')
 
         assert result['status'] == 'error'
+
+    @pytest.mark.asyncio
+    async def test_search_events_sends_the_requested_page(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.get.return_value = {'count': 45, 'results': []}
+
+        result = await search_events(
+            search_query='disk', workspace='testworkspace', page=2, region='ap1'
+        )
+
+        assert result['status'] == 'success'
+        assert mock_http_client.get.call_args.kwargs['params'] == {
+            'page': 2,
+            'page_size': 20,
+            'search': 'disk',
+            'ordering': '-added_at',
+        }
 
 
 class TestListEventsParams:

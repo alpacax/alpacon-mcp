@@ -154,10 +154,11 @@ def _submission_error(
     if response is not None and response.get('outcome_unknown') is True:
         response['message'] += (
             f' {DO_NOT_RESUBMIT} until list_commands for this server shows it '
-            'is not there, read back past this call: raise limit until the oldest '
-            'entry predates it, since a page of newer commands proves nothing. '
-            'The server returns at most 100 commands, so if 100 newer ones fill '
-            'the page, ask a human to check before resubmitting. '
+            'is not there, read back past this call: keep one limit (at most 100), '
+            'start at page 1 and follow next with page until the oldest entry predates '
+            'it, since a page of newer commands proves nothing. Rows move between page '
+            'reads, so a command missing after more than one page proves nothing '
+            'either: ask a human to check before resubmitting. '
             'A resubmission may run it twice.'
         )
     return response
