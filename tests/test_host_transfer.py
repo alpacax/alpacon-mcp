@@ -62,9 +62,9 @@ def _expected(handled_at, settled_at, ok):
         return TimedOut(), log + ['status'] * (
             max(_TIMEOUT, handled_on) - handled_on + 1
         )
-    return (None if ok else Failed('broke')), log + ['status'] * (
-        settled_on - handled_on + 1
-    )
+    return ({'success': True, 'message': 'broke'} if ok else Failed('broke')), log + [
+        'status'
+    ] * (settled_on - handled_on + 1)
 
 
 @pytest.mark.asyncio

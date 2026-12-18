@@ -305,6 +305,20 @@ class AlpaconHTTPClient:
                             **code_field,
                         )
 
+                    # The WebFTP status poll owns the retry deadline. A second
+                    # backoff here would outlive that budget.
+                    if (
+                        method == 'GET'
+                        and e.response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+                        and code == 'webftp_storage_unavailable'
+                        and urlsplit(url).path.endswith('/status/')
+                    ):
+                        return {
+                            'error': _ERR_HTTP,
+                            'status_code': e.response.status_code,
+                            **code_field,
+                        }
+
                     # Server error - retry
                     if await backoff('Server error'):
                         continue

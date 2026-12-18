@@ -23,6 +23,7 @@ from utils.types import (
     ToolErrorResponse,
     ToolResponse,
 )
+from utils.webftp_shapes import TRANSFER_MESSAGES
 
 # Initialize shared instances
 token_manager = get_token_manager()
@@ -984,6 +985,12 @@ def unwrap_http_result(
             return _apply_refusal_outcome(response, outcome)
 
     message = result.get('message', default_message)
+    if code in TRANSFER_MESSAGES:
+        if result.get('outcome_unknown') is True:
+            if code == 'webftp_storage_unavailable':
+                message = f'Storage is temporarily unavailable. {message}'
+        else:
+            message = TRANSFER_MESSAGES[code]
     server_reason = False
     if has_call:
         message = rendering.typed_message or default_message

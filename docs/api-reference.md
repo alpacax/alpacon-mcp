@@ -816,9 +816,9 @@ Get list of WebFTP sessions.
 Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every session.
 
 ### `webftp_upload_file`
-Upload a local file to a server using S3 presigned URLs.
+Upload a local file to a server. This tool and `webftp_upload_content` send the byte count and SHA-256 digest of the exact file, including any ZIP packaging. The client sends the storage headers the server supplies. A missing upload URL, an unsupported multipart upload or the upload trigger path `/api/webftp/uploads/{id}/upload/` on any host returns an error with `upload_id`. Other storage paths can share the workspace host. The client never follows storage redirects.
 
-A create response with no upload URL returns an error with `upload_id` and sends no file content. Current Alpacon servers always return the URL; an upcoming server release withholds it from a token that holds neither `uploaded_file:upload` nor `uploaded_file:bulk_upload`.
+The result identifies the file by `upload_id` and omits `upload_url` and `download_url`. After the upload, the tool waits up to 60 seconds for the host to finish. On `upload_timeout`, run the `webftp_check_status` call in the message before sending the file again. It passes `upload_id` as `file_id` and sets `transfer_type="upload"`. If the token lacks `uploaded_file:status`, success still means the server accepted the processing request.
 
 **Parameters:**
 - `server_id` (string): Server UUID
@@ -831,19 +831,21 @@ A create response with no upload URL returns an error with `upload_id` and sends
 - `allow_overwrite` (boolean, default: true): Allow overwriting existing files
 
 ### `webftp_download_file`
-Download a file or folder from a server. The call waits until the host has run the transfer command and the server reports the transfer succeeded, up to `ALPACON_MCP_WEBFTP_DOWNLOAD_TIMEOUT` seconds (default 60), checking the transfer once more at the deadline.
+Download a file or folder from a server. The tool waits for the transfer to succeed for up to `ALPACON_MCP_WEBFTP_DOWNLOAD_TIMEOUT` seconds (default 60), checking once more at the deadline.
 
-- Local mode: once the transfer is confirmed, streams the file to a temporary name beside `local_file_path` and moves it into place. A failed download leaves any file already at `local_file_path` untouched.
-- Remote mode (streamable-http): returns `download_url`, a presigned URL valid for 24 hours, with a `curl` command in `tip`. The URL is returned only once the file is in place, so it can be fetched at once.
+- Local mode: streams to a temporary file beside `local_file_path`, then moves it into place. A failure leaves an existing destination untouched.
+- Hosted mode: returns `file_id`. Call `webftp_download_link` with that ID when ready to fetch.
 
-A transfer the host or server reports as failed returns `code: "download_failed"` with the server's message, and so does a create response with no download URL, which most likely means the token lacks the WebFTP download scope. A transfer still running when the wait ends returns `code: "download_timeout"` with `file_id`; follow it with `webftp_check_status`. In remote mode that error also carries `download_url`, which works once `webftp_check_status` reports the download completed.
+A failed transfer returns `download_failed` and the reason when available. On `download_timeout`, follow the returned `file_id` with `webftp_check_status`. Once `data.success` is true, call `webftp_download_link` with the same ID.
 
-A scoped API or service token without `command:read` (the `file_download` and `file_transfer` presets) cannot read the host's transfer command. The call then waits on the transfer status alone and fetches the file only after it reports success, so a command the host never runs ends in `download_timeout` rather than an early `download_failed`. `execute_file` with `read_from_server` behaves the same way.
+When the server offers on-demand links, the client checks transfer status first. If the token lacks `downloaded_file:status`, the client waits for the transfer command to finish successfully before requesting a link. The token needs access to that command and `downloaded_file:download` to use this path. If the server reports `webftp_not_ready`, keep the `file_id` and request a link later. A refused request never leads to a fetch from a URL in history.
+
+On older servers the client also checks the transfer command first. If the token lacks `command:read`, it waits on the transfer status alone. The same rules apply to `execute_file` with `read_from_server`.
 
 **Parameters:**
 - `server_id` (string): Server UUID
 - `remote_file_path` (string): Absolute path on server
-- `local_file_path` (string): Absolute path for local download
+- `local_file_path` (string): Required in local mode. Hosted mode ignores it.
 - `workspace` (string): Workspace name
 - `resource_type` (string, default: "file"): "file" or "folder" (folders download as .zip)
 - `username` (string, optional): Username (defaults to authenticated user)
@@ -853,7 +855,7 @@ A scoped API or service token without `command:read` (the `file_download` and `f
 ### `webftp_upload_content`
 Upload base64-encoded bytes as a file, with no local file on disk. Useful in hosted mode, where the server has no access to your filesystem.
 
-Like `webftp_upload_file`, a create response with no upload URL returns an error with `upload_id`.
+The same upload checks, timeout and `upload_id` apply as for `webftp_upload_file`.
 
 On streamable-http, `file_content` is capped at 3 MiB of decoded (original) file bytes—base64 inflates bytes 4/3x, so the encoded string is larger. A file over this limit gets a tool error naming the limit and the size sent; use `webftp_upload_file` in local mode instead. A request far larger than that never reaches the tool at all—MCP SDK 2.x caps the streamable-http request body itself, and an oversized request fails as a plain-text HTTP 413 before any MCP error is produced. This limit is a stopgap around that SDK change; the upload path's design is being reconsidered in #275. Under stdio, no such request-body cap exists, so this tool imposes none either.
 
@@ -869,7 +871,7 @@ On streamable-http, `file_content` is capped at 3 MiB of decoded (original) file
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 
 ### `webftp_bulk_upload`
-Upload several local files to one directory in a single operation.
+Upload several local files to one directory. The client sends the file names together and starts processing only for files that reached storage. Check each row in `data` for its `file_id` and outcome. When the host reports no size, a successful row keeps the number of bytes sent. The call reports `successful_count` and `failed_count`, and returns an error if every file fails. Without `uploaded_file:status`, an uploaded row still means the server accepted it for processing.
 
 **Parameters:**
 - `server_id` (string): Server UUID
@@ -882,7 +884,7 @@ Upload several local files to one directory in a single operation.
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 
 ### `webftp_bulk_download`
-Download several files or folders as one ZIP archive.
+Download several files or folders as one ZIP archive. The same command fallback for on-demand links, destination protection and timeout recovery apply as for `webftp_download_file`. On servers that return only a legacy URL, a token without `downloaded_file:status` can still fetch the ZIP directly. If the server supplies neither a URL nor a link path, the tool reports that processing is in progress and returns the creation record in `data`.
 
 **Parameters:**
 - `server_id` (string): Server UUID
@@ -893,8 +895,16 @@ Download several files or folders as one ZIP archive.
 - `work_session_id` (string, optional): Work Session to link the call to for audit; an active, approved session is needed for personal API tokens and MCP OAuth/browser callers when creating commands or REST file transfers; service tokens retain their endpoint-specific authorization rules; falls back to `ALPACON_WORK_SESSION` in the MCP server's environment when omitted, and an explicit value wins
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 
+### `webftp_download_link`
+
+Request a link for an existing download. Pass `file_id`, `workspace` and optionally `region` (`ap1` or `us1`). Both this tool and `webftp_check_status` accept file IDs made of ASCII letters, digits, underscores and hyphens. The tool checks status and reads the matching download details. If status access is missing and the server offers on-demand links, the tool waits for command completion as above. Only a completed transfer can return a link.
+
+Use `download_url` immediately. Anyone holding the URL can fetch the file. Keep the URL out of logs. For HTTP and HTTPS transfers, omit authorization, cookies and the Referer header on every request. Reject URLs containing user credentials. Do not follow redirects. An on-demand link lasts at most five minutes. To resume before `available_until`, call this tool again for a new link. The response gives both `link_expires_at` and `available_until`. Servers without on-demand links supply a legacy URL with null deadlines in the tool result.
+
+History may still display an older URL. Use this tool for retrieval. If the server refuses a link, follow its guidance. On HTTP 429 wait before asking again.
+
 ### `webftp_check_status`
-Check the status of an in-flight transfer.
+Check a transfer without requesting a link. A status GET that returns HTTP 409 with `webftp_not_ready` means pending. A status check returns that result immediately. A transfer in progress keeps polling. The client retries other HTTP 409 responses and HTTP 503 with `webftp_storage_unavailable` within the polling deadline. During a transfer, the client also checks the command when available so a rejected command can end the wait even while status is pending. In `data`, `success: null` means pending, `true` means complete and `false` means failed. A successful lookup returns `status: "success"` even when the transfer failed. In that case, `message` describes the failure and the result includes the server's `error_code` when available. A null `size` means unknown and zero means an empty file. Newer servers can include `integrity`, `sha256` and `available_until`.
 
 **Parameters:** `file_id`, `transfer_type` (`upload` or `download`), `workspace`, `region` (`ap1` or `us1`, optional)
 

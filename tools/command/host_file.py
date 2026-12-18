@@ -1,7 +1,5 @@
 """Read and write verified-file scripts on a host over WebFTP."""
 
-import httpx
-
 from utils.common import (
     DEFAULT_REFUSAL_RENDERING,
     LEGACY_REFUSAL_RENDERING,
@@ -15,16 +13,27 @@ from utils.common import (
 from utils.host_transfer import (
     CommandHidden,
     Failed,
+    FetchLink,
     Refused,
     Stalled,
     TimedOut,
     await_command_handled,
+    await_download_ready,
     await_transfer_success,
     deadline_after,
+    fetch_link,
 )
 from utils.http_client import http_client
 from utils.types import ToolErrorResponse
-from utils.webftp_shapes import TRANSFER_REQUEST
+from utils.webftp_shapes import TRANSFER_REQUEST, UPLOAD_TRIGGER
+from utils.webftp_storage import (
+    StorageError,
+    declarations,
+    storage_client,
+    storage_failure,
+    upload_target,
+)
+from utils.webftp_storage import put_bytes as _put_to_s3
 
 #: Ceiling the server puts on a verified file's content, in UTF-8 bytes (ADR
 #: 0053). Checked here too so an oversized script is refused before it travels.
@@ -47,20 +56,6 @@ _FILE_WRITE_POLL_INTERVAL = 1.0
 #: budget as a write: both wait on the host, not on this process.
 _FILE_READ_TIMEOUT = 60.0  # seconds
 _FILE_READ_POLL_INTERVAL = 1.0
-
-
-async def _put_to_s3(upload_url: str, data: bytes) -> str | None:
-    """PUT bytes to a presigned URL; return an error message, or None on success."""
-    # The PUT bypasses http_client, which never raises, so a transport error
-    # is caught here to keep it a file_write_failed answer.
-    try:
-        async with httpx.AsyncClient() as client:
-            resp = await client.put(upload_url, content=data)
-    except httpx.HTTPError as exc:
-        return f'Failed to upload to S3: {exc!r}'
-    if not resp.is_success:
-        return f'Failed to upload to S3: {resp.status_code} - {resp.text}'
-    return None
 
 
 def _transfer_refusal(
@@ -101,20 +96,20 @@ async def _get_capped(url: str, limit: int) -> bytes | str:
     # caught here to keep it a file_read_failed answer.
     try:
         async with (
-            httpx.AsyncClient() as client,
+            storage_client(url) as client,
             client.stream('GET', url) as resp,
         ):
             if not resp.is_success:
                 await resp.aread()
-                return f'Failed to download from S3: {resp.status_code} - {resp.text}'
+                return f'Failed to download from S3: {storage_failure(resp)}'
             body = bytearray()
             async for chunk in resp.aiter_bytes():
                 body += chunk
                 if len(body) > limit:
                     break
             return bytes(body[: limit + 1])
-    except httpx.HTTPError as exc:
-        return f'Failed to download from S3: {exc!r}'
+    except StorageError as exc:
+        return f'Failed to download from S3: {exc}'
 
 
 async def _read_file_from_host(
@@ -180,9 +175,10 @@ async def _read_file_from_host(
     except UnexpectedResponseShapeError as e:
         return _failed(str(e))
     download_id = request['id']
-    download_url = request.get('download_url')
     command_id = request.get('command')
-    if not download_id or not download_url or not command_id:
+    if request.get('download_link_path') is None and (
+        not request.get('download_url') or not command_id
+    ):
         return _failed(
             'the download request returned no download id, URL or command',
             download_id=download_id,
@@ -209,7 +205,13 @@ async def _read_file_from_host(
                     download_id=download_id,
                 )
                 return refused or _failed(poll_message, download_id=download_id)
-            case Failed(reason):
+            case Failed(reason, code):
+                if code:
+                    return error_response(
+                        prefix + (reason or 'Download failed'),
+                        error_code=code,
+                        download_id=download_id,
+                    )
                 return _failed(
                     reason or 'the host refused the read', download_id=download_id
                 )
@@ -217,30 +219,38 @@ async def _read_file_from_host(
                 return timed_out
 
     deadline = deadline_after(_FILE_READ_TIMEOUT)
-    command = await await_command_handled(
-        command_id,
+    if request.get('download_link_path') is None and command_id:
+        command = await await_command_handled(
+            command_id,
+            region=region,
+            workspace=workspace,
+            token=token,
+            deadline=deadline,
+            interval=_FILE_READ_POLL_INTERVAL,
+        )
+        if command is not None and not isinstance(command, CommandHidden):
+            return _stalled(
+                command, 'Failed to poll the download command', LEGACY_REFUSAL_RENDERING
+            )
+    transfer = await await_download_ready(
+        request,
         region=region,
         workspace=workspace,
         token=token,
         deadline=deadline,
         interval=_FILE_READ_POLL_INTERVAL,
     )
-    if command is not None and not isinstance(command, CommandHidden):
-        return _stalled(
-            command, 'Failed to poll the download command', LEGACY_REFUSAL_RENDERING
-        )
-    # Only a confirmed transfer says the file is behind the URL.
-    if transfer := await await_transfer_success(
-        f'{_API_WEBFTP_DOWNLOADS}{download_id}/status/',
-        region=region,
-        workspace=workspace,
-        token=token,
-        deadline=deadline,
-        interval=_FILE_READ_POLL_INTERVAL,
-    ):
+    if not isinstance(transfer, dict):
         return _stalled(transfer, 'Failed to poll download status')
 
-    body = await _get_capped(download_url, FILE_CONTENT_MAX_BYTES)
+    link = await fetch_link(request, region=region, workspace=workspace, token=token)
+    if not isinstance(link, FetchLink):
+        link['download_id'] = download_id
+        link['message'] = prefix + link.get(
+            'message', 'Failed to request a download link'
+        )
+        return link
+    body = await _get_capped(link.url, FILE_CONTENT_MAX_BYTES)
     if isinstance(body, str):
         return _failed(body, download_id=download_id)
 
@@ -283,7 +293,9 @@ async def _write_file_to_host(
 ) -> ToolErrorResponse | None:
     """Write `content` (UTF-8) to `path` through WebFTP and wait; return an
     error response, or None once written. An existing file needs `overwrite`."""
+    raw = content.encode('utf-8')
     upload_data: dict[str, object] = {
+        **declarations(raw),
         'server': server_id,
         'name': path.rsplit('/', 1)[-1],
         'path': path,
@@ -332,14 +344,10 @@ async def _write_file_to_host(
     except UnexpectedResponseShapeError as e:
         return _failed(str(e))
     upload_id = request['id']
-    upload_url = request.get('upload_url')
-    # Without both, these bytes have no way onto the host, and polling would
-    # only report on whatever file was already at path.
-    if not upload_id or not upload_url:
-        return _failed(
-            'the upload request returned no upload id or URL', upload_id=upload_id
-        )
-    if err := await _put_to_s3(upload_url, content.encode('utf-8')):
+    target = upload_target(request)
+    if isinstance(target, str):
+        return _failed(target, upload_id=upload_id)
+    if err := await _put_to_s3(target, raw):
         return _failed(err, upload_id=upload_id)
     trigger = await http_client.get(
         region=region,
@@ -350,15 +358,17 @@ async def _write_file_to_host(
     if refused := _refused(trigger, 'Upload trigger failed', upload_id=upload_id):
         return refused
 
+    dispatched = validate_response(UPLOAD_TRIGGER, trigger)
     match await await_transfer_success(
         f'{_API_WEBFTP_UPLOADS}{upload_id}/status/',
+        command_id=dispatched.get('command') or request.get('command'),
         region=region,
         workspace=workspace,
         token=token,
         deadline=deadline_after(_FILE_WRITE_TIMEOUT),
         interval=_FILE_WRITE_POLL_INTERVAL,
     ):
-        case None:
+        case dict():
             return None
         case Refused(response):
             refused = _refused(
@@ -367,7 +377,13 @@ async def _write_file_to_host(
             return refused or _failed(
                 'Failed to poll upload status', upload_id=upload_id
             )
-        case Failed(reason):
+        case Failed(reason, code):
+            if code:
+                return error_response(
+                    prefix + (reason or 'Upload failed'),
+                    error_code=code,
+                    upload_id=upload_id,
+                )
             reason = reason or 'the host refused the write'
             # The agent answers "PATH already exists." for an existing file.
             if not overwrite and 'already exists' in reason:

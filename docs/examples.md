@@ -219,7 +219,7 @@ webftp_upload_file(
 )
 ```
 
-Both paths must be absolute. Transfers go through S3 presigned URLs: local file → S3 → server.
+Both paths must be absolute. The client sends the size and SHA-256 digest of the file it uploads.
 
 ### Upload without a local file
 
@@ -246,7 +246,14 @@ webftp_download_file(
 )
 ```
 
-A folder arrives as a ZIP the host uploads to S3, and the call waits for that upload before it answers. A large one can outlast the wait and return `download_timeout`: raise `ALPACON_MCP_WEBFTP_DOWNLOAD_TIMEOUT` (default 60 seconds), or follow the transfer with `webftp_check_status(file_id, transfer_type="download", workspace=...)`.
+A folder arrives as a ZIP. Hosted callers omit `local_file_path` and receive a `file_id`. If either mode returns `download_timeout`, keep that ID and check for completion before requesting a link.
+
+```
+webftp_check_status(file_id="<id>", transfer_type="download", workspace="production")
+webftp_download_link(file_id="<id>", workspace="production")
+```
+
+Call the second tool only once the transfer succeeds and you are ready to fetch. Use the link immediately without cookies or authentication headers. Keep it out of logs. If it expires before `available_until`, request another link with the same ID.
 
 ### Several files at once
 
