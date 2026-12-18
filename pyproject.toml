@@ -164,10 +164,12 @@ root = ["."]
 
 [tool.ty.rules]
 deprecated = "error"
+dynamic-function-decorator-return = "error"
 missing-type-argument = "error"
 possibly-missing-submodule = "error"
 redundant-cast = "error"
 redundant-condition = "error"
 truthiness-test-of-iterable = "error"
+unsound-return = "error"
 unused-ignore-comment = "error"
 unused-type-ignore-comment = "error"

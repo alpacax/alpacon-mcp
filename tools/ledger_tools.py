@@ -4,7 +4,7 @@ Stdio signs in via `utils.ledger_auth`; remote mode reads the caller's own crede
 
 import json
 from http import HTTPStatus
-from typing import Literal, cast
+from typing import Literal
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 from typing_extensions import TypedDict
@@ -40,6 +40,7 @@ from utils.types import (
     QueryParams,
     RequestBody,
     ToolResponse,
+    response_fields,
 )
 
 _API_AUTH_ENV = '/api/auth/env/'
@@ -216,7 +217,7 @@ async def _ledger_request(
         reused = ledger_authorizer.has_token(target)
         ledger_token = await ledger_authorizer.token_for(target)
     if not isinstance(ledger_token, str):
-        return {**context, **ledger_token}
+        return {**response_fields(context), **ledger_token}
 
     result = await http_client.request(
         method,
@@ -245,7 +246,7 @@ async def _ledger_request(
             # Revoked or rejected early; only a new sign-in replaces it.
             authorization = _remote_authorization_required(target)
             return {
-                **context,
+                **response_fields(context),
                 **authorization,
                 'detail': detail,
             }
@@ -267,7 +268,7 @@ async def _ledger_request(
         # A cached token expired or was revoked early; sign in again.
         restarted = await ledger_authorizer.token_for(target)
         if not isinstance(restarted, str):
-            return {**context, **restarted, 'detail': detail}
+            return {**response_fields(context), **restarted, 'detail': detail}
 
     err = unwrap_http_result(
         result,
@@ -442,9 +443,10 @@ async def get_ledger_capability(
         return result
     data = result.get('data')
     data = data if isinstance(data, dict) else {}
-    workspace_ids = [
-        str(w) for w in cast(list[JsonValue], data.get('workspace_ids') or [])
-    ]
+    ids = data.get('workspace_ids') or []
+    if not isinstance(ids, list | dict | str):
+        raise TypeError(f"'{type(ids).__name__}' object is not iterable")
+    workspace_ids = [str(workspace_id) for workspace_id in ids]
     return success_response(
         command_acl_surface=SURFACE_AI,
         is_ledger_admin=bool(data.get('is_ledger_admin')),

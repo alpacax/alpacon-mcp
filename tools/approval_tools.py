@@ -10,7 +10,7 @@ from utils.common import build_list_params, exclude_none, pending_approval_respo
 from utils.decorators import mcp_tool_handler
 from utils.http_client import http_client
 from utils.tool_annotations import ADDITIVE, READ_ONLY
-from utils.types import OptionalServerId, ServerIds, ToolResponse
+from utils.types import JsonValue, OptionalServerId, ServerIds, ToolResponse
 from utils.unreached_targets import (
     APPROVAL_PAGE,
     APPROVAL_TARGETS_DESCRIPTION,
@@ -237,11 +237,15 @@ async def request_sudo_policy(
     Omitted `users` scopes it to the requester; a non-superuser may name only self."""
     token = kwargs.get('token')
 
-    policy_request: dict[str, object] = {
-        'servers': servers,
-        'commands': commands,
+    policy_request: dict[str, JsonValue] = {
+        'servers': list(servers),
+        'commands': list(commands),
         'reason': reason,
-        **exclude_none(users=users, valid_from=valid_from, valid_until=valid_until),
+        **exclude_none(
+            users=list(users) if users is not None else None,
+            valid_from=valid_from,
+            valid_until=valid_until,
+        ),
     }
 
     result = await http_call_response(

@@ -10,7 +10,7 @@ from utils.decorators import mcp_tool_handler
 from utils.error_handler import format_validation_error
 from utils.http_client import http_client
 from utils.tool_annotations import ADDITIVE, DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY
-from utils.types import ToolResponse
+from utils.types import JsonValue, ToolResponse
 
 # Mirrors Webhook.Provider; omitting provider lets the server infer it from the URL.
 WEBHOOK_PROVIDERS = ('slack', 'discord', 'teams', 'telegram', 'custom')
@@ -90,7 +90,7 @@ async def create_event_subscription(
     extension and take a server `target_id`; omitting it needs an admin."""
     token = kwargs.get('token')
 
-    subscription_data: dict[str, object] = {
+    subscription_data: dict[str, JsonValue] = {
         'channel': channel,
         'event_type': event_type,
         **exclude_none(target_id=target_id),
@@ -250,7 +250,7 @@ async def create_webhook(
 
     token = kwargs.get('token')
 
-    webhook_data: dict[str, object] = {
+    webhook_data: dict[str, JsonValue] = {
         'name': name,
         'url': url,
         'ssl_verify': ssl_verify,
@@ -287,7 +287,7 @@ async def update_webhook(
     """Partial update; at least one of name, url, ssl_verify or enabled is required."""
     token = kwargs.get('token')
 
-    update_data: dict[str, object] = exclude_none(
+    update_data: dict[str, JsonValue] = exclude_none(
         name=name, url=url, ssl_verify=ssl_verify, enabled=enabled
     )
 

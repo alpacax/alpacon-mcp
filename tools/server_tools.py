@@ -15,7 +15,7 @@ from utils.decorators import mcp_tool_handler
 from utils.error_handler import format_validation_error, uuid_field_error
 from utils.http_client import http_client
 from utils.tool_annotations import ADDITIVE, DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY
-from utils.types import ServerId, ToolErrorResponse, ToolResponse
+from utils.types import JsonValue, ServerId, ToolErrorResponse, ToolResponse
 
 VALID_PLATFORMS = frozenset({'debian', 'rhel', 'suse', 'darwin', 'windows'})
 _PLATFORM_LIST_STR = ', '.join(f'"{p}"' for p in sorted(VALID_PLATFORMS))
@@ -308,10 +308,16 @@ async def create_server_note(
 
     token = kwargs.get('token')
 
-    note_data: dict[str, object] = {
+    note_data: dict[str, JsonValue] = {
         'server': server_id,
         'content': content,
-        **exclude_none(private=private, pinned=pinned, mentioned_users=mentioned_users),
+        **exclude_none(
+            private=private,
+            pinned=pinned,
+            mentioned_users=list(mentioned_users)
+            if mentioned_users is not None
+            else None,
+        ),
     }
 
     # Make async call to create note
@@ -388,7 +394,7 @@ async def update_server_note(
 
     token = kwargs.get('token')
 
-    update_data: dict[str, object] = exclude_none(
+    update_data: dict[str, JsonValue] = exclude_none(
         content=content, private=private, pinned=pinned
     )
 
@@ -606,7 +612,7 @@ async def update_server(
     errors when none is given. The agent's own credential cannot set the toggle."""
     token = kwargs.get('token')
 
-    update_data: dict[str, object] = exclude_none(
+    update_data: dict[str, JsonValue] = exclude_none(
         name=name, description=description, offline_alert_enabled=offline_alert_enabled
     )
 
@@ -776,9 +782,12 @@ async def create_registration_token(
         if err:
             return err
 
-    data: dict[str, object] = {
+    data: dict[str, JsonValue] = {
         'name': name,
-        **exclude_none(description=description, allowed_groups=allowed_groups),
+        **exclude_none(
+            description=description,
+            allowed_groups=list(allowed_groups) if allowed_groups is not None else None,
+        ),
     }
 
     return await http_call_response(
@@ -858,7 +867,7 @@ async def get_registration_guide(
     if err:
         return err
 
-    data: dict[str, object] = {
+    data: dict[str, JsonValue] = {
         'platform': platform,
         'registration_token': token_id,
         **exclude_none(server_name=server_name),

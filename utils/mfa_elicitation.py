@@ -4,6 +4,7 @@ elicitation, in place of the mfa_required link result.
 """
 
 import asyncio
+from collections.abc import Mapping
 from typing import Literal, TypedDict
 
 from mcp.types import (
@@ -121,7 +122,7 @@ async def unfinished(
 
 
 def elicitation(
-    result: dict[str, JsonValue], previous: Resumed | None
+    result: Mapping[str, JsonValue], previous: Resumed | None
 ) -> InputRequiredResult | None:
     """The URL elicitation standing in for a whole-retry mfa_required result, or None
     when the client cannot take one, the bound is reached, or there is no link."""

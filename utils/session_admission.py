@@ -7,7 +7,7 @@ tools and the local signal. alpacon-cli uses the same field and values; keep the
 clients in sync.
 """
 
-from typing import Literal, cast
+from typing import Literal, TypeGuard, get_args
 
 from utils.common import (
     WORK_SESSION_ENDED_STATUSES,
@@ -24,6 +24,11 @@ type AdmissionState = Literal[
     'approved_by_person',
     'rejected_by_rule',
 ]
+
+
+def is_admission_state(value: object) -> TypeGuard[AdmissionState]:
+    return isinstance(value, str) and value in get_args(AdmissionState.__value__)
+
 
 # The states of a session that nobody has decided yet.
 ADMISSION_WAITS: frozenset[AdmissionState] = frozenset(
@@ -101,7 +106,7 @@ def _rule_allowed(decision: object) -> bool:
     if any(clamp.get('kind') == 'advisory' for clamp in clamps):
         return False
     lane = clamps[-1].get('to') if clamps else decision.get('lane')
-    return lane == 'auto_approve'
+    return isinstance(lane, str) and lane == 'auto_approve'
 
 
 def admission_state(session: object) -> AdmissionState | None:
@@ -160,11 +165,11 @@ def attach_admission_states(response: ToolResponse) -> ToolResponse:
     sessions = data.get('results')
     # The upstream session id is a UUID string.
     states: dict[str, JsonValue] = {
-        cast(str, session['id']): state
+        session_id: state
         for session in (sessions if isinstance(sessions, list) else ())
         if isinstance(session, dict)
         and (state := admission_state(session)) is not None
-        and 'id' in session
+        and isinstance(session_id := session.get('id'), str)
     }
     if states:
         response['admission_states'] = states
@@ -182,7 +187,7 @@ def explain_refused_wait(refusal: ToolResponse, session: object) -> ToolResponse
         return refusal
     state, status = admission_state(session), session.get('status')
     # The gate response builder supplies a string, including any tool prefix.
-    original_message = cast(str, refusal['message'])
+    original_message = refusal['message']
     prefix = original_message.partition(WORK_SESSION_NOT_ACTIVE)[0]
     approval = False
     if state == 'approval_pending':
@@ -217,13 +222,15 @@ def explain_refused_wait(refusal: ToolResponse, session: object) -> ToolResponse
         )
     else:
         return refusal
-    if state != 'risk_band_pending':
-        refusal = {**refusal, 'status': 'error'}
+    message = f'{prefix}{message}'
+    if state == 'risk_band_pending':
+        refusal = {**refusal, 'message': message}
+    else:
+        refusal = {**refusal, 'status': 'error', 'message': message}
     if state is not None:
         refusal['admission_state'] = state
     if state == 'rejected_by_rule':
         refusal['rejection_gate'] = session['rejection_gate']
-    refusal['message'] = f'{prefix}{message}'
     refusal['requires_human_approval'] = approval
     refusal['next_action'] = next_action
     if state != 'risk_band_pending':

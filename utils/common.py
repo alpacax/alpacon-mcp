@@ -8,10 +8,11 @@ import re
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
-from typing import Literal, NamedTuple, TypeGuard, assert_never, cast, get_args
+from typing import Literal, NamedTuple, TypeGuard, assert_never, get_args
 from urllib.parse import urlparse
 
 from pydantic import TypeAdapter, ValidationError
+from typing_extensions import TypedDict
 
 from utils.error_handler import validate_region_format, validate_workspace_format
 from utils.logger import get_logger
@@ -22,6 +23,7 @@ from utils.types import (
     QueryParam,
     ToolErrorResponse,
     ToolResponse,
+    response_fields,
 )
 
 # Initialize shared instances
@@ -668,7 +670,7 @@ def resolve_time_window(
 
 def error_response(message: str, **kwargs: JsonValue) -> ToolErrorResponse:
     """Build an error result; extra kwargs become fields."""
-    return {**kwargs, 'status': 'error', 'message': message}
+    return {**response_fields(kwargs), 'status': 'error', 'message': message}
 
 
 def empty_value_error(field: str) -> ToolErrorResponse:
@@ -679,8 +681,8 @@ def empty_value_error(field: str) -> ToolErrorResponse:
 def success_response(data: JsonValue = None, **kwargs: JsonValue) -> ToolResponse:
     """Build a success result; ``data`` is omitted when None."""
     if data is not None:
-        return {'data': data, **kwargs, 'status': 'success'}
-    return {**kwargs, 'status': 'success'}
+        return {'data': data, **response_fields(kwargs), 'status': 'success'}
+    return {**response_fields(kwargs), 'status': 'success'}
 
 
 def pending_approval_response(
@@ -694,7 +696,7 @@ def pending_approval_response(
     # Apply caller context first so the fixed, security-relevant fields below
     # (the flags and category) always win and cannot be overridden by a kwarg.
     response: ToolResponse = {
-        **kwargs,
+        **response_fields(kwargs),
         'status': 'pending_approval',
         'category': category,
         'message': message,
@@ -849,12 +851,13 @@ def plan_limit_response(
     axis: str,
     next_value: str | None,
     **kwargs: JsonValue,
-) -> ToolErrorResponse:
+) -> ToolResponse:
     """Build the plan-limit 402 result; ``next_action`` says not to retry and names
     the remedy and billing link (from ``region``/``workspace`` kwargs, #296)."""
     # Apply caller context first so the fixed fields below always win and
     # cannot be overridden by a kwarg (mirrors pending_approval_response).
-    response: ToolErrorResponse = {
+    response: ToolResponse = {
+        **response_fields(kwargs),
         'status': 'error',
         'error_code': error_code,
         'gate': 'plan',
@@ -865,7 +868,7 @@ def plan_limit_response(
             axis, kwargs.get('region'), kwargs.get('workspace')
         ),
     }
-    return {**kwargs, **response}
+    return response
 
 
 def is_http_error(result: object) -> bool:
@@ -927,7 +930,7 @@ def unwrap_http_result(
     if not (isinstance(result, dict) and 'error' in result):
         return None
 
-    error_kwargs: dict[str, JsonValue] = dict(id_context)
+    error_kwargs = dict(id_context)
     status_code = result.get('status_code')
     if status_code is not None:
         error_kwargs['status_code'] = status_code
@@ -939,6 +942,7 @@ def unwrap_http_result(
             error_kwargs['field_errors'] = errors
     refusal = _refusal_fields(body)
     code = http_error_code(result)
+    response: ToolResponse
     outcome = (
         _refusal_outcome(body, status_code, code, id_context)
         if rendering.read_outcome
@@ -955,9 +959,12 @@ def unwrap_http_result(
             message = (
                 f'{_WORK_SESSION_NOT_ACTIVE_MESSAGE}.'
                 if code == 'work_session_not_active'
-                else cast(str, response['message'])
+                else response['message']
             )
-            response['message'] = _with_refusal_hint(message, refusal.get('hint'))
+            response = {
+                **response,
+                'message': _with_refusal_hint(message, refusal.get('hint')),
+            }
         elif code == 'work_session_required' and body is not None:
             fields = body.get('field_errors')
             entries = (
@@ -985,14 +992,13 @@ def unwrap_http_result(
                 None,
             )
             if explanation:
-                response['message'] = ' '.join(messages) if messages else explanation
+                response = {
+                    **response,
+                    'message': ' '.join(messages) if messages else explanation,
+                }
             hint = refusal.get('hint')
-            if (
-                isinstance(hint, str)
-                and hint
-                and hint not in cast(str, response['message'])
-            ):
-                response['message'] = f'{response["message"]} {hint}'
+            if isinstance(hint, str) and hint and hint not in response['message']:
+                response = {**response, 'message': f'{response["message"]} {hint}'}
         return remember_console_link(_apply_refusal_outcome(response, outcome), body)
 
     # A plan-limit refusal gets its own actionable result, ahead of the
@@ -1011,9 +1017,12 @@ def unwrap_http_result(
                 **error_kwargs,
             )
             if has_call:
-                response['message'] = _with_refusal_hint(
-                    cast(str, response['next_action']), refusal.get('hint')
-                )
+                response = {
+                    **response,
+                    'message': _with_refusal_hint(
+                        response['next_action'], refusal.get('hint')
+                    ),
+                }
             return _apply_refusal_outcome(response, outcome)
 
     message = result.get('message', default_message)
@@ -1104,12 +1113,18 @@ _OUTCOME_STATUS_CODES = (
 )
 
 
+class _RefusalOutcome(TypedDict, total=False, closed=True):
+    reason_class: str
+    next_step: dict[str, JsonValue]
+    next_tool_call: dict[str, JsonValue]
+
+
 def _refusal_outcome(
     body: Mapping[str, JsonValue] | None,
     status_code: object,
     code: str | None,
     context: Mapping[str, object],
-) -> dict[str, JsonValue]:
+) -> _RefusalOutcome:
     if (
         body is None
         or not code
@@ -1118,7 +1133,7 @@ def _refusal_outcome(
     ):
         return {}
 
-    outcome: dict[str, JsonValue] = {}
+    outcome: _RefusalOutcome = {}
     reason_class = body.get('reason_class')
     if isinstance(reason_class, str) and _OUTCOME_IDENTIFIER.fullmatch(reason_class):
         outcome['reason_class'] = reason_class
@@ -1167,15 +1182,13 @@ def _refusal_outcome(
 
 
 def _apply_refusal_outcome(
-    response: ToolResponse, outcome: Mapping[str, JsonValue]
+    response: ToolResponse, outcome: _RefusalOutcome
 ) -> ToolResponse:
-    # The outcome only manages refusal guidance, never the status or message.
-    fields = cast(dict[str, JsonValue], response)
     if 'next_tool_call' in outcome:
-        for key in ('next_action', 'recovery_hints', 'related_tools'):
-            fields.pop(key, None)
-    fields.update(outcome)
-    return response
+        response.pop('next_action', None)
+        response.pop('recovery_hints', None)
+        response.pop('related_tools', None)
+    return {**response, **outcome}
 
 
 def has_refusal_outcome_fields(result: Mapping[str, object]) -> bool:
@@ -1261,7 +1274,7 @@ def _parse_error_body(result: Mapping[str, object]) -> dict[str, JsonValue] | No
     if not isinstance(raw, str):
         return None
     try:
-        body = json.loads(raw)
+        body: JsonValue = json.loads(raw)
     except ValueError:
         return None
     return body if isinstance(body, dict) else None

@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import MutableMapping
-from typing import TypedDict, cast
+from typing import TypedDict
 
 from tools.command.submission import _CommandRecord
 from utils.error_handler import validate_file_path
@@ -196,7 +196,7 @@ def _attach_file_execution_suggestion(
     region: str,
     shell_lane: bool,
     stdin_fed: bool = False,
-) -> None:
+) -> ToolResponse:
     """Point a held shell-lane command at execute_file: read_from_server for a
     script path, write_file for a script body the server reported; a malformed
     `file_execution_suggestion` is dropped whole."""
@@ -239,14 +239,16 @@ def _attach_file_execution_suggestion(
         and signal in _SCRIPT_BODY_SIGNALS
         and not _stdin_was_fed(result, stdin_fed)
     ):
-        response['message'] = cast(str, response['message']) + _SCRIPT_BODY_HINT
-        response['script_body_suggestion'] = {'signal': signal}
-        return
+        return {
+            **response,
+            'message': response['message'] + _SCRIPT_BODY_HINT,
+            'script_body_suggestion': {'signal': signal},
+        }
     if shell_lane or well_formed:
-        response['message'] = cast(str, response['message']) + _FILE_LANE_HINT
+        response = {**response, 'message': response['message'] + _FILE_LANE_HINT}
     # execute_file has no stdin, so a run fed data cannot be suggested as one.
     if not well_formed or _stdin_was_fed(result, stdin_fed):
-        return
+        return response
     # The rest of the call comes off the polled row, so a caller that did not
     # submit the command (state_command_purpose) still suggests the run held.
     coordinates = _rerun_coordinates(result)
@@ -274,3 +276,4 @@ def _attach_file_execution_suggestion(
             'and calling execute_file files a second approval request.'
         )
     response['execute_file_suggestion'] = call
+    return response

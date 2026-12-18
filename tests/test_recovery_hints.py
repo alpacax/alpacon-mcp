@@ -3,6 +3,7 @@
 from http import HTTPStatus
 
 from tests.json_assertions import json_container
+from utils.common import error_response
 from utils.recovery_hints import (
     _detect_error_domain,
     _parse_status_code,
@@ -380,7 +381,7 @@ class TestServerScopedHints:
     SERVER_ID = '550e8400-e29b-41d4-a716-446655440123'
 
     def _refusal(self, status: HTTPStatus, message: str, **fields: str) -> ToolResponse:
-        return {**fields, 'status': 'error', 'status_code': status, 'message': message}
+        return error_response(message, status_code=status, **fields)
 
     def test_a_404_with_a_server_id_points_at_list_servers(self):
         response = self._refusal(

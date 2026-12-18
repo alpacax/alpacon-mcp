@@ -8,6 +8,7 @@ from typing import Annotated
 from mcp.server.apps import APP_MIME_TYPE
 from mcp.server.mcpserver.resources import TextResource
 from mcp.types import CallToolResult, TextContent
+from typing_extensions import TypedDict
 
 from server import mcp
 from utils.api_call import http_call_response
@@ -59,6 +60,11 @@ mcp.add_resource(
 )
 
 
+class _Target(TypedDict, closed=True):
+    region: str
+    workspace: str
+
+
 def _tool_result(
     response: ToolResponse, meta: dict[str, object] | None = None
 ) -> CallToolResult:
@@ -88,7 +94,7 @@ def _tool_result(
 @require_jwt_auth
 async def show_mfa(workspace: str, region: str = '', **kwargs: str) -> MFAToolResult:
     """Fetch Alpacon's MFA link; on an MCP Apps client it rides in result _meta alone."""
-    ids = {'region': region, 'workspace': workspace}
+    ids: _Target = {'region': region, 'workspace': workspace}
     outcome = await fetch_mfa_link(
         http_client, region=region, workspace=workspace, token=kwargs.get('token')
     )

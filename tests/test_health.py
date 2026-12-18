@@ -185,8 +185,8 @@ class TestHealthCheckTool:
 
         assert result['status'] == 'success'
         assert 'data' in result
-        assert result['data']['status'] == 'ok'
-        assert 'version' in result['data']
+        assert json_object(result['data'])['status'] == 'ok'
+        assert 'version' in json_object(result['data'])
 
     @pytest.mark.asyncio
     async def test_health_check_tool_no_params_required(self, _patched_health_local):

@@ -12,6 +12,7 @@ from starlette.responses import JSONResponse, Response
 from utils.auth0_env import get_auth0_env
 from utils.logger import get_logger
 from utils.routes import RouteHandler
+from utils.types import JsonValue
 
 logger = get_logger('oauth')
 
@@ -199,9 +200,9 @@ async def _read_bounded_body(request: Request) -> bytes | None:
     return b''.join(chunks)
 
 
-def _parse_json_body(body: bytes) -> object:
+def _parse_json_body(body: bytes) -> JsonValue:
     """The parsed body; raises one of _JSON_BODY_ERRORS on bytes a client got wrong."""
-    parsed = json.loads(body)
+    parsed: JsonValue = json.loads(body)
     # A lone surrogate parses, then breaks whichever response or request carries it.
     json.dumps(parsed, ensure_ascii=False).encode()
     return parsed

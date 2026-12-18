@@ -11,7 +11,7 @@ from utils.decorators import mcp_tool_handler
 from utils.error_handler import format_validation_error, uuid_field_error
 from utils.http_client import http_client
 from utils.tool_annotations import ADDITIVE, DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY
-from utils.types import ToolResponse
+from utils.types import JsonValue, ToolResponse
 
 VALID_MEMBERSHIP_ROLES = frozenset({'member', 'manager', 'owner'})
 VALID_SERVICE_TYPES = frozenset({'ci_cd', 'monitoring', 'automation', 'integration'})
@@ -173,7 +173,7 @@ async def update_iam_user(
 
     token = kwargs.get('token')
 
-    update_data: dict[str, object] = exclude_none(
+    update_data: dict[str, JsonValue] = exclude_none(
         email=email, first_name=first_name, last_name=last_name, is_active=is_active
     )
 
@@ -314,7 +314,7 @@ async def create_iam_group(
 
     token = kwargs.get('token')
 
-    group_data: dict[str, object] = {
+    group_data: dict[str, JsonValue] = {
         'name': name,
         **exclude_none(display_name=display_name, description=description),
     }
@@ -402,7 +402,7 @@ async def update_iam_group(
 
     token = kwargs.get('token')
 
-    update_data: dict[str, object] = exclude_none(
+    update_data: dict[str, JsonValue] = exclude_none(
         display_name=display_name, description=description
     )
 
@@ -665,7 +665,7 @@ async def create_iam_application(
 
     token = kwargs.get('token')
 
-    app_data: dict[str, object] = {
+    app_data: dict[str, JsonValue] = {
         'name': name,
         **exclude_none(description=description, service_type=service_type),
     }
@@ -739,7 +739,7 @@ async def update_iam_application(
 
     token = kwargs.get('token')
 
-    update_data: dict[str, object] = exclude_none(name=name, description=description)
+    update_data: dict[str, JsonValue] = exclude_none(name=name, description=description)
 
     if not update_data:
         return error_response('No update data provided')
@@ -822,7 +822,7 @@ async def assign_application_system_users(
         endpoint=f'/api/iam/applications/{app_id}/system-users/',
         token=token,
         default_message='Failed to assign system users to IAM application',
-        data={'system_user_ids': system_user_ids},
+        data={'system_user_ids': list(system_user_ids)},
         app_id=app_id,
     )
 
@@ -865,6 +865,6 @@ async def unassign_application_system_users(
         endpoint=f'/api/iam/applications/{app_id}/system-users/unassign/',
         token=token,
         default_message='Failed to unassign system users from IAM application',
-        data={'system_user_ids': system_user_ids},
+        data={'system_user_ids': list(system_user_ids)},
         app_id=app_id,
     )

@@ -183,7 +183,9 @@ def ledger_grant_of(access: AccessToken | None) -> LedgerGrant | None:
 def _claims_unverified(token: str) -> dict[str, JsonValue]:
     # Not utils.auth.decode_claims_unverified: utils.auth imports this module.
     try:
-        claims = jwt.decode(token, options={'verify_signature': False})
+        claims: dict[str, JsonValue] = jwt.decode(
+            token, options={'verify_signature': False}
+        )
     except jwt.InvalidTokenError:
         return {}
     return claims if isinstance(claims, dict) else {}
@@ -246,7 +248,7 @@ def decrypt(key: bytes, purpose: bytes, blob: object) -> dict[str, JsonValue] | 
         return None
     try:
         plaintext = AESGCM(key).decrypt(raw[:_NONCE_BYTES], raw[_NONCE_BYTES:], purpose)
-        payload = json.loads(plaintext)
+        payload: JsonValue = json.loads(plaintext)
     except (InvalidTag, ValueError):
         return None
     return payload if isinstance(payload, dict) else None

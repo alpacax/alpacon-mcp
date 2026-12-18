@@ -1,7 +1,7 @@
 """Command execution tools for Alpacon MCP server."""
 
 import asyncio
-from typing import Annotated, cast
+from typing import Annotated
 
 from pydantic import Field, Strict
 
@@ -55,6 +55,7 @@ from utils.types import (
     ToolErrorResponse,
     ToolResponse,
     WorkSessionId,
+    response_fields,
 )
 
 #: Bounds on a proposed reuse duration, in days. The server refuses
@@ -207,13 +208,15 @@ async def list_commands(
     # denial is observable nowhere else.
     entries = result.get('results') if isinstance(result, dict) else None
     sessions: dict[str, JsonValue] = {}
-    for entry in entries if isinstance(entries, list) else ():
+    if not isinstance(entries, list):
+        entries = []
+    for index, entry in enumerate(entries):
         if isinstance(entry, dict):
             _attach_sudo_denial(entry)
             _attach_file_phase_hint(entry)
             _attach_use_file_execution(entry)
             attach_rejection(entry)
-            await _attach_work_session_pause(
+            entries[index] = await _attach_work_session_pause(
                 entry,
                 entry,
                 region=region,
@@ -290,7 +293,7 @@ async def execute_command(
         token=token,
     )
 
-    response = await _settle_submission(
+    response: ToolResponse = await _settle_submission(
         exec_data,
         server_id=server_id,
         command=command,
@@ -446,7 +449,7 @@ async def execute_file(
             token=token,
         )
         if not isinstance(read, str):
-            return {**context, **read}
+            return {**response_fields(context), **read}
         content = read
 
     if write_file and (
@@ -463,7 +466,7 @@ async def execute_file(
             token=token,
         )
     ):
-        return {**context, **write_err}
+        return {**response_fields(context), **write_err}
 
     exec_data = await _submit_file_execution(
         server_id=server_id,
@@ -487,7 +490,7 @@ async def execute_file(
         token=token,
     )
 
-    response = await _settle_submission(
+    response: ToolResponse = await _settle_submission(
         exec_data,
         server_id=server_id,
         workspace=workspace,
@@ -500,9 +503,12 @@ async def execute_file(
     # points at execute_command's env; on this lane the secret is inside the
     # script and env is refused, so the hint has to say where it goes instead.
     if response.get('error_code') == 'command_inline_credential':
-        response['message'] = cast(str, response['message']).replace(
-            INLINE_CREDENTIAL_HINT, FILE_EXEC_INLINE_CREDENTIAL_HINT
-        )
+        response = {
+            **response,
+            'message': response['message'].replace(
+                INLINE_CREDENTIAL_HINT, FILE_EXEC_INLINE_CREDENTIAL_HINT
+            ),
+        }
     response['file'] = file_echo
     return response
 
@@ -560,7 +566,7 @@ async def state_command_purpose(
     # The polled row carries the server and the command line, so neither has to
     # be re-stated here—and `server_id` is a validated tool parameter, so
     # accepting one this call does not need would only invite a rejected UUID.
-    response = await _poll_command_result(
+    response: ToolResponse = await _poll_command_result(
         command_id=command_id,
         workspace=workspace,
         timeout=timeout,

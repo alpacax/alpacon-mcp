@@ -9,7 +9,7 @@ from utils.common import build_list_params, error_response, exclude_none
 from utils.decorators import mcp_tool_handler
 from utils.http_client import http_client
 from utils.tool_annotations import ADDITIVE, DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY
-from utils.types import ServerId, ToolResponse
+from utils.types import JsonValue, ServerId, ToolResponse
 
 _KEY_ALGORITHM_DESCRIPTION = 'Key algorithm: rsa or ecdsa.'
 _KEY_SIZE_DESCRIPTION = '2048 or 4096 for RSA, 256 or 384 for ECDSA.'
@@ -104,7 +104,7 @@ async def create_certificate_authority(
     hosts it."""
     token = kwargs.get('token')
 
-    ca_data: dict[str, object] = {
+    ca_data: dict[str, JsonValue] = {
         'name': name,
         'domain': domain,
         'organization': organization,
@@ -187,7 +187,7 @@ async def update_certificate_authority(
     """Update a CA's supported validity settings; error when no field is given."""
     token = kwargs.get('token')
 
-    patch_data: dict[str, object] = exclude_none(
+    patch_data: dict[str, JsonValue] = exclude_none(
         default_valid_days=default_valid_days,
         max_valid_days=max_valid_days,
     )
@@ -315,9 +315,9 @@ async def create_sign_request(
             'At least one entry in domain_list or ip_list is required'
         )
 
-    csr_data: dict[str, object] = {
-        'domain_list': domains,
-        'ip_list': ips,
+    csr_data: dict[str, JsonValue] = {
+        'domain_list': list(domains),
+        'ip_list': list(ips),
         **exclude_none(valid_days=valid_days),
     }
 
@@ -586,7 +586,7 @@ async def revoke_certificate(
     """Create a revocation request under the CA host access and approver rules."""
     token = kwargs.get('token')
 
-    data: dict[str, object] = {
+    data: dict[str, JsonValue] = {
         'certificate': certificate_id,
         **exclude_none(reason=reason, requested_reason=requested_reason),
     }

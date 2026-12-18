@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from http import HTTPStatus
-from typing import TypedDict, cast
+from typing import TypedDict
 
 from pydantic import TypeAdapter
 
@@ -35,7 +35,7 @@ from utils.common import (
 )
 from utils.error_handler import MfaStepUpRequired
 from utils.notification_context import remember_console_link
-from utils.types import JsonValue, ToolResponse
+from utils.types import JsonValue, ToolResponse, response_fields
 
 #: The one prohibition every held-command response repeats. Each site appends
 #: its own reason—double execution here, a second approval request there—but the
@@ -83,7 +83,7 @@ def _purpose_required_response(
         else 'before the demand expires'
     )
     response: ToolResponse = {
-        **kwargs,
+        **response_fields(kwargs),
         'status': 'purpose_required',
         'category': 'COMMAND_PURPOSE_REQUIRED',
         'message': (
@@ -149,7 +149,7 @@ def _submission_error(
         workspace=workspace,
     )
     if response is not None and response.get('outcome_unknown') is True:
-        response['message'] = cast(str, response['message']) + (
+        message = response['message'] + (
             f' {DO_NOT_RESUBMIT} until list_commands for this server shows it '
             'is not there, read back past this call: keep one limit (at most 100), '
             'start at page 1 and follow next with page until the oldest entry predates '
@@ -158,6 +158,7 @@ def _submission_error(
             'either: ask a human to check before resubmitting. '
             'A resubmission may run it twice.'
         )
+        return {**response, 'message': message}
     return response
 
 
@@ -204,7 +205,7 @@ async def _submitted_response(
         **echo,
     )
     if isinstance(submitted, dict):
-        await _attach_work_session_pause(
+        response = await _attach_work_session_pause(
             response, submitted, region=region, workspace=workspace, token=token
         )
     return response
@@ -223,7 +224,7 @@ async def _submitted_entry(
     if isinstance(row, dict) and isinstance(command_id := row.get('id'), str):
         entry['command_id'] = command_id
     if isinstance(row, dict):
-        await _attach_work_session_pause(
+        entry = await _attach_work_session_pause(
             entry,
             row,
             region=region,
@@ -342,7 +343,7 @@ async def _settled_response(
         stdin_fed=stdin_fed,
     )
     if response is not None:
-        await _attach_work_session_pause(
+        response = await _attach_work_session_pause(
             response, result, region=region, workspace=workspace, token=token
         )
     return response
@@ -457,7 +458,7 @@ def _settled_row_response(
                     workspace=workspace,
                     **echo,
                 )
-            _attach_file_execution_suggestion(
+            response = _attach_file_execution_suggestion(
                 response,
                 result,
                 server_id=echo.get('server_id', ''),
@@ -494,7 +495,7 @@ def _settled_row_response(
                 **echo,
             )
             if hint := attach_rejection(response, result):
-                response['message'] = cast(str, response['message']) + f'. {hint}'
+                response['message'] = response['message'] + f'. {hint}'
             return response
 
     return None
@@ -589,7 +590,7 @@ async def _poll_command_result(
                     workspace=workspace,
                     **echo,
                 )
-                await _attach_work_session_pause(
+                paused = await _attach_work_session_pause(
                     paused, result, region=region, workspace=workspace, token=token
                 )
                 if 'next_action' in paused:
@@ -680,7 +681,6 @@ async def _command_status_response(
         region=region,
         workspace=workspace,
     )
-    await _attach_work_session_pause(
+    return await _attach_work_session_pause(
         response, result, region=region, workspace=workspace, token=token
     )
-    return response

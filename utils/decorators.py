@@ -52,7 +52,13 @@ from utils.notification_context import ConsoleLinks, capture_console_links
 from utils.recovery_hints import enrich_error_response
 from utils.response_warning import with_response_warning
 from utils.session_admission import explain_refused_wait
-from utils.types import JsonValue, ToolErrorResponse, ToolResponse, ToolResult
+from utils.types import (
+    ToolErrorResponse,
+    ToolResponse,
+    ToolResult,
+    is_json_value,
+    is_tool_response,
+)
 from utils.workspace_resolver import resolve_workspace
 
 logger = get_logger('decorators')
@@ -371,6 +377,11 @@ def _published_region(
     )
 
 
+def _function_name(func: Callable[..., object]) -> str:
+    # Each decorated tool is a Python function; Callable has no __name__.
+    return cast(FunctionType, func).__name__
+
+
 def with_token_validation[**P, R](
     func: Callable[P, Awaitable[R]], requires_workspace: bool = True
 ) -> Callable[P, Awaitable[ToolResult[R]]]:
@@ -397,7 +408,7 @@ def with_token_validation[**P, R](
     )
     if catch_all is None:
         raise TypeError(
-            f'{cast(FunctionType, func).__name__} declares no **kwargs, so there is nowhere to inject '
+            f'{_function_name(func)} declares no **kwargs, so there is nowhere to inject '
             'the token'
         )
 
@@ -504,7 +515,7 @@ def with_token_validation[**P, R](
         extra_kwargs = bound_args.arguments.get(catch_all, {})
 
         # Workspace-scoped calls resolve a missing region or return an error above.
-        workspace_region = cast(str, region) if requires_workspace else ''
+        workspace_region = region if isinstance(region, str) else ''
         if auth_enabled:
             # Streamable-HTTP mode — JWT auth only
             if requires_workspace and not _validate_jwt_workspace(
@@ -544,7 +555,7 @@ def with_token_validation[**P, R](
     return wrapper
 
 
-def _enriched_call_result(result: CallToolResult, tool_name: str) -> CallToolResult:
+def _enriched_call_result[T: CallToolResult](result: T, tool_name: str) -> T:
     """Recovery hints for a CallToolResult's error body; its text block is re-rendered as
     that body's JSON, the form a tool returning CallToolResult uses."""
     body = result.structured_content
@@ -562,9 +573,11 @@ def _inactive_session_refusals(
 ) -> dict[str | None, ToolResponse]:
     """Find inactive-session refusals by server id, with None for the top-level result."""
     return {
-        key: cast(ToolResponse, entry)
+        key: entry
         for key, entry in ((None, result), *batch.items())
-        if isinstance(entry, dict) and entry.get('category') == 'WORK_SESSION_PENDING'
+        if isinstance(entry, dict)
+        and entry.get('category') == 'WORK_SESSION_PENDING'
+        and is_tool_response(entry)
     }
 
 
@@ -638,7 +651,7 @@ def with_error_handling[**P, R](
     """Turn an unhandled exception into an error response with recovery hints. UpstreamAuthError
     propagates; an MFA step-up becomes the mfa_required result at the outermost call only,
     and a read_only tool always asks for the whole call to be retried."""
-    func_name = cast(FunctionType, func).__name__
+    func_name = _function_name(func)
     sig = inspect.signature(func)
 
     def call_arguments(*args: object, **kwargs: object) -> dict[str, object]:
@@ -679,13 +692,14 @@ def with_error_handling[**P, R](
                             )
                     else:
                         if replacement is not None:
-                            return enrich_error_response(
-                                cast(ToolErrorResponse, replacement),
-                                tool_name=func_name,
+                            # The replacement has the same tool envelope as the refusal.
+                            return cast(
+                                R,
+                                enrich_error_response(replacement, tool_name=func_name),
                             )
                 return enrich_error_response(result, tool_name=func_name)
             if isinstance(result, CallToolResult):
-                return cast(ToolResult[R], _enriched_call_result(result, func_name))
+                return _enriched_call_result(result, func_name)
 
             return result
 
@@ -697,15 +711,17 @@ def with_error_handling[**P, R](
         except Exception as e:
             arguments = call_arguments(*args, **kwargs)
             # These signature fields carry JSON arguments from the MCP client.
-            workspace = cast(JsonValue, arguments.get('workspace', 'unknown'))
-            region = cast(JsonValue, arguments.get('region', 'unknown'))
+            workspace = arguments.get('workspace', 'unknown')
+            region = arguments.get('region', 'unknown')
 
             # Log the error with context
             logger.exception('%s failed for %s.%s: %s', func_name, workspace, region, e)
 
             # Return standardized error response with recovery hints
             resp = error_response(
-                f'Failed in {func_name}: {str(e)}', workspace=workspace, region=region
+                f'Failed in {func_name}: {str(e)}',
+                workspace=workspace if is_json_value(workspace) else 'unknown',
+                region=region if is_json_value(region) else 'unknown',
             )
             return enrich_error_response(resp, tool_name=func_name)
 
@@ -754,6 +770,7 @@ def with_error_handling[**P, R](
                     except MfaStepUpRequired:
                         raised = True
                 if not call.required:
+                    # A recorded step-up is what lets the refusal replace the tool result.
                     return signalled(cast(ToolResult[R], result), console_links)
                 source = call.source
                 logger.info('%s needs an MFA step-up (source=%s)', func_name, source)
@@ -770,12 +787,14 @@ def with_error_handling[**P, R](
             retry=retry,
             already_sent=call.sent,
             apps_declared=apps_declaration() == 'declared',
-            partial_result=cast(JsonValue, result),
+            partial_result=result if is_json_value(result) else None,
         )
         if retry == 'whole':
             elicited = mfa_elicitation.elicitation(step_up, previous)
             if elicited is not None:
+                # URL elicitation bypasses the tool's published result schema.
                 return cast(ToolResult[R], elicited)
+        # MFA may replace the published result with a protocol-level envelope.
         return cast(ToolResult[R], step_up)
 
     if sig.return_annotation is ToolResponse:
@@ -829,7 +848,7 @@ def with_logging[**P, R](func: Callable[P, Awaitable[R]]) -> Callable[P, Awaitab
 
     @wraps(func)
     async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-        func_name = cast(FunctionType, func).__name__
+        func_name = _function_name(func)
 
         # Guarded, not merely lazy: %s defers the formatting but not the bind
         # and the summary, which run before the record exists.
@@ -864,7 +883,7 @@ def require_jwt_auth[**P, R](
             isinstance(token, str) and AlpaconHTTPClient._is_jwt(token)
         ):
             return error_response(
-                f'{cast(FunctionType, func).__name__} requires JWT (OAuth/SSO) authentication and '
+                f'{_function_name(func)} requires JWT (OAuth/SSO) authentication and '
                 'cannot be performed with a static API token. '
                 'Re-authenticate via browser-based SSO and retry.'
             )

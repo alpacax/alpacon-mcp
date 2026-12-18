@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from http import HTTPStatus
-from typing import Annotated, cast
+from typing import Annotated
 from urllib.parse import urlsplit
 
 from pydantic import Field, HttpUrl
@@ -130,8 +130,8 @@ async def _acl_change_response(
     )
     if response.get('status_code') == HTTPStatus.BAD_REQUEST and 'hint' not in response:
         if hint := _SERVICE_TOKEN_REFUSAL_HINTS.get(response.get('error_code', '')):
-            message = cast(str, response['message']).rstrip('.')
-            response['message'] = f'{message}. {hint}'
+            message = response['message'].rstrip('.')
+            return {**response, 'message': f'{message}. {hint}'}
         return response
 
     # The HTTP client returns the JSON body of a 202 without its status code.
