@@ -211,8 +211,7 @@ _UUID_IDENTIFIERS = frozenset({'server_id', 'session_id'})
 # same value through ALPACON_WORK_SESSION passed.
 _EXEMPT_IDENTIFIERS = frozenset({'work_session_id'})
 
-# limit and page_size both mean a page size and reach the API as page_size; no tool
-# has both. page is the 1-based page number.
+# Both limit and page_size map to the API's page_size; no tool has both.
 _PAGINATION_FIELDS = ('limit', 'page_size', 'page')
 
 

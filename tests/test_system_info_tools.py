@@ -254,13 +254,21 @@ class TestListSystemUsers:
     async def test_list_system_users_sends_page_and_page_size(
         self, mock_http_client, mock_token_manager
     ):
-        mock_http_client.get.return_value = {'count': 80, 'results': []}
+        mock_http_client.get.return_value = {
+            'count': 101,
+            'current': 2,
+            'previous': 1,
+            'next': None,
+            'last': 2,
+            'results': [{'username': 'alice'}],
+        }
 
         result = await list_system_users(
             server_id=SERVER_ID, workspace='testworkspace', page=2, limit=100
         )
 
         assert result['status'] == 'success'
+        assert result['data'] == mock_http_client.get.return_value
         assert mock_http_client.get.call_args.kwargs['params'] == {
             'page': 2,
             'page_size': 100,
