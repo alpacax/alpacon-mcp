@@ -179,6 +179,9 @@ Things the code will not tell you at a glance:
   Prefer the visible nested `work_session.status`: history omits the flat pause
   marker and session id. Read the session only when its current state is absent;
   only a currently paused session gets `requires_human_approval` for the pause.
+  Once a request of the call went through, that read failing for MFA or a sign-in
+  leaves the status `null` and keeps the result, which holds created commands
+  (#557); a sign-in another request of the call needs still replaces it.
   Keep lookups local to the call. An unverified trigger still gets one event-only
   alert; remember its command id when later linking it to a known pause episode.
   Compact nested sessions omit `paused_at`: share one current pause identity

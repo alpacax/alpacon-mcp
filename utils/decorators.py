@@ -596,18 +596,23 @@ async def _attach_refused_session_wait(
         logger.warning('Could not read what a refused session waits for', exc_info=True)
 
 
-def _name_sign_in_due(
-    refusals: list[ToolResponse], *, with_mfa: bool, fleet: bool, sent: list[str]
-) -> None:
-    """Say in the refusals that the next session read asks for a sign-in, which this
-    result leaves out, and what of this call must not be sent again."""
-    due = (
+def sign_in_due(*, with_mfa: bool) -> str:
+    """The sentence naming the sign-in that a result leaves to the next session read."""
+    return (
         'Reading this Work Session needs a sign-in with MFA, and the next '
         'work_session_get call asks for it.'
         if with_mfa
         else 'Alpacon no longer accepts the current sign-in, and the next '
         'work_session_get call asks for a new one.'
     )
+
+
+def _name_sign_in_due(
+    refusals: list[ToolResponse], *, with_mfa: bool, fleet: bool, sent: list[str]
+) -> None:
+    """Say in the refusals that the next session read asks for a sign-in, which this
+    result leaves out, and what of this call must not be sent again."""
+    due = sign_in_due(with_mfa=with_mfa)
     done = (
         'Do not resend the commands that were accepted.'
         if fleet
@@ -638,8 +643,7 @@ def with_error_handling[**P, R](
 
             if isinstance(result, dict):
                 if refusals := _inactive_session_refusals(result):
-                    signal = request_signal.current_signal()
-                    already_signalled = bool(signal)
+                    already_signalled = request_signal.is_set()
                     try:
                         await _attach_refused_session_wait(
                             refusals, call_arguments(*args, **kwargs)
@@ -655,14 +659,13 @@ def with_error_handling[**P, R](
                             raise
                         # A sign-in would replace the result: leave it to the next
                         # call, unless a request of this one needed it too.
-                        if signal and not already_signalled:
+                        if taken := request_signal.withdraw_if_new(already_signalled):
                             _name_sign_in_due(
                                 refusals,
-                                with_mfa=bool(signal.get('mfa_required')),
+                                with_mfa=bool(taken.get('mfa_required')),
                                 fleet=fleet,
                                 sent=sent,
                             )
-                            signal.clear()
                 return enrich_error_response(result, tool_name=func_name)
             if isinstance(result, CallToolResult):
                 return cast(ToolResult[R], _enriched_call_result(result, func_name))

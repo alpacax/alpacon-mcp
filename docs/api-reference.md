@@ -464,6 +464,13 @@ Only when current state is absent does the tool read the session separately.
 Only a currently paused session adds
 pause stop guidance and `requires_human_approval: true`; an unavailable status is `null` and
 asks the agent to verify with `work_session_get`, without claiming the session is paused.
+In hosted (remote) mode, once a request of the call went through, a call keeps its result, with
+the `command_id` of each command it created, when that read needs MFA or a new sign-in: the
+status is `null`, and `next_action` names the MFA, or the sign-in that the next
+`work_session_get` call asks for. With MFA the answer is `status="mfa_required"` with that
+result in `partial_result`. A sign-in that another request of the call needs, such as the next
+server's submission with `parallel: false`, still replaces the result. A call that sent nothing,
+such as `check_command_status`, asks for MFA or the sign-in as before.
 A paused result also carries `work_session_paused_at` when the server supplies `paused_at`.
 Cancelled commands keep their cancellation guidance and any available pause metadata.
 If a true trigger's current status cannot be verified, its desktop alert says the session
@@ -758,7 +765,7 @@ refused servers only, with the same account: the file lane needs every target se
 so resubmitting the original target set can fail with `file_exec_unsupported_agent` on a server that
 was never refused.
 
-**MFA step-up:** a server whose entry in `deploy_shell_results` has `status: "mfa_required"` was refused for a fresh MFA, unlike a `status: "error"` entry, which a retry will not clear. It still counts in `failed_count`. The tool then answers `status: "mfa_required"` with the link and the entries above as `partial_result`; retry the `mfa_required` servers only, and with `parallel: false` the servers after the refused one were never sent.
+**MFA step-up:** a server whose entry in `deploy_shell_results` has `status: "mfa_required"` was refused for a fresh MFA, unlike a `status: "error"` entry, which a retry will not clear. It still counts in `failed_count`. The tool then answers `status: "mfa_required"` with the link and the entries above as `partial_result`; retry the `mfa_required` servers only, and with `parallel: false` the servers after the refused one were never sent. A server whose command was created keeps its `success` entry and `command_id` even when reading that command's paused Work Session needed the MFA.
 
 **Lost submission:** a server whose entry in `deploy_shell_results` carries `outcome_unknown: true` follows the `execute_command` rule: its command may exist and may have run, so check `list_commands` for that server, read back past the time of the call, before resubmitting to it, and ask a human when it is missing after more than one page.
 
