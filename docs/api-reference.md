@@ -42,7 +42,7 @@ All MCP tools follow a consistent response structure:
 }
 ```
 
-> **Note**: This is the shape of a generic HTTP error. On a 4xx, `message` is the tool's own guidance, not the raw HTTP line. A 5xx, a timeout, or an `outcome_unknown` error keeps the client's message instead, such as `Server error after N attempts`. Either way, branch on `status_code` and `error_code` rather than matching the text. Work Session gate codes take a different shape: `work_session_not_active` returns `"status": "pending_approval"` with `"category": "WORK_SESSION_PENDING"`, and every other gate code returns `"status": "error"` with the code in `code`, not `error_code`, plus `next_action`.
+> **Note**: This is the shape of a generic HTTP error. On a 4xx, `message` is the tool's own guidance, not the raw HTTP line. A 5xx, a timeout, or an `outcome_unknown` error keeps the client's message instead, such as `Server error after N attempts`. Either way, branch on `status_code` and `error_code` rather than matching the text. Work Session gate codes take a different shape: `work_session_not_active` returns `"status": "pending_approval"` with `"category": "WORK_SESSION_PENDING"` while the session waits, or `"status": "error"` with the code in `code` once a follow-up session read shows it was decided, and every other gate code returns `"status": "error"` with the code in `code`, not `error_code`, plus `next_action`. `work_session_not_active` stays `pending_approval` when the server does not report `risk_band_pending` or that read fails, unless the read needs MFA or a new sign-in: see [`work_session_create`](#work_session_create).
 
 A request is retried with backoff after a 5xx, a timeout, or a network error, with one exception: a `POST` or `PATCH` is retried only when it never reached the server—no connection opened or came free from the pool, the proxy refused the tunnel, the URL scheme cannot be sent, or the server answered 503 `auth_verification_unavailable`, which it sends before any view runs. Once it may have reached the server (a read or write timeout, a broken connection, any other 5xx, or an unexpected error such as a 2xx whose body cannot be read), the tool's error comes back at once with `outcome_unknown: true` and no `recovery_hints`, because sending it again could repeat what it did. Check whether the write took effect before calling the tool again. An error without the field was not acted on, or came from a method that is safe to resend (#392).
 
@@ -1046,6 +1046,29 @@ Open a session. **Parameters:** `workspace`, `scopes` (array; agents may request
 
 A session that needs human approval comes back with `status="pending_approval"`, and no command or file transfer runs in it until a human approves it out-of-band (Alpacon web console or Slack). Surface it to a person, then call `work_session_get` and proceed once `data.status` is `active`; stop if it is `rejected`, `cancelled`, `expired`, `revoked`, or `completed`, since those never become active.
 
+On an Alpacon server that reports how a session is admitted, the result also carries `admission_state` beside `status`:
+
+| `admission_state` | Meaning | What to do |
+|---|---|---|
+| `risk_band_pending` | The server is still rating the session's risk and has asked no approver. | Wait, then read the session again. |
+| `approval_pending` | The session waits for a person. | Tell the person, then wait. |
+| `opened_by_rule` | A workspace rule opened the session; no person approved it. | Proceed once `data.status` is `active`. |
+| `approved_by_person` | A person approved the session. | Proceed once `data.status` is `active`. |
+| `rejected_by_rule` | A workspace rule rejected the session. `data.rejection_gate` names the gate and `data.next_step` the next step. | Stop and tell the person. |
+
+A newly created session waiting for its rating keeps `status="pending_approval"` and `category="WORK_SESSION_PENDING"`. The `work_session_create`, `work_session_get` and `work_session_update` results that report this wait carry `requires_human_approval: false`, because a rule may still open the session without a person. `work_session_list` carries only the `admission_states` map, without that flag. Do not close, recreate or reword a session to change its rating. The rating itself is `data.ai_suggestion.risk_level`, passed through when the server returns it; the server returns it to this client after a rule or a person admits the session, or after a person rejects it, and the client never fills it in. `admission_state` is absent when the server does not report these fields, and when none of the five applies: a person rejected the session, or it opened without either a rule or an approval deciding it.
+
+A command or file transfer refused with `work_session_not_active` names the same wait. The client reads the session once to find it, and adds `admission_state` when one applies. During the rating the refusal carries the rating guidance and `requires_human_approval: false`. If the session was decided between the refusal and that read, the result is `status="error"` with `code="work_session_not_active"` and no `category`: `next_action` says to retry in a session that was admitted, to stop when the session ended, or to wait for a person to resume a paused one. `rejection_gate` names the gate when a rule rejected the session. When the server does not report the state, or the session cannot be read, the refusal asks for human approval as before.
+
+In hosted (remote) mode, that read can itself need MFA or a new sign-in:
+
+| The read needs | Nothing went through before the refusal | A request went through: an accepted command of `execute_command_multi_server`, or the upload of `execute_file` with `write_file` |
+|---|---|---|
+| MFA | [`status="mfa_required"`](#mfa-step-up-required); retry the whole call | `status="mfa_required"`, with a fleet result in `partial_result` and a single operation's requests in `already_sent` |
+| A new sign-in, with or without MFA | A sign-in challenge instead of a result | The result, so that an accepted command keeps its `command_id`. A refused entry stays `pending_approval`, and its `next_action` says that the next `work_session_get` asks for the sign-in and what must not be sent again. If a request of the call needed the sign-in too, the challenge replaces the result |
+
+If fetching the MFA link for a `partial_result` needs a new sign-in, the challenge still replaces the result ([#558](https://github.com/alpacax/alpacon-mcp/issues/558)).
+
 When the created session is `pending`, `approved`, or `active`, the result's `next_action` names `work_session_update` and the returned session ID: use it, with every server the session keeps, to widen this session if more servers are needed instead of creating another one. For a pending session, this guidance follows the existing human-approval and status-check instructions. Refusal and error results do not gain this guidance.
 
 ### `work_session_get` / `work_session_list`
@@ -1053,7 +1076,13 @@ When the created session is `pending`, `approved`, or `active`, the result's `ne
 A paused `work_session_get` result adds top-level `requires_human_approval: true` and
 `next_action` to wait for a person to resume or end the session in the web console.
 Continue only when `data.status` is `active`; stop polling when it ends or expires
-(`completed`, `revoked`, `expired`, `rejected` or `cancelled`). Reading status does not notify.
+(`completed`, `revoked`, `expired`, `rejected` or `cancelled`). A read notifies only when it shows how a wait that this process announced has ended; a read of any other session is silent.
+
+`work_session_get` adds the same top-level `admission_state` as [`work_session_create`](#work_session_create),
+with a `next_action` for `risk_band_pending`, `approval_pending` and `rejected_by_rule`, and
+`requires_human_approval: true` for `approval_pending`. `work_session_update` adds them when
+the change applies at once. `work_session_list` adds `admission_states`, a map from session id
+to state that leaves out sessions without one. `data` stays as the server sent it.
 
 Read one session (`session_id`) or list them (`status`, `requester_type`, `limit` filters). A session names only the servers and clusters the caller reaches; see [Servers you do not reach](#servers-you-do-not-reach).
 
@@ -1093,7 +1122,7 @@ Unlike `work_session_timeline` and the audit lists, this tool does not walk the 
 ### `work_session_close` / `work_session_analyze`
 Close a session (triggers AI security analysis) or re-run analysis on a terminal session (`force` to redo).
 
-**Gate error codes:** `work_session_not_active` returns `status="pending_approval"`; `work_session_required`, `work_session_not_usable`, `work_session_expired`, `work_session_scope_not_allowed`, `work_session_server_not_allowed`, and `work_session_assignee_mismatch` return `status="error"` with a `next_action`. Set `ALPACON_WORK_SESSION` to supply a default session id when a tool's `work_session_id` argument is omitted.
+**Gate error codes:** `work_session_not_active` returns `status="pending_approval"` while the session waits, or `status="error"` with a `next_action` once a follow-up session read shows it was decided. `work_session_not_active` stays `pending_approval` when the server does not report `risk_band_pending` or that read fails, unless the read needs MFA or a new sign-in: see [`work_session_create`](#work_session_create). `work_session_required`, `work_session_not_usable`, `work_session_expired`, `work_session_scope_not_allowed`, `work_session_server_not_allowed`, and `work_session_assignee_mismatch` return `status="error"` with a `next_action`. Set `ALPACON_WORK_SESSION` to supply a default session id when a tool's `work_session_id` argument is omitted.
 
 ---
 
@@ -1408,6 +1437,8 @@ A server `hint` is appended to `message` and replaces every local hint: the per-
 ### Local desktop signals
 
 When the MCP server runs locally over stdio, a command or file-transfer refusal raises `Alpacon: command denied` or `Alpacon: file transfer denied`, a result awaiting human approval raises `Alpacon: approval pending` (`Alpacon: confirmation pending` when its `approval_lane` is `assignee`, with a body that reads `<command> needs your own confirmation.`, names the session, and says `Confirm or reject it in the Alpacon web console.`, followed by the console link, under the same rate limit), and a refusal with code `session_paused`, or a command result marked `work_session_paused: true` or carrying the denial code `session_paused` or `superseded_by_pause` whose current Work Session is still paused, raises `Alpacon: session paused`; reading a paused session's status does not. A denial alone does not indicate a paused session. Approvals and session recovery still require a human; the notification does not grant access or retry an operation. `explain_approval_decision` only explains how a human decides and never notifies. Sudo policy requests are described as sudo policy requests waiting for approval, rather than Work Session waits.
+
+A Work Session created while the server rates its risk, or a command or file transfer refused meanwhile, raises `Alpacon: risk rating pending` instead of an approval signal. For a Work Session this process created and announced as waiting, the first `work_session_get`, `work_session_update` or refused operation that finds the wait over announces the result once: `Alpacon: approval pending` when the rating sent it to an approver, `Alpacon: session opened by a rule`, `Alpacon: session approved`, or `Alpacon: session rejected by a rule` with the gate. An update that is queued for approval raises only the approval signal for that change, and the next of those results announces how the wait ended. A session that opened at creation, or that another process created, raises none of these, also when a refused operation finds it decided.
 
 Refusal notifications are limited to `execute_command`, `execute_command_multi_server`, `execute_file`, `check_command_status`, `state_command_purpose`, `webftp_upload_file`, `webftp_upload_content`, `webftp_download_file`, `webftp_bulk_upload`, `webftp_bulk_download`, `restart_agent`, `upgrade_agent`, `install_pam`, and `update_information` (`DENIAL_TOOLS` in `utils/local_signal.py`), and the gates `server_reach`, `command_preapproval`, `command_acl`, `file_acl`, `risk`, `approval`, `sudo`, `work_session`, and `block`. Approval expiry, cancellation or rule change, authentication and MFA errors, and missing presence, role, token scope, or authentication do not raise refusal notifications. Reading history through a `list_*` tool never notifies, including entries with sudo approval guidance. A pending `sudo_denial` read through `check_command_status`, `execute_command`, `execute_command_multi_server`, `execute_file`, or `state_command_purpose` does notify.
 

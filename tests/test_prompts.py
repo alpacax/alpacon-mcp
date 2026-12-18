@@ -93,6 +93,27 @@ async def test_work_session_workflow_pending_approval_names_status_and_stop_stat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('name', ['work_session_workflow', 'incident_response'])
+async def test_a_prompt_waits_for_a_person_only_when_one_must_approve(name):
+    """A workspace rule can open a session after its risk rating with no person."""
+    text = ' '.join((await _render(name, EXPECTED[name])).split())
+    assert '`risk_band_pending`' in text
+    assert '`approval_pending`' in text
+    assert '`data.status`' in text
+    assert 'wait for human approval' not in text
+    assert 'so the session routes to a human approver' not in text
+
+
+@pytest.mark.asyncio
+async def test_incident_response_asks_for_approval_only_of_a_pending_session():
+    """An active session can carry no admission_state, and needs no approval."""
+    text = ' '.join(
+        (await _render('incident_response', {'server_id': 'srv-1'})).split()
+    )
+    assert 'While it is `pending`, ask a human to approve it only when' in text
+
+
+@pytest.mark.asyncio
 async def test_security_audit_tells_the_model_to_check_walk_completeness():
     text = await _render('security_audit', {'work_session_id': 'sess-9'})
 

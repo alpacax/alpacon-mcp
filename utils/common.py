@@ -43,8 +43,9 @@ WORK_SESSION_PURPOSE_APPROVAL_HINT = (
     'queued for human approval even for an admin or group manager, unless the workspace '
     'uses advisory execution control. Wait until the change applies before retrying.'
 )
+WORK_SESSION_NOT_ACTIVE = 'The attached Work Session is not active yet.'
 _WORK_SESSION_NOT_ACTIVE_MESSAGE = (
-    'The attached Work Session is not active yet. A human must approve '
+    f'{WORK_SESSION_NOT_ACTIVE} A human must approve '
     'it out-of-band (Alpacon web console or Slack)'
 )
 
@@ -149,6 +150,15 @@ PAUSE_DENIAL_CODES: frozenset[str] = frozenset(
 
 # The stored status of a paused Work Session.
 WORK_SESSION_STATUS_PAUSED = 'paused'
+
+# The stored statuses a Work Session never leaves.
+WORK_SESSION_ENDED_STATUSES = (
+    'rejected',
+    'cancelled',
+    'completed',
+    'expired',
+    'revoked',
+)
 
 WORK_SESSION_PAUSED_NEXT_ACTION = (
     'The Work Session is paused. Stop: do not retry, resubmit, or open another '

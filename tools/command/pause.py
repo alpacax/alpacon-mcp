@@ -3,7 +3,11 @@
 from collections.abc import MutableMapping
 
 from tools.command.submission import _COMMAND_IN_PROGRESS, _CommandRecord
-from utils.common import PAUSE_DENIAL_CODES, WORK_SESSION_PAUSED_NEXT_ACTION
+from utils.common import (
+    PAUSE_DENIAL_CODES,
+    WORK_SESSION_ENDED_STATUSES,
+    WORK_SESSION_PAUSED_NEXT_ACTION,
+)
 from utils.decorators import validate_path_identifier
 from utils.http_client import http_client
 from utils.types import JsonValue
@@ -100,7 +104,7 @@ async def _attach_work_session_pause(
     if result.get('status') == 'cancelled':
         return
     if status != 'paused':
-        if status in ('completed', 'revoked', 'expired', 'rejected', 'cancelled'):
+        if status in WORK_SESSION_ENDED_STATUSES:
             response['message'] = f'The Work Session is {status}; it cannot resume.'
             response['next_action'] = (
                 'The Work Session has ended. Stop polling and tell the user; '
