@@ -6,8 +6,9 @@ import inspect
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from functools import wraps
+from types import FunctionType
 from typing import Annotated, Protocol, cast
 
 from mcp.server.auth.middleware.auth_context import get_access_token
@@ -51,7 +52,13 @@ from utils.notification_context import ConsoleLinks, capture_console_links
 from utils.recovery_hints import enrich_error_response
 from utils.response_warning import with_response_warning
 from utils.session_admission import explain_refused_wait
-from utils.types import JsonValue, ToolErrorResponse, ToolResponse, ToolResult
+from utils.types import (
+    ToolErrorResponse,
+    ToolResponse,
+    ToolResult,
+    is_json_value,
+    is_tool_response,
+)
 from utils.workspace_resolver import resolve_workspace
 
 logger = get_logger('decorators')
@@ -364,9 +371,15 @@ def _published_region(
     description = REGION_DESCRIPTION if requires_workspace else ALL_REGIONS_DESCRIPTION
     accepted = Region.__value__ if serves_dev_region() else ServedRegion.__value__
     return param.replace(
-        annotation=Annotated[accepted | None, Field(description=description)],
+        # inspect needs the runtime, deployment-specific annotation.
+        annotation=Annotated[accepted | None, Field(description=description)],  # ty: ignore[invalid-type-form]
         default=None,
     )
+
+
+def _function_name(func: Callable[..., object]) -> str:
+    # Each decorated tool is a Python function; Callable has no __name__.
+    return cast(FunctionType, func).__name__
 
 
 def with_token_validation[**P, R](
@@ -395,7 +408,7 @@ def with_token_validation[**P, R](
     )
     if catch_all is None:
         raise TypeError(
-            f'{func.__name__} declares no **kwargs, so there is nowhere to inject '
+            f'{_function_name(func)} declares no **kwargs, so there is nowhere to inject '
             'the token'
         )
 
@@ -501,10 +514,12 @@ def with_token_validation[**P, R](
 
         extra_kwargs = bound_args.arguments.get(catch_all, {})
 
+        # Workspace-scoped calls resolve a missing region or return an error above.
+        workspace_region = region if isinstance(region, str) else ''
         if auth_enabled:
             # Streamable-HTTP mode — JWT auth only
             if requires_workspace and not _validate_jwt_workspace(
-                jwt_workspaces, region, workspace
+                jwt_workspaces, workspace_region, workspace
             ):
                 return error_response(
                     f'Workspace {workspace}.{region} not authorized by JWT',
@@ -515,9 +530,9 @@ def with_token_validation[**P, R](
             extra_kwargs['token'] = jwt_token
         elif requires_workspace:
             # stdio mode — token.json only
-            token = validate_token(region, workspace)
+            token = validate_token(workspace_region, workspace)
             if not token:
-                return token_error_response(region, workspace)
+                return token_error_response(workspace_region, workspace)
             extra_kwargs['token'] = token
 
         bound_args.arguments[catch_all] = extra_kwargs
@@ -535,12 +550,12 @@ def with_token_validation[**P, R](
         elif p.name == 'workspace' and requires_workspace:
             p = _published_workspace(p)
         new_params.append(p)
-    wrapper.__signature__ = original_sig.replace(parameters=new_params)  # type: ignore[attr-defined]
+    vars(wrapper)['__signature__'] = original_sig.replace(parameters=new_params)
 
     return wrapper
 
 
-def _enriched_call_result(result: CallToolResult, tool_name: str) -> CallToolResult:
+def _enriched_call_result[T: CallToolResult](result: T, tool_name: str) -> T:
     """Recovery hints for a CallToolResult's error body; its text block is re-rendered as
     that body's JSON, the form a tool returning CallToolResult uses."""
     body = result.structured_content
@@ -553,34 +568,34 @@ def _enriched_call_result(result: CallToolResult, tool_name: str) -> CallToolRes
     return result.model_copy(update={'structured_content': enriched, 'content': [text]})
 
 
-def _inactive_session_refusals(result: dict[str, object]) -> list[ToolResponse]:
-    """The refusals in ``result``, one per server in a fleet command, that say the
-    Work Session is not active yet."""
-    batch = result.get('deploy_shell_results')
-    return [
-        entry
-        for entry in (result, *(batch.values() if isinstance(batch, dict) else ()))
-        if isinstance(entry, dict) and entry.get('category') == 'WORK_SESSION_PENDING'
-    ]
+def _inactive_session_refusals(
+    result: dict[str, object], batch: dict[str, object]
+) -> dict[str | None, ToolResponse]:
+    """Find inactive-session refusals by server id, with None for the top-level result."""
+    return {
+        key: entry
+        for key, entry in ((None, result), *batch.items())
+        if isinstance(entry, dict)
+        and entry.get('category') == 'WORK_SESSION_PENDING'
+        and is_tool_response(entry)
+    }
 
 
 async def _attach_refused_session_wait(
-    refusals: list[ToolResponse], arguments: Mapping[str, object]
-) -> None:
-    """Read the Work Session the refusals are about, to say what it waits for.
-
-    A refusal does not say, and an earlier answer may be out of date by now. A read
-    that fails leaves the result as it is: in a fleet command it also holds the ids
-    of the commands that were accepted.
-    """
+    refusals: Mapping[str | None, ToolResponse],
+    arguments: Mapping[str, object],
+    batch: dict[str, object],
+) -> ToolResponse | None:
+    """Update fleet entries in place and return a replacement top-level refusal, if any."""
     explicit = arguments.get('work_session_id')
     # work_session_create has no such argument and describes its own session.
     if 'work_session_id' not in arguments or not isinstance(explicit, str | None):
-        return
+        return None
     session_id = resolve_work_session_id(explicit)
     if session_id is None or validate_path_identifier('work_session_id', session_id):
-        return
+        return None
     kwargs = arguments.get('kwargs')
+    replacement = None
     try:
         session = await http_client.get(
             region=str(arguments.get('region')),
@@ -588,16 +603,23 @@ async def _attach_refused_session_wait(
             endpoint=f'/api/work-sessions/sessions/{session_id}/',
             token=kwargs.get('token') if isinstance(kwargs, dict) else None,
         )
-        for refusal in refusals:
-            explain_refused_wait(refusal, session)
+        for server_id, refusal in refusals.items():
+            updated = explain_refused_wait(refusal, session)
+            if updated is refusal:
+                continue
+            if server_id is None:
+                replacement = updated
+            else:
+                batch[server_id] = updated
     except (UpstreamAuthError, MfaStepUpRequired):
         raise
     except Exception:
         logger.warning('Could not read what a refused session waits for', exc_info=True)
+    return replacement
 
 
 def _name_sign_in_due(
-    refusals: list[ToolResponse], *, with_mfa: bool, fleet: bool, sent: list[str]
+    refusals: Iterable[ToolResponse], *, with_mfa: bool, fleet: bool, sent: list[str]
 ) -> None:
     """Say in the refusals that the next session read asks for a sign-in, which this
     result leaves out, and what of this call must not be sent again."""
@@ -624,7 +646,7 @@ def with_error_handling[**P, R](
     """Turn an unhandled exception into an error response with recovery hints. UpstreamAuthError
     propagates; an MFA step-up becomes the mfa_required result at the outermost call only,
     and a read_only tool always asks for the whole call to be retried."""
-    func_name = func.__name__
+    func_name = _function_name(func)
     sig = inspect.signature(func)
 
     def call_arguments(*args: object, **kwargs: object) -> dict[str, object]:
@@ -637,15 +659,17 @@ def with_error_handling[**P, R](
             result = await func(*args, **kwargs)
 
             if isinstance(result, dict):
-                if refusals := _inactive_session_refusals(result):
+                batch = result.get('deploy_shell_results')
+                entries = batch if isinstance(batch, dict) else {}
+                if refusals := _inactive_session_refusals(result, entries):
                     signal = request_signal.current_signal()
                     already_signalled = bool(signal)
                     try:
-                        await _attach_refused_session_wait(
-                            refusals, call_arguments(*args, **kwargs)
+                        replacement = await _attach_refused_session_wait(
+                            refusals, call_arguments(*args, **kwargs), entries
                         )
                     except (UpstreamAuthError, MfaStepUpRequired) as exc:
-                        fleet = result.get('deploy_shell_results') is not None
+                        fleet = batch is not None
                         sent = mfa_step_up.sent_requests()
                         # With nothing sent the re-auth loses nothing, and a single
                         # operation's MFA step-up lists what it sent in already_sent.
@@ -657,15 +681,22 @@ def with_error_handling[**P, R](
                         # call, unless a request of this one needed it too.
                         if signal and not already_signalled:
                             _name_sign_in_due(
-                                refusals,
+                                refusals.values(),
                                 with_mfa=bool(signal.get('mfa_required')),
                                 fleet=fleet,
                                 sent=sent,
                             )
                             signal.clear()
+                    else:
+                        if replacement is not None:
+                            # The replacement has the same tool envelope as the refusal.
+                            return cast(
+                                R,
+                                enrich_error_response(replacement, tool_name=func_name),
+                            )
                 return enrich_error_response(result, tool_name=func_name)
             if isinstance(result, CallToolResult):
-                return cast(ToolResult[R], _enriched_call_result(result, func_name))
+                return _enriched_call_result(result, func_name)
 
             return result
 
@@ -676,6 +707,7 @@ def with_error_handling[**P, R](
 
         except Exception as e:
             arguments = call_arguments(*args, **kwargs)
+            # These signature fields carry JSON arguments from the MCP client.
             workspace = arguments.get('workspace', 'unknown')
             region = arguments.get('region', 'unknown')
 
@@ -684,7 +716,9 @@ def with_error_handling[**P, R](
 
             # Return standardized error response with recovery hints
             resp = error_response(
-                f'Failed in {func_name}: {str(e)}', workspace=workspace, region=region
+                f'Failed in {func_name}: {str(e)}',
+                workspace=workspace if is_json_value(workspace) else 'unknown',
+                region=region if is_json_value(region) else 'unknown',
             )
             return enrich_error_response(resp, tool_name=func_name)
 
@@ -733,6 +767,7 @@ def with_error_handling[**P, R](
                     except MfaStepUpRequired:
                         raised = True
                 if not call.required:
+                    # A recorded step-up is what lets the refusal replace the tool result.
                     return signalled(cast(ToolResult[R], result), console_links)
                 source = call.source
                 logger.info('%s needs an MFA step-up (source=%s)', func_name, source)
@@ -749,14 +784,21 @@ def with_error_handling[**P, R](
             retry=retry,
             already_sent=call.sent,
             apps_declared=apps_declaration() == 'declared',
-            partial_result=cast(JsonValue, result),
+            partial_result=result if is_json_value(result) else None,
         )
         if retry == 'whole':
             elicited = mfa_elicitation.elicitation(step_up, previous)
             if elicited is not None:
+                # URL elicitation bypasses the tool's published result schema.
                 return cast(ToolResult[R], elicited)
+        # MFA may replace the published result with a protocol-level envelope.
         return cast(ToolResult[R], step_up)
 
+    if sig.return_annotation is ToolResponse:
+        # The SDK derives the public schema from this signature. Keep the open object.
+        vars(wrapper)['__signature__'] = sig.replace(
+            return_annotation=dict[str, object]
+        )
     setattr(wrapper, ERROR_HANDLING_MARKER, True)
     return with_response_warning(wrapper)
 
@@ -803,7 +845,7 @@ def with_logging[**P, R](func: Callable[P, Awaitable[R]]) -> Callable[P, Awaitab
 
     @wraps(func)
     async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-        func_name = func.__name__
+        func_name = _function_name(func)
 
         # Guarded, not merely lazy: %s defers the formatting but not the bind
         # and the summary, which run before the record exists.
@@ -838,7 +880,7 @@ def require_jwt_auth[**P, R](
             isinstance(token, str) and AlpaconHTTPClient._is_jwt(token)
         ):
             return error_response(
-                f'{func.__name__} requires JWT (OAuth/SSO) authentication and '
+                f'{_function_name(func)} requires JWT (OAuth/SSO) authentication and '
                 'cannot be performed with a static API token. '
                 'Re-authenticate via browser-based SSO and retry.'
             )

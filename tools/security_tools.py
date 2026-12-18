@@ -1,5 +1,6 @@
 """Security ACL tools for Alpacon MCP server."""
 
+from collections.abc import Mapping
 from http import HTTPStatus
 from typing import Annotated
 from urllib.parse import urlsplit
@@ -24,8 +25,8 @@ from utils.http_client import http_client
 from utils.tool_annotations import ADDITIVE, DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY
 from utils.types import (
     ApiMethod,
+    JsonValue,
     OptionalServerId,
-    RequestBody,
     ServerId,
     ServerIds,
     ToolErrorResponse,
@@ -106,7 +107,7 @@ async def _acl_change_response(
     workspace: str,
     endpoint: str,
     token: str | None,
-    data: RequestBody,
+    data: Mapping[str, JsonValue],
     default_message: str,
     list_tool: str,
     acl_id: str | None = None,
@@ -128,7 +129,7 @@ async def _acl_change_response(
     if response.get('status_code') == HTTPStatus.BAD_REQUEST and 'hint' not in response:
         if hint := _SERVICE_TOKEN_REFUSAL_HINTS.get(response.get('error_code', '')):
             message = response['message'].rstrip('.')
-            response['message'] = f'{message}. {hint}'
+            return {**response, 'message': f'{message}. {hint}'}
         return response
 
     # The HTTP client returns the JSON body of a 202 without its status code.
@@ -293,7 +294,7 @@ async def create_command_acl(
 
     token = kwargs.get('token')
 
-    acl_data: dict[str, object] = {
+    acl_data: dict[str, JsonValue] = {
         'command': command,
         'username': username,
         'groupname': groupname,
@@ -337,7 +338,7 @@ async def update_command_acl(
 
     token = kwargs.get('token')
 
-    update_data: dict[str, object] = exclude_none(
+    update_data: dict[str, JsonValue] = exclude_none(
         command=command, username=username, groupname=groupname
     )
 
@@ -450,7 +451,7 @@ async def create_server_acl(
 
     token = kwargs.get('token')
 
-    acl_data: dict[str, object] = {'server': server_id}
+    acl_data: dict[str, JsonValue] = {'server': server_id}
     acl_data.update(exclude_none(token=api_token_id, service_token=service_token_id))
 
     return await _acl_change_response(
@@ -486,7 +487,7 @@ async def update_server_acl(
 
     token = kwargs.get('token')
 
-    update_data: dict[str, object] = exclude_none(server=server_id)
+    update_data: dict[str, JsonValue] = exclude_none(server=server_id)
     # When rebinding, null the opposing field explicitly: the server enforces
     # exactly-one-token-type, and PATCH keeps the old binding otherwise.
     if api_token_id is not None:
@@ -570,7 +571,7 @@ async def bulk_server_acl(
 
     token = kwargs.get('token')
 
-    body: dict[str, object] = {'servers': server_ids}
+    body: dict[str, JsonValue] = {'servers': list(server_ids)}
     body.update(exclude_none(token=api_token_id, service_token=service_token_id))
 
     endpoint = _API_SERVER_ACL_BULK if action == 'add' else _API_SERVER_ACL_BULK_DELETE
@@ -670,7 +671,7 @@ async def create_file_acl(
 
     token = kwargs.get('token')
 
-    acl_data: dict[str, object] = {
+    acl_data: dict[str, JsonValue] = {
         'path': path,
         'action': action,
         'username': username,
@@ -719,7 +720,7 @@ async def update_file_acl(
 
     token = kwargs.get('token')
 
-    update_data: dict[str, object] = exclude_none(
+    update_data: dict[str, JsonValue] = exclude_none(
         path=path, action=action, username=username, groupname=groupname
     )
 

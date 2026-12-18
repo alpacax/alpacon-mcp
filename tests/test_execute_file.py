@@ -13,6 +13,7 @@ from tests.command_support import (
 )
 from tests.command_support import mock_http_client as mock_http_client
 from tests.conftest import VALID_SERVER_ID, tool_descriptions
+from tests.json_assertions import json_object, json_string
 from tools.command.host_file import FILE_CONTENT_MAX_BYTES
 from tools.command.submission import PURPOSE_MAX_LENGTH, _submit_file_execution
 from tools.command_tools import FILE_REUSE_DAYS_MAX, FILE_REUSE_DAYS_MIN, execute_file
@@ -459,7 +460,7 @@ class TestExecuteFileLocalValidation:
         assert (
             result['message'] == FILE_EXEC_REFUSAL_HINTS['file_exec_invalid_reuse_days']
         )
-        assert result['file']['path'] == '/opt/deploy.sh'
+        assert json_object(result['file'])['path'] == '/opt/deploy.sh'
         mock_http_client.post.assert_not_called()
 
     @pytest.mark.asyncio
@@ -517,7 +518,7 @@ class TestExecuteFileLocalValidation:
         )
 
         assert result['error_code'] == 'file_exec_invalid_path'
-        assert 'absolute but contains' in result['message']
+        assert 'absolute but contains' in json_string(result['message'])
         assert result['field'] == 'path'
         mock_http_client.post.assert_not_called()
 
@@ -555,11 +556,11 @@ class TestExecuteFileRefusalRendering:
 
         assert result['status'] == 'error'
         assert result['error_code'] == code
-        assert keyword in result['message']
+        assert keyword in json_string(result['message'])
         # No request exists behind any of these; a pending shape would tell the
         # agent to wait for a human who was never asked.
         assert 'requires_human_approval' not in result
-        assert result['file']['path'] == '/opt/deploy.sh'
+        assert json_object(result['file'])['path'] == '/opt/deploy.sh'
 
     def test_every_refusal_code_has_a_hint(self):
         assert set(FILE_EXEC_REFUSAL_HINTS) == _FILE_EXEC_CODES
@@ -594,8 +595,8 @@ class TestExecuteFileRefusalRendering:
             )
 
         assert result['error_code'] == 'command_inline_credential'
-        assert INLINE_CREDENTIAL_HINT not in result['message']
-        assert result['message'].endswith(FILE_EXEC_INLINE_CREDENTIAL_HINT)
+        assert INLINE_CREDENTIAL_HINT not in json_string(result['message'])
+        assert json_string(result['message']).endswith(FILE_EXEC_INLINE_CREDENTIAL_HINT)
 
     @pytest.mark.asyncio
     async def test_work_session_gate_is_translated_on_the_file_lane(
@@ -674,7 +675,6 @@ class TestExecuteFileRun:
                 workspace='testworkspace',
                 region='ap1',
             )
-            # Rebound each time: mypy keeps the narrowed literal across the await.
             supported = mock_submit.call_args.kwargs['purpose_demand_supported']
             assert supported is True
 

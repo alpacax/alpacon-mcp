@@ -14,7 +14,7 @@ from copy import deepcopy
 from html import escape
 from pathlib import Path
 from time import perf_counter
-from typing import get_args
+from typing import cast, get_args
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -1746,7 +1746,8 @@ async def test_run_refuses_streamable_http_without_enabling_notifications(
 ):
     monkeypatch.setattr(server, 'prepare', Mock())
     with pytest.raises(RuntimeError):
-        server.run(transport='streamable-http')  # type: ignore[arg-type]
+        # Exercise runtime rejection of a transport outside ServedTransport.
+        server.run(transport=cast(server.ServedTransport, 'streamable-http'))
     local_signal.signal_result({'status': 'pending_approval'}, {}, tool_name='tool')
     await drain_signals()
     desktop_notifications.assert_not_called()

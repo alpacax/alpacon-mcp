@@ -20,6 +20,7 @@ from mcp.types import CallToolResult, InputRequiredResult, TextContent
 
 import utils.decorators as decorators
 from server import ALL_TOOL_MODULES, ALWAYS_ON_MODULES, TOOLS_PACKAGE, mcp
+from tests.json_assertions import json_object, json_string
 from tools.approval_tools import request_sudo_policy
 from tools.command_tools import execute_command
 from tools.server_tools import get_server, list_servers
@@ -97,7 +98,7 @@ class TestDecoratorChainSuccess:
 
         assert result['status'] == 'success'
         assert result['data'] == servers_payload
-        assert result['data']['count'] == 2
+        assert json_object(result['data'])['count'] == 2
 
     async def test_decorator_passes_token_to_function(
         self, patched_http_client, mock_token_for_integration
@@ -164,7 +165,7 @@ class TestTokenValidation:
             result = await list_servers(workspace='testworkspace', region='ap1')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
 
 class TestErrorHandlingDecorator:
@@ -399,7 +400,7 @@ def _structured(result: CallToolResult | InputRequiredResult) -> ToolPayload:
     assert isinstance(result.structured_content, dict), (
         f'tool returned no structured content object: {type(result.structured_content)}'
     )
-    return result.structured_content
+    return {key: value for key, value in result.structured_content.items()}
 
 
 _REFUSAL_SERVER_ID = '550e8400-e29b-41d4-a716-446655440000'
@@ -705,7 +706,7 @@ class TestCommandRefusalResults:
         )
 
     async def test_explicit_call_tool_result_keeps_its_typed_action(self) -> None:
-        body = {
+        body: ToolPayload = {
             **_COMMAND_FAILURE,
             'status_code': 403,
             'next_tool_call': _NEXT_TOOL_CALL,

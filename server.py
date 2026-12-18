@@ -4,7 +4,7 @@ import os
 import re
 import signal
 import sys
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from types import FrameType
 from typing import Final, Literal, NoReturn
@@ -114,7 +114,7 @@ ALWAYS_ON_TOOLSET_NAMES: frozenset[str] = frozenset(ALWAYS_ON)
 
 
 @asynccontextmanager
-async def app_lifespan(app: MCPServer[None]) -> AsyncIterator[None]:
+async def app_lifespan(app: MCPServer[None]) -> AsyncGenerator[None]:
     """Lifespan: installs a SIGTERM handler on Unix; on shutdown closes the HTTP client
     and stops the log listener."""
     original_handler = None
@@ -173,7 +173,9 @@ def _split_authority(
     match = pattern.fullmatch(authority)
     if not match:
         return None
-    host, port = match.groups()
+    host, port = match[1], match[2]
+    if not isinstance(host, str) or not isinstance(port, str | None):
+        return None
     if port not in (None, '*') and int(port) > 65535:
         return None
     if host.startswith('['):
@@ -428,7 +430,6 @@ def _register_http_health_endpoint() -> None:
     probes."""
     routes: RouteRegistry = mcp
 
-    @routes.custom_route('/health', methods=['GET'])
     async def health_endpoint(request: Request) -> JSONResponse:
         health = await get_health_info()
         return JSONResponse(
@@ -439,6 +440,8 @@ def _register_http_health_endpoint() -> None:
                 'Expires': '0',
             },
         )
+
+    routes.custom_route('/health', methods=['GET'])(health_endpoint)
 
 
 def prepare(

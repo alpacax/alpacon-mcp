@@ -111,7 +111,7 @@ async def _parse_client_metadata(request: Request) -> dict[str, object]:
                 _ERROR_INVALID_CLIENT_METADATA, 'Client metadata must be a JSON object'
             )
         )
-    return client_metadata
+    return dict(client_metadata)
 
 
 def _validate_registered_redirect_uris(client_metadata: dict[str, object]) -> None:

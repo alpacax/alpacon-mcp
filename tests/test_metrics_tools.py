@@ -11,6 +11,7 @@ import pytest
 
 from server import mcp
 from tests.conftest import HTTP_ERROR_ENVELOPE, http_client_fixture, published_rule
+from tests.json_assertions import json_container, json_object, json_string
 from tools.metrics_tools import (
     _MAX_INTERFACE_PAGES,
     _DiskUsageRow,
@@ -84,7 +85,7 @@ class TestGetCpuUsage:
         assert 'data' in result
 
         # Verify parsed data structure
-        data = result['data']
+        data = json_object(result['data'])
         assert data['server_id'] == SERVER_ID
         assert data['metric_type'] == 'cpu_usage'
         assert 'statistics' in data
@@ -141,7 +142,7 @@ class TestGetCpuUsage:
 
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.NOT_FOUND
-        assert result['message'].startswith('Failed to ')
+        assert json_string(result['message']).startswith('Failed to ')
 
     @pytest.mark.asyncio
     async def test_cpu_usage_no_token(self, mock_http_client, mock_token_manager):
@@ -150,7 +151,7 @@ class TestGetCpuUsage:
         result = await get_cpu_usage(server_id=SERVER_ID, workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
 
@@ -175,10 +176,10 @@ class TestGetMemoryUsage:
         assert result['workspace'] == 'testworkspace'
 
         # Verify parsed data
-        data = result['data']
-        assert data['server_id'] == SERVER_ID
-        assert data['metric_type'] == 'memory_usage'
-        assert 'statistics' in data
+        data = json_object(result['data'])
+        assert json_object(data)['server_id'] == SERVER_ID
+        assert json_object(data)['metric_type'] == 'memory_usage'
+        assert 'statistics' in json_container(data)
 
         # Verify HTTP client was called correctly
         mock_http_client.get.assert_called_once_with(
@@ -200,7 +201,7 @@ class TestGetMemoryUsage:
         result = await get_memory_usage(server_id=SERVER_ID, workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
 
 class TestGetDiskUsage:
@@ -235,12 +236,12 @@ class TestGetDiskUsage:
         assert result['workspace'] == 'testworkspace'
 
         # Verify parsed data
-        data = result['data']
-        assert data['server_id'] == SERVER_ID
-        assert data['metric_type'] == 'disk_usage'
-        assert data['device'] == '/dev/sda1'
-        assert data['partition'] == '/'
-        assert 'statistics' in data
+        data = json_object(result['data'])
+        assert json_object(data)['server_id'] == SERVER_ID
+        assert json_object(data)['metric_type'] == 'disk_usage'
+        assert json_object(data)['device'] == '/dev/sda1'
+        assert json_object(data)['partition'] == '/'
+        assert 'statistics' in json_container(data)
 
         # Verify HTTP client was called correctly
         mock_http_client.get.assert_called_once_with(
@@ -275,7 +276,7 @@ class TestGetDiskUsage:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['device'] == '/dev/sda1'
+        assert json_object(result['data'])['device'] == '/dev/sda1'
         assert mock_http_client.get.call_args_list == [
             call(
                 region='ap1',
@@ -309,7 +310,7 @@ class TestGetDiskUsage:
 
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.NOT_FOUND
-        assert 'No disk devices found' not in result['message']
+        assert 'No disk devices found' not in json_string(result['message'])
         # The metrics call must be skipped once discovery fails.
         assert mock_http_client.get.call_count == 1
 
@@ -322,7 +323,7 @@ class TestGetDiskUsage:
         result = await get_disk_usage(server_id=SERVER_ID, workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'Unexpected upstream response shape' in result['message']
+        assert 'Unexpected upstream response shape' in json_string(result['message'])
         assert mock_http_client.get.call_count == 1
 
     @pytest.mark.asyncio
@@ -332,7 +333,7 @@ class TestGetDiskUsage:
         result = await get_disk_usage(server_id=SERVER_ID, workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
 
 class TestGetNetworkTraffic:
@@ -368,11 +369,11 @@ class TestGetNetworkTraffic:
         assert result['workspace'] == 'testworkspace'
 
         # Verify parsed data
-        data = result['data']
-        assert data['server_id'] == SERVER_ID
-        assert data['metric_type'] == 'network_traffic'
-        assert data['interface'] == INTERFACE_ID
-        assert 'statistics' in data
+        data = json_object(result['data'])
+        assert json_object(data)['server_id'] == SERVER_ID
+        assert json_object(data)['metric_type'] == 'network_traffic'
+        assert json_object(data)['interface'] == INTERFACE_ID
+        assert 'statistics' in json_container(data)
 
         # Verify HTTP client was called correctly
         mock_http_client.get.assert_called_once_with(
@@ -407,7 +408,7 @@ class TestGetNetworkTraffic:
         )
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
 
 @pytest.mark.parametrize(
@@ -431,8 +432,10 @@ class TestRawDataAvailable:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['statistics']['available'] is False
-        assert result['data']['raw_data_available'] is False
+        assert (
+            json_object(json_object(result['data'])['statistics'])['available'] is False
+        )
+        assert json_object(result['data'])['raw_data_available'] is False
 
 
 class TestGetDiskIo:
@@ -448,7 +451,7 @@ class TestGetDiskIo:
 
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.NOT_FOUND
-        assert result['message'].startswith('Failed to ')
+        assert json_string(result['message']).startswith('Failed to ')
 
     @pytest.mark.parametrize('device', [None, ''])
     @pytest.mark.asyncio
@@ -632,7 +635,7 @@ class TestGetTopServers:
         )
 
         assert result['status'] == 'error'
-        assert 'Invalid metric types' in result['message']
+        assert 'Invalid metric types' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
     @pytest.mark.asyncio
@@ -642,7 +645,7 @@ class TestGetTopServers:
         result = await get_top_servers(workspace='testworkspace', metric_types='cpu')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_top_servers_all_metrics(self, mock_http_client, mock_token_manager):
@@ -698,7 +701,7 @@ class TestGetAlertRules:
         assert result['server_id'] == SERVER_ID
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
-        assert result['data']['count'] == 3
+        assert json_object(result['data'])['count'] == 3
 
         # Verify HTTP client was called correctly
         mock_http_client.get.assert_called_once_with(
@@ -736,7 +739,7 @@ class TestGetAlertRules:
 
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.NOT_FOUND
-        assert result['message'].startswith('Failed to ')
+        assert json_string(result['message']).startswith('Failed to ')
 
     @pytest.mark.asyncio
     async def test_alert_rules_no_token(self, mock_http_client, mock_token_manager):
@@ -745,7 +748,7 @@ class TestGetAlertRules:
         result = await get_alert_rules(workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
 
 class TestGetServerMetricsSummary:
@@ -766,15 +769,15 @@ class TestGetServerMetricsSummary:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['server_id'] == SERVER_ID
-        assert result['data']['time_range']['hours'] == 12
+        assert json_object(result['data'])['server_id'] == SERVER_ID
+        assert json_object(json_object(result['data'])['time_range'])['hours'] == 12
 
         # Verify all metric sections are present
-        metrics = result['data']['metrics']
-        assert 'cpu' in metrics
-        assert 'memory' in metrics
-        assert 'disk' in metrics
-        assert 'network' in metrics
+        metrics = json_object(result['data'])['metrics']
+        assert 'cpu' in json_container(metrics)
+        assert 'memory' in json_container(metrics)
+        assert 'disk' in json_container(metrics)
+        assert 'network' in json_container(metrics)
 
     @pytest.mark.asyncio
     async def test_metrics_summary_custom_hours(
@@ -790,7 +793,7 @@ class TestGetServerMetricsSummary:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['time_range']['hours'] == 6
+        assert json_object(json_object(result['data'])['time_range'])['hours'] == 6
 
     @pytest.mark.asyncio
     async def test_metrics_summary_hours_default_to_the_realtime_window(
@@ -802,7 +805,7 @@ class TestGetServerMetricsSummary:
             server_id=SERVER_ID, workspace='testworkspace'
         )
 
-        assert result['data']['time_range']['hours'] == 12
+        assert json_object(json_object(result['data'])['time_range'])['hours'] == 12
 
     @pytest.mark.asyncio
     async def test_metrics_summary_hours_are_capped_at_the_realtime_window(
@@ -814,12 +817,12 @@ class TestGetServerMetricsSummary:
             server_id=SERVER_ID, workspace='testworkspace', hours=500
         )
 
-        time_range = result['data']['time_range']
+        time_range = json_object(result['data'])['time_range']
         assert result['status'] == 'success'
-        assert time_range['hours'] == 12
-        span = datetime.fromisoformat(time_range['end']) - datetime.fromisoformat(
-            time_range['start']
-        )
+        assert json_object(time_range)['hours'] == 12
+        span = datetime.fromisoformat(
+            json_string(json_object(time_range)['end'])
+        ) - datetime.fromisoformat(json_string(json_object(time_range)['start']))
         assert span == timedelta(hours=12)
 
     @pytest.mark.asyncio
@@ -831,7 +834,7 @@ class TestGetServerMetricsSummary:
         )
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_metrics_summary_reports_every_section_unavailable_on_http_errors(
@@ -844,11 +847,15 @@ class TestGetServerMetricsSummary:
         )
 
         assert result['status'] == 'success'
-        metrics = result['data']['metrics']
+        metrics = json_object(result['data'])['metrics']
         for metric_key in ['cpu', 'memory', 'disk', 'network']:
-            assert metrics[metric_key]['available'] is False
-        assert metrics['disk']['error'].startswith('Partition lookup failed: ')
-        assert metrics['network']['error'].startswith('Interface lookup failed: ')
+            assert json_object(json_object(metrics)[metric_key])['available'] is False
+        assert json_string(
+            json_object(json_object(metrics)['disk'])['error']
+        ).startswith('Partition lookup failed: ')
+        assert json_string(
+            json_object(json_object(metrics)['network'])['error']
+        ).startswith('Interface lookup failed: ')
 
     @pytest.mark.asyncio
     async def test_metrics_summary_names_a_coded_refusal_with_no_hint(
@@ -865,11 +872,11 @@ class TestGetServerMetricsSummary:
         )
 
         assert result['status'] == 'success'
-        cpu = result['data']['metrics']['cpu']
-        assert cpu['available'] is False
-        assert cpu['status_code'] == HTTPStatus.FORBIDDEN
-        assert cpu['error_code'] == 'some_refusal'
-        assert cpu['error'] == 'Request failed'
+        cpu = json_object(json_object(result['data'])['metrics'])['cpu']
+        assert json_object(cpu)['available'] is False
+        assert json_object(cpu)['status_code'] == HTTPStatus.FORBIDDEN
+        assert json_object(cpu)['error_code'] == 'some_refusal'
+        assert json_object(cpu)['error'] == 'Request failed'
 
 
 class TestServerMetricsSummaryLookups:
@@ -953,9 +960,9 @@ class TestServerMetricsSummaryLookups:
         assert traffic_params['interface'] == INTERFACE_ID
         assert isinstance(traffic_params['start'], str)
         assert isinstance(traffic_params['end'], str)
-        metrics = result['data']['metrics']
-        assert metrics['disk']['available'] is True
-        assert metrics['network']['available'] is True
+        metrics = json_object(result['data'])['metrics']
+        assert json_object(json_object(metrics)['disk'])['available'] is True
+        assert json_object(json_object(metrics)['network'])['available'] is True
 
     @pytest.mark.asyncio
     async def test_summary_prefers_a_physical_interface_over_a_virtual_one(
@@ -1068,10 +1075,12 @@ class TestServerMetricsSummaryLookups:
         )
 
         assert result['status'] == 'success'
-        metrics = result['data']['metrics']
-        assert metrics['cpu']['available'] is False
-        assert '`results`' in metrics['cpu']['error']
-        assert metrics['memory']['available'] is True
+        metrics = json_object(result['data'])['metrics']
+        assert json_object(json_object(metrics)['cpu'])['available'] is False
+        assert '`results`' in json_string(
+            json_object(json_object(metrics)['cpu'])['error']
+        )
+        assert json_object(json_object(metrics)['memory'])['available'] is True
 
     @pytest.mark.asyncio
     async def test_summary_reads_a_non_boolean_is_virtual_as_not_virtual(
@@ -1189,12 +1198,12 @@ class TestServerMetricsSummaryLookups:
 
         assert result['status'] == 'success'
         assert '/api/metrics/realtime/disk-usage/' not in sent
-        assert result['data']['metrics']['disk'] == {
+        assert json_object(json_object(result['data'])['metrics'])['disk'] == {
             'available': False,
             'error': 'No partition mounted at / was found for this server',
         }
         assert '/api/metrics/realtime/traffic/' not in sent
-        assert result['data']['metrics']['network'] == {
+        assert json_object(json_object(result['data'])['metrics'])['network'] == {
             'available': False,
             'error': 'No active non-loopback interface was found',
         }
@@ -1220,10 +1229,10 @@ class TestServerMetricsSummaryLookups:
 
         assert result['status'] == 'success'
         assert '/api/metrics/realtime/disk-usage/' not in sent
-        disk = result['data']['metrics']['disk']
-        assert disk['available'] is False
-        assert disk['error'] == 'Partition lookup failed: Forbidden'
-        assert disk['status_code'] == HTTPStatus.FORBIDDEN
+        disk = json_object(json_object(result['data'])['metrics'])['disk']
+        assert json_object(disk)['available'] is False
+        assert json_object(disk)['error'] == 'Partition lookup failed: Forbidden'
+        assert json_object(disk)['status_code'] == HTTPStatus.FORBIDDEN
 
     @pytest.mark.asyncio
     async def test_summary_skips_traffic_when_interface_lookup_fails(
@@ -1239,9 +1248,11 @@ class TestServerMetricsSummaryLookups:
 
         assert result['status'] == 'success'
         assert '/api/metrics/realtime/traffic/' not in sent
-        network = result['data']['metrics']['network']
-        assert network['available'] is False
-        assert network['error'].startswith('Interface lookup failed: Request failed')
+        network = json_object(json_object(result['data'])['metrics'])['network']
+        assert json_object(network)['available'] is False
+        assert json_string(json_object(network)['error']).startswith(
+            'Interface lookup failed: Request failed'
+        )
 
     @pytest.mark.asyncio
     async def test_summary_finds_an_interface_that_is_only_on_the_second_page(
@@ -1270,7 +1281,12 @@ class TestServerMetricsSummaryLookups:
             {'server': SERVER_ID, 'page_size': 100, 'page': 2},
         ]
         assert sent['/api/metrics/realtime/traffic/']['interface'] == INTERFACE_ID
-        assert result['data']['metrics']['network']['available'] is True
+        assert (
+            json_object(json_object(json_object(result['data'])['metrics'])['network'])[
+                'available'
+            ]
+            is True
+        )
 
     @pytest.mark.asyncio
     async def test_summary_treats_a_failed_later_interface_page_as_a_lookup_failure(
@@ -1294,7 +1310,9 @@ class TestServerMetricsSummaryLookups:
         assert result['status'] == 'success'
         assert '/api/metrics/realtime/traffic/' not in sent
         assert (
-            result['data']['metrics']['network']['error']
+            json_object(json_object(json_object(result['data'])['metrics'])['network'])[
+                'error'
+            ]
             == 'Interface lookup failed: Request failed - {"detail":"Not found."}'
         )
 
@@ -1317,7 +1335,9 @@ class TestServerMetricsSummaryLookups:
         assert result['status'] == 'success'
         assert page_params == [None]
         assert (
-            result['data']['metrics']['network']['error']
+            json_object(json_object(json_object(result['data'])['metrics'])['network'])[
+                'error'
+            ]
             == 'No active non-loopback interface was found'
         )
 
@@ -1370,7 +1390,7 @@ class TestServerMetricsSummaryLookups:
         )
 
         assert result['status'] == 'error'
-        assert 'JSON object' in result['message']
+        assert 'JSON object' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_non_list_results_is_an_error_not_interface_names(
@@ -1385,7 +1405,7 @@ class TestServerMetricsSummaryLookups:
         )
 
         assert result['status'] == 'error'
-        assert '`results`' in result['message']
+        assert '`results`' in json_string(result['message'])
 
 
 class TestParseCpuMetrics:
@@ -1957,7 +1977,7 @@ class TestListLatestMetrics:
         assert result['status'] == 'success'
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
-        assert result['data']['count'] == 1
+        assert json_object(result['data'])['count'] == 1
 
         mock_http_client.get.assert_called_once_with(
             region='ap1',
@@ -2224,7 +2244,7 @@ class TestListLatestMetrics:
         result = await list_latest_metrics(workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
 
 class TestMetricsToolsBodyShapes:
@@ -2260,7 +2280,10 @@ class TestMetricsToolsBodyShapes:
         from_list = await self._call(name)
 
         assert from_object['status'] == 'success'
-        assert from_list['data']['statistics'] == from_object['data']['statistics']
+        assert (
+            json_object(from_list['data'])['statistics']
+            == json_object(from_object['data'])['statistics']
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('name', CALLS)
@@ -2272,7 +2295,9 @@ class TestMetricsToolsBodyShapes:
         result = await self._call(name)
 
         assert result['status'] == 'success'
-        assert result['data']['statistics']['available'] is False
+        assert (
+            json_object(json_object(result['data'])['statistics'])['available'] is False
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('name', CALLS)

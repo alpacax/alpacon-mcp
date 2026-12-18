@@ -3,7 +3,6 @@
 from http import HTTPStatus
 
 from utils.common import COMMAND_PREAPPROVAL_HANDOFF, refusal_hint, serves_ledger_tools
-from utils.types import ToolResponse
 
 # Closing advice every plan gate shares: the call is settled, only a plan change moves it.
 _PLAN_HINTS = [
@@ -251,13 +250,15 @@ def get_recovery_hints(
     return {'recovery_hints': [], 'related_tools': []}
 
 
-def enrich_error_response(
-    response: ToolResponse,
+def enrich_error_response[T](
+    response: T,
     tool_name: str | None = None,
     endpoint: str | None = None,
-) -> ToolResponse:
+) -> T:
     """Add recovery_hints and related_tools to an error response in place; success
     responses and already-enriched ones pass through."""
+    if not isinstance(response, dict):
+        return response
     is_error = response.get('status') == 'error' or 'error' in response
     if not is_error:
         return response

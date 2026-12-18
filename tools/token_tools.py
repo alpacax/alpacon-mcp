@@ -12,7 +12,7 @@ from utils.tool_annotations import (
     IDEMPOTENT_WRITE,
     READ_ONLY,
 )
-from utils.types import ToolResponse
+from utils.types import JsonValue, ToolResponse
 
 _API_TOKENS = '/api/auth/tokens/'
 _API_TOKEN_SCOPES = f'{_API_TOKENS}scopes/'
@@ -152,10 +152,13 @@ async def create_api_token(
     workspace maximum."""
     token = kwargs.get('token')
 
-    token_data: dict[str, object] = {
+    token_data: dict[str, JsonValue] = {
         'name': name,
         **exclude_none(
-            scopes=scopes, expires_at=expires_at, enabled=enabled, presets=presets
+            scopes=list(scopes) if scopes is not None else None,
+            expires_at=expires_at,
+            enabled=enabled,
+            presets=list(presets) if presets is not None else None,
         ),
     }
 
@@ -205,8 +208,8 @@ async def update_api_token(
     if expires_at is not None and clear_expires_at:
         return error_response('expires_at and clear_expires_at are mutually exclusive')
 
-    update_data: dict[str, object] = exclude_none(
-        name=name, enabled=enabled, scopes=scopes
+    update_data: dict[str, JsonValue] = exclude_none(
+        name=name, enabled=enabled, scopes=list(scopes) if scopes is not None else None
     )
     if expires_at is not None:
         update_data['expires_at'] = expires_at
@@ -292,7 +295,7 @@ async def duplicate_api_token(
     if err:
         return err
 
-    data: dict[str, object] = exclude_none(name=name)
+    data: dict[str, JsonValue] = exclude_none(name=name)
 
     return await http_call_response(
         http_client.post,

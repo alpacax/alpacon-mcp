@@ -17,7 +17,6 @@ from tools.command.pause import _attach_work_session_pause
 from tools.command.submission import (
     _COMMAND_IN_PROGRESS,
     _COMMAND_REFUSED,
-    _CommandRecord,
     _get_command_result,
     _purpose_was_truncated,
 )
@@ -36,7 +35,7 @@ from utils.common import (
 )
 from utils.error_handler import MfaStepUpRequired
 from utils.notification_context import remember_console_link
-from utils.types import JsonValue, ToolErrorResponse, ToolResponse
+from utils.types import JsonValue, ToolResponse, response_fields
 
 #: The one prohibition every held-command response repeats. Each site appends
 #: its own reason—double execution here, a second approval request there—but the
@@ -73,7 +72,7 @@ _SUBMITTED_COMMAND = TypeAdapter(_SubmittedCommand)
 
 
 def _purpose_required_response(
-    expires_at: JsonValue = None, **kwargs: object
+    expires_at: JsonValue = None, **kwargs: JsonValue
 ) -> ToolResponse:
     """Report an open purpose demand as the agent's own move, deliberately not
     `pending_approval_response`: no approver has been asked yet (ADR 0052)."""
@@ -83,36 +82,34 @@ def _purpose_required_response(
         if deadline_seconds is not None
         else 'before the demand expires'
     )
-    response: ToolResponse = {**kwargs}
-    response.update(
-        {
-            'status': 'purpose_required',
-            'category': 'COMMAND_PURPOSE_REQUIRED',
-            'message': (
-                'The gate is asking what this command is for. Answer now with '
-                'state_command_purpose; the assessor re-judges once and that '
-                f'call returns the outcome. If no purpose arrives {deadline}, '
-                'the command is judged again without one: it runs, waits for a '
-                'human approver (who is notified then), or is refused. Read the '
-                'result with check_command_status; do not resubmit.'
-            ),
-            # Only the rules that bind the next call. The worked examples and
-            # the manipulation paragraph live in the tool descriptions, which
-            # the agent already has; repeating them here spends context on
-            # every held command to say the same thing twice.
-            'purpose_guidance': (
-                'State a fact local to this host that the work session '
-                'description does not already imply. A purpose cannot lower '
-                'intrinsic risk, outrank the session description, or make an '
-                'unmeasurable command measurable.'
-            ),
-            # Machine-actionable flags, inverted from the approval shape: this
-            # is the agent's move and no human has been asked anything.
-            'requires_human_approval': False,
-            'answerable_by_agent': True,
-            'next_action': 'call state_command_purpose with command_id and purpose',
-        }
-    )
+    response: ToolResponse = {
+        **response_fields(kwargs),
+        'status': 'purpose_required',
+        'category': 'COMMAND_PURPOSE_REQUIRED',
+        'message': (
+            'The gate is asking what this command is for. Answer now with '
+            'state_command_purpose; the assessor re-judges once and that '
+            f'call returns the outcome. If no purpose arrives {deadline}, '
+            'the command is judged again without one: it runs, waits for a '
+            'human approver (who is notified then), or is refused. Read the '
+            'result with check_command_status; do not resubmit.'
+        ),
+        # Only the rules that bind the next call. The worked examples and
+        # the manipulation paragraph live in the tool descriptions, which
+        # the agent already has; repeating them here spends context on
+        # every held command to say the same thing twice.
+        'purpose_guidance': (
+            'State a fact local to this host that the work session '
+            'description does not already imply. A purpose cannot lower '
+            'intrinsic risk, outrank the session description, or make an '
+            'unmeasurable command measurable.'
+        ),
+        # Machine-actionable flags, inverted from the approval shape: this
+        # is the agent's move and no human has been asked anything.
+        'requires_human_approval': False,
+        'answerable_by_agent': True,
+        'next_action': 'call state_command_purpose with command_id and purpose',
+    }
     if deadline_seconds is not None:
         response['deadline_seconds'] = deadline_seconds
         response['deadline_at'] = expires_at
@@ -142,7 +139,7 @@ def _failed_entry(exc: Exception) -> dict[str, JsonValue]:
 
 def _submission_error(
     result: JsonValue | BaseException, *, server_id: str, region: str, workspace: str
-) -> ToolErrorResponse | None:
+) -> ToolResponse | None:
     """A failed command submission as a tool error; None when it was accepted."""
     response = unwrap_http_result(
         result,
@@ -152,7 +149,7 @@ def _submission_error(
         workspace=workspace,
     )
     if response is not None and response.get('outcome_unknown') is True:
-        response['message'] += (
+        message = response['message'] + (
             f' {DO_NOT_RESUBMIT} until list_commands for this server shows it '
             'is not there, read back past this call: raise limit until the oldest '
             'entry predates it, since a page of newer commands proves nothing. '
@@ -160,6 +157,7 @@ def _submission_error(
             'the page, ask a human to check before resubmitting. '
             'A resubmission may run it twice.'
         )
+        return {**response, 'message': message}
     return response
 
 
@@ -206,7 +204,7 @@ async def _submitted_response(
         **echo,
     )
     if isinstance(submitted, dict):
-        await _attach_work_session_pause(
+        response = await _attach_work_session_pause(
             response, submitted, region=region, workspace=workspace, token=token
         )
     return response
@@ -225,7 +223,7 @@ async def _submitted_entry(
     if isinstance(row, dict) and isinstance(command_id := row.get('id'), str):
         entry['command_id'] = command_id
     if isinstance(row, dict):
-        await _attach_work_session_pause(
+        entry = await _attach_work_session_pause(
             entry,
             row,
             region=region,
@@ -325,7 +323,7 @@ def _echo(server_id: str, command: str, shell: str) -> dict[str, str]:
 
 
 async def _settled_response(
-    result: _CommandRecord,
+    result: dict[str, JsonValue],
     *,
     command_id: str,
     region: str,
@@ -344,14 +342,14 @@ async def _settled_response(
         stdin_fed=stdin_fed,
     )
     if response is not None:
-        await _attach_work_session_pause(
+        response = await _attach_work_session_pause(
             response, result, region=region, workspace=workspace, token=token
         )
     return response
 
 
 def _settled_row_response(
-    result: _CommandRecord,
+    result: dict[str, JsonValue],
     *,
     command_id: str,
     region: str,
@@ -459,7 +457,7 @@ def _settled_row_response(
                     workspace=workspace,
                     **echo,
                 )
-            _attach_file_execution_suggestion(
+            response = _attach_file_execution_suggestion(
                 response,
                 result,
                 server_id=echo.get('server_id', ''),
@@ -496,7 +494,7 @@ def _settled_row_response(
                 **echo,
             )
             if hint := attach_rejection(response, result):
-                response['message'] += f'. {hint}'
+                response['message'] = response['message'] + f'. {hint}'
             return response
 
     return None
@@ -555,7 +553,7 @@ async def _poll_command_result(
                     ]
                     if refusal.get('status_code') == HTTPStatus.TOO_MANY_REQUESTS:
                         hints.insert(0, 'Wait a few seconds before checking status.')
-                    refusal['recovery_hints'] = hints
+                    refusal['recovery_hints'] = list(hints)
                 return refusal
             return error_response(
                 message,
@@ -591,7 +589,7 @@ async def _poll_command_result(
                     workspace=workspace,
                     **echo,
                 )
-                await _attach_work_session_pause(
+                paused = await _attach_work_session_pause(
                     paused, result, region=region, workspace=workspace, token=token
                 )
                 if 'next_action' in paused:
@@ -682,7 +680,6 @@ async def _command_status_response(
         region=region,
         workspace=workspace,
     )
-    await _attach_work_session_pause(
+    return await _attach_work_session_pause(
         response, result, region=region, workspace=workspace, token=token
     )
-    return response

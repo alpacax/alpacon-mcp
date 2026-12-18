@@ -11,7 +11,10 @@ SKILLS = Path(__file__).resolve().parents[1] / 'plugins/alpacon/skills'
 
 def doc_blocks(reference: str, lang: str) -> list[str]:
     """The fenced `lang` blocks of a skill file under `SKILLS`, in document order."""
-    return re.findall(rf'```{lang}\n(.*?)```', (SKILLS / reference).read_text(), re.S)
+    matches = re.finditer(
+        rf'```{lang}\n(.*?)```', (SKILLS / reference).read_text(), re.S
+    )
+    return [match[1] for match in matches if isinstance(match[1], str)]
 
 
 def install_fakes(bin_dir: Path, fakes: dict[str, str]) -> None:

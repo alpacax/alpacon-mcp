@@ -22,6 +22,7 @@ from mcp.types import (
 )
 
 from tests.conftest import HTTP_VERBS
+from tests.json_assertions import json_string
 from utils import mfa_step_up, request_signal
 from utils.common import unwrap_http_result, work_session_gate_response
 from utils.decorators import with_error_handling
@@ -1232,7 +1233,7 @@ async def test_work_session_required_403_preserves_server_hint(
     if expected is None:
         expected = work_session_gate_response('work_session_required')['message']
     assert refusal['message'] == f'{expected} {hint}'
-    assert refusal['message'].count(hint) == 1
+    assert json_string(refusal['message']).count(hint) == 1
 
 
 @pytest.mark.asyncio
@@ -1342,7 +1343,9 @@ async def test_work_session_warning_sunset(make_client, sunset, date):
         else:
             os.environ['TZ'] = previous_tz
         time.tzset()
-    assert result['warning'].startswith(f'Starting {date}, this personal API token')
+    assert json_string(result['warning']).startswith(
+        f'Starting {date}, this personal API token'
+    )
 
 
 @pytest.mark.asyncio

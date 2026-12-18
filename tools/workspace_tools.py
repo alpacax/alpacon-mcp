@@ -21,7 +21,7 @@ from utils.error_handler import ServedRegion
 from utils.http_client import http_client
 from utils.token_manager import TokenManager, get_token_manager
 from utils.tool_annotations import IDEMPOTENT_WRITE, READ_ONLY
-from utils.types import ToolErrorResponse, ToolResponse
+from utils.types import JsonValue, ToolErrorResponse, ToolResponse, is_json_value
 
 # Mirrors alpacon-server's AgentUpgradePolicy choices
 # (workspaces/api/agent_rollout.py); kept here rather than imported since this
@@ -134,9 +134,9 @@ def _validate_rollout_policy(policy: object) -> str | None:
 def _collect_workspaces_from_tokens(
     token_manager: TokenManager,
     target_region: str | None = None,
-) -> list[dict[str, object]]:
+) -> list[dict[str, JsonValue]]:
     """Workspace info dicts from token.json, limited to `target_region` when given."""
-    workspaces = []
+    workspaces: list[dict[str, JsonValue]] = []
     for region_key, region_data in token_manager.get_all_tokens().items():
         if target_region and region_key != target_region:
             continue
@@ -216,7 +216,7 @@ async def list_workspaces(
     if is_auth_enabled():
         token = kwargs['token']  # always set: the decorator rejected a missing one
         jwt_workspaces, unusable_entries = get_token_workspaces_with_dropped(token)
-        workspaces: list[dict[str, object]] = []
+        workspaces: list[dict[str, JsonValue]] = []
         for ws in jwt_workspaces:
             ws_name = ws.get('schema_name', '')
             ws_region = ws.get('region', '')
@@ -233,7 +233,7 @@ async def list_workspaces(
 
         return success_response(
             data={
-                'workspaces': workspaces,
+                'workspaces': list(workspaces),
                 'unusable_entries': unusable_entries,
                 'source': 'jwt',
                 'region': region or 'all',
@@ -247,7 +247,7 @@ async def list_workspaces(
 
     return success_response(
         data={
-            'workspaces': workspaces,
+            'workspaces': list(workspaces),
             'unusable_entries': 0,
             'source': 'token_file',
             'region': region or 'all',
@@ -536,13 +536,15 @@ async def update_workspace_preferences(
     `agent_rollout_policy` counts as omitted. Errors when nothing is left to send."""
     token = kwargs.get('token')
 
-    update_data: dict[str, object] = exclude_none(
+    update_data: dict[str, JsonValue] = exclude_none(
         front_url=front_url,
         country=country,
         language=language,
         timezone=timezone,
         invite_ttl=invite_ttl,
-        enabled_extensions=enabled_extensions,
+        enabled_extensions=list(enabled_extensions)
+        if enabled_extensions is not None
+        else None,
         websh_session_timeout=websh_session_timeout,
         package_proxy=package_proxy,
         billing_email=billing_email,
@@ -553,6 +555,8 @@ async def update_workspace_preferences(
         if validation_error:
             return error_response(validation_error, region=region, workspace=workspace)
         if agent_rollout_policy:
+            if not is_json_value(agent_rollout_policy):
+                raise TypeError('Agent rollout policy must be JSON serializable')
             update_data['agent_rollout_policy'] = agent_rollout_policy
 
     if not update_data:

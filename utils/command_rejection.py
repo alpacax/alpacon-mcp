@@ -3,7 +3,7 @@
 from collections.abc import Mapping, MutableMapping
 
 from utils.common import REFUSAL_GATE_HINT
-from utils.types import JsonValue
+from utils.types import JsonValue, ToolResponse
 
 _SAME_ANSWER = 'Resubmitting the same command gets the same answer.'
 
@@ -120,7 +120,7 @@ def rejection_hint(record: Mapping[str, JsonValue]) -> str | None:
 
 
 def attach_rejection(
-    target: MutableMapping[str, JsonValue],
+    target: MutableMapping[str, JsonValue] | ToolResponse,
     source: Mapping[str, JsonValue] | None = None,
 ) -> str | None:
     """Copy `source`'s rejection_cause, rejection_gate and any approver's

@@ -1,11 +1,13 @@
 """The MFA step-up Alpacon asks for with 401 ``auth_mfa_required``: the tool call
 answers ``mfa_required`` with a link instead of a 403 re-login challenge."""
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
+
+from typing_extensions import ReadOnly
 
 from utils.error_handler import MfaStepUpRequired
 from utils.mfa_link import (
@@ -15,7 +17,7 @@ from utils.mfa_link import (
     MFALinkRaised,
     fetch_mfa_link,
 )
-from utils.types import JsonValue
+from utils.types import JsonValue, ToolResponse
 
 if TYPE_CHECKING:  # http_client imports this module
     from utils.http_client import AlpaconHTTPClient
@@ -79,7 +81,7 @@ _holder: ContextVar[_Holder | None] = ContextVar('mfa_step_up_holder', default=N
 
 
 @contextmanager
-def tool_call() -> Iterator[_Holder | None]:
+def tool_call() -> Generator[_Holder | None]:
     """Install the holder for the outermost tool call; a nested call, finding one
     already installed, gets None."""
     if _holder.get() is not None:
@@ -121,6 +123,14 @@ def refuse_if_recorded() -> None:
         raise MfaStepUpRequired(holder.source)
 
 
+class MfaStepUpResponse(ToolResponse, extra_items=JsonValue):
+    status: ReadOnly[Literal['mfa_required']]
+    message: str
+    mfa_url: ReadOnly[str | None]
+    workspace: ReadOnly[str]
+    region: ReadOnly[str]
+
+
 async def step_up_result(
     client: 'AlpaconHTTPClient',
     *,
@@ -132,7 +142,7 @@ async def step_up_result(
     already_sent: list[str],
     apps_declared: bool,
     partial_result: JsonValue = None,
-) -> dict[str, JsonValue]:
+) -> MfaStepUpResponse:
     """The ``mfa_required`` result. An UpstreamAuthError from the link fetch propagates; any
     other failure leaves ``mfa_url`` None. partial_result is kept only for a partial retry."""
     try:
@@ -152,7 +162,7 @@ async def step_up_result(
         case 'partial':
             message = _PARTIAL_PREFIX + opening + _RETRY_PARTIAL
 
-    result: dict[str, JsonValue] = {
+    result: MfaStepUpResponse = {
         'status': 'mfa_required',
         'mfa_url': mfa_url,
         'message': message,

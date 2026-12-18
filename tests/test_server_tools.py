@@ -10,6 +10,7 @@ from tests.conftest import (
     http_client_fixture,
     published_rule,
 )
+from tests.json_assertions import json_container, json_object, json_string
 from tools.server_tools import (
     create_registration_token,
     create_server_note,
@@ -120,7 +121,7 @@ class TestListServers:
 
         assert result['status'] == 'success'
         assert result['data'] == sample_servers_list
-        assert len(result['data']['results']) == 2
+        assert len(json_container(json_object(result['data'])['results'])) == 2
 
         mock_http_client.get.assert_called_once_with(
             region='ap1',
@@ -156,7 +157,7 @@ class TestListServers:
         result = await list_servers(workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
     @pytest.mark.asyncio
@@ -246,8 +247,10 @@ class TestListServers:
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.BAD_REQUEST
         assert result['error_code'] == 'command_inline_credential'
-        assert result['message'].startswith("Client error '400 Bad Request'")
-        assert result['message'].endswith(INLINE_CREDENTIAL_HINT)
+        assert json_string(result['message']).startswith(
+            "Client error '400 Bad Request'"
+        )
+        assert json_string(result['message']).endswith(INLINE_CREDENTIAL_HINT)
 
     @pytest.mark.asyncio
     async def test_list_servers_returns_plan_limit_shape_on_402(
@@ -325,7 +328,7 @@ class TestGetServer:
         result = await get_server(server_id=SERVER_ID, workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
     @pytest.mark.asyncio
@@ -442,7 +445,7 @@ class TestGetCollectionProfile:
         )
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
     @pytest.mark.asyncio
@@ -472,7 +475,7 @@ class TestServerNotes:
 
         assert result['status'] == 'success'
         assert result['data'] == sample_server_notes
-        assert len(result['data']['results']) == 2
+        assert len(json_container(json_object(result['data'])['results'])) == 2
 
         mock_http_client.get.assert_called_once_with(
             region='ap1',
@@ -494,7 +497,7 @@ class TestServerNotes:
         )
 
         assert result['status'] == 'error'
-        assert result['message'].startswith('Failed to ')
+        assert json_string(result['message']).startswith('Failed to ')
         assert result['status_code'] == HTTP_ERROR_ENVELOPE['status_code']
         assert result['server_id'] == SERVER_ID
         assert result['region'] == 'ap1'
@@ -509,7 +512,7 @@ class TestServerNotes:
         result = await list_server_notes(server_id=SERVER_ID, workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
     @pytest.mark.asyncio
@@ -578,7 +581,7 @@ class TestServerNotes:
         )
 
         assert result['status'] == 'error'
-        assert result['message'].startswith('Failed to ')
+        assert json_string(result['message']).startswith('Failed to ')
         assert result['status_code'] == HTTP_ERROR_ENVELOPE['status_code']
         assert result['server_id'] == SERVER_ID
         assert result['region'] == 'ap1'
@@ -597,7 +600,7 @@ class TestServerNotes:
         )
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.post.assert_not_called()
 
 
@@ -720,7 +723,7 @@ class TestServerNoteCRUD:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['id'] == 'note-1'
+        assert json_object(result['data'])['id'] == 'note-1'
         mock_http_client.get.assert_called_once_with(
             region='ap1',
             workspace='testworkspace',
@@ -766,7 +769,7 @@ class TestServerNoteCRUD:
         assert result['field'] == 'payload'
         assert (
             'At least one of content, private or pinned must be provided.'
-            in result['suggestion']
+            in json_string(result['suggestion'])
         )
         mock_http_client.patch.assert_not_called()
 
@@ -829,7 +832,7 @@ class TestUpdateServer:
         )
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.patch.assert_not_called()
 
     @pytest.mark.asyncio
@@ -848,7 +851,7 @@ class TestUpdateServer:
         assert result['field'] == 'payload'
         assert (
             'At least one of name, description or offline_alert_enabled must be '
-            'provided.' in result['suggestion']
+            'provided.' in json_string(result['suggestion'])
         )
         mock_http_client.patch.assert_not_called()
 
@@ -993,7 +996,7 @@ class TestUnregisterServer:
         )
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.delete.assert_not_called()
 
     @pytest.mark.asyncio
@@ -1054,7 +1057,7 @@ class TestStarServer:
         )
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.post.assert_not_called()
 
 
@@ -1114,7 +1117,7 @@ class TestListRegistrationTokens:
         result = await list_registration_tokens(workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
 
@@ -1250,7 +1253,7 @@ class TestCreateRegistrationToken:
         )
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.post.assert_not_called()
 
 
@@ -1288,7 +1291,7 @@ class TestDeleteRegistrationToken:
         )
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.delete.assert_not_called()
 
     @pytest.mark.asyncio
@@ -1387,7 +1390,7 @@ class TestGetRegistrationGuide:
         )
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.post.assert_not_called()
 
     @pytest.mark.asyncio

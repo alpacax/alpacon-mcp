@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import server
+from tests.json_assertions import json_container, json_object, json_string
 from tools.health_tools import health_check
 from utils.common import MCP_VERSION
 from utils.health import get_health_info
@@ -119,15 +120,15 @@ class TestGetHealthInfoLocal:
         result = await get_health_info()
 
         auth = result['auth']
-        assert auth['mode'] == 'token_file'
-        assert auth['authenticated'] is True
-        assert auth['total_tokens'] == 3
-        assert auth['regions_configured'] == 2
+        assert json_object(auth)['mode'] == 'token_file'
+        assert json_object(auth)['authenticated'] is True
+        assert json_object(auth)['total_tokens'] == 3
+        assert json_object(auth)['regions_configured'] == 2
 
         # Must not contain paths or workspace names
-        assert 'config_dir' not in auth
-        assert 'token_file' not in auth
-        assert 'regions' not in auth
+        assert 'config_dir' not in json_container(auth)
+        assert 'token_file' not in json_container(auth)
+        assert 'regions' not in json_container(auth)
 
     @pytest.mark.asyncio
     async def test_http_client_info(self, _patched_health_local):
@@ -166,12 +167,12 @@ class TestGetHealthInfoRemote:
         result = await get_health_info()
 
         auth = result['auth']
-        assert auth['mode'] == 'jwt'
-        assert auth['auth_required'] is True
+        assert json_object(auth)['mode'] == 'jwt'
+        assert json_object(auth)['auth_required'] is True
 
         # Must NOT contain token_file-specific fields
-        assert 'total_tokens' not in auth
-        assert 'regions_configured' not in auth
+        assert 'total_tokens' not in json_container(auth)
+        assert 'regions_configured' not in json_container(auth)
 
 
 class TestHealthCheckTool:
@@ -184,8 +185,8 @@ class TestHealthCheckTool:
 
         assert result['status'] == 'success'
         assert 'data' in result
-        assert result['data']['status'] == 'ok'
-        assert 'version' in result['data']
+        assert json_object(result['data'])['status'] == 'ok'
+        assert 'version' in json_object(result['data'])
 
     @pytest.mark.asyncio
     async def test_health_check_tool_no_params_required(self, _patched_health_local):
@@ -209,8 +210,10 @@ class TestHealthCheckErrorShape:
             result = await health_check()
 
         assert result['status'] == 'error'
-        assert result['message'].startswith('Failed in health_check:')
-        assert "'list' object has no attribute 'values'" in result['message']
+        assert json_string(result['message']).startswith('Failed in health_check:')
+        assert "'list' object has no attribute 'values'" in json_string(
+            result['message']
+        )
 
 
 class TestHealthCheckRemoteMode:
@@ -222,8 +225,8 @@ class TestHealthCheckRemoteMode:
         result = await health_check()
 
         assert result['status'] == 'success'
-        assert result['data']['status'] == 'ok'
-        assert result['data']['auth']['mode'] == 'jwt'
+        assert json_object(result['data'])['status'] == 'ok'
+        assert json_object(json_object(result['data'])['auth'])['mode'] == 'jwt'
 
     def test_server_module_imports_health_tools_unconditionally(self):
         """health_tools is always-on: no remote_mode or --toolsets value may drop it."""

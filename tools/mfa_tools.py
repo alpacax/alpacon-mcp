@@ -8,6 +8,7 @@ from typing import Annotated
 from mcp.server.apps import APP_MIME_TYPE
 from mcp.server.mcpserver.resources import TextResource
 from mcp.types import CallToolResult, TextContent
+from typing_extensions import TypedDict
 
 from server import mcp
 from utils.api_call import http_call_response
@@ -45,7 +46,7 @@ _LINK_SHOWN = (
 _NO_LINK = 'Failed to get the MFA link'
 
 # The SDK forbids a CallToolResult union; the metadata keeps the dict output schema.
-MFAToolResult = Annotated[CallToolResult, ToolResponse]
+MFAToolResult = Annotated[CallToolResult, dict[str, object]]
 
 mcp.add_resource(
     TextResource(
@@ -57,6 +58,11 @@ mcp.add_resource(
         text=Path(__file__).with_name('mfa_app.html').read_text(encoding='utf-8'),
     )
 )
+
+
+class _Target(TypedDict, closed=True):
+    region: str
+    workspace: str
 
 
 def _tool_result(
@@ -88,7 +94,7 @@ def _tool_result(
 @require_jwt_auth
 async def show_mfa(workspace: str, region: str = '', **kwargs: str) -> MFAToolResult:
     """Fetch Alpacon's MFA link; on an MCP Apps client it rides in result _meta alone."""
-    ids = {'region': region, 'workspace': workspace}
+    ids: _Target = {'region': region, 'workspace': workspace}
     outcome = await fetch_mfa_link(
         http_client, region=region, workspace=workspace, token=kwargs.get('token')
     )
@@ -110,12 +116,12 @@ async def show_mfa(workspace: str, region: str = '', **kwargs: str) -> MFAToolRe
             meta: dict[str, object] = {MFA_LINK_META_KEY: {'mfa_url': url}}
             if apps == 'declared':
                 return _tool_result(
-                    {'status': 'mfa_link_shown', 'message': _LINK_SHOWN, **ids}, meta
+                    {**ids, 'status': 'mfa_link_shown', 'message': _LINK_SHOWN}, meta
                 )
             message = lead(outcome, names_show_mfa=False) + _RETRY
             # unknown: a pre-2026-07-28 host declares nothing yet may render the panel.
             return _tool_result(
-                {'status': 'mfa_required', 'mfa_url': url, 'message': message, **ids},
+                {**ids, 'status': 'mfa_required', 'mfa_url': url, 'message': message},
                 meta if apps == 'unknown' else None,
             )
 

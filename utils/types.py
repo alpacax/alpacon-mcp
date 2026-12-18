@@ -1,14 +1,26 @@
 """Type aliases shared across modules; importing it has no side effects."""
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import Annotated, Any
+from typing import Annotated, Literal, TypeGuard, get_args
 
 from pydantic import Field
+from typing_extensions import ReadOnly, TypedDict
 
 # Every value response.json() can produce; AlpaconHTTPClient methods return it.
 type JsonValue = (
     dict[str, JsonValue] | list[JsonValue] | str | int | float | bool | None
 )
+
+
+def is_json_value(value: object) -> TypeGuard[JsonValue]:
+    if isinstance(value, dict):
+        return all(
+            isinstance(key, str) and is_json_value(item) for key, item in value.items()
+        )
+    if isinstance(value, list):
+        return all(is_json_value(item) for item in value)
+    return isinstance(value, str | int | float | None)
+
 
 # Query params httpx accepts: each value a scalar or a sequence of them.
 type QueryValue = str | int | float | bool | None
@@ -48,14 +60,66 @@ OptionalServerIds = Annotated[
 SessionId = Annotated[str, Field(description=SESSION_ID_DESCRIPTION)]
 WorkSessionId = Annotated[str | None, Field(description=WORK_SESSION_ID_DESCRIPTION)]
 
-type RequestBody = Mapping[str, object]  # a JSON request body
+type RequestBody = Mapping[str, JsonValue]  # a JSON request body
 
 type ApiMethod = Callable[..., Awaitable[JsonValue]]  # a bound AlpaconHTTPClient method
 
-# What a tool returns, whatever its status; a TypedDict once mypy supports PEP 728
-# extra_items, since the response helpers merge caller-chosen **kwargs into it.
-ToolResponse = dict[str, Any]  # not object: callers index it without narrowing
+type ToolStatus = Literal[
+    'authorization_required',
+    'error',
+    'mfa_link_shown',
+    'mfa_required',
+    'pending_approval',
+    'purpose_required',
+    'success',
+]
 
-# The {'status': 'error', ...} ToolResponse; the decorator can return it for any tool.
-ToolErrorResponse = dict[str, Any]
+
+class ResponseFields(TypedDict, total=False, extra_items=ReadOnly[JsonValue]):
+    message: ReadOnly[str]
+    next_action: str
+    mfa_url: ReadOnly[str | None]
+    region: ReadOnly[JsonValue]
+    workspace: ReadOnly[JsonValue]
+    data: JsonValue
+    category: str
+    requires_human_approval: bool
+
+
+def _has_response_fields(fields: dict[str, JsonValue]) -> TypeGuard[ResponseFields]:
+    return (
+        all(
+            key not in fields or isinstance(fields[key], str)
+            for key in ('message', 'next_action', 'category')
+        )
+        and isinstance(fields.get('mfa_url'), str | None)
+        and isinstance(fields.get('requires_human_approval', False), bool)
+    )
+
+
+def response_fields(fields: dict[str, JsonValue]) -> ResponseFields:
+    """Check dynamically assembled envelope context before merging it into a result."""
+    if not _has_response_fields(fields):
+        raise TypeError('Invalid tool response fields')
+    return fields
+
+
+class ToolResponse(ResponseFields, extra_items=JsonValue):
+    status: ReadOnly[ToolStatus]
+
+
+class ToolErrorResponse(ToolResponse, extra_items=JsonValue):
+    status: ReadOnly[Literal['error']]
+    message: str
+
+
+def is_tool_response(value: object) -> TypeGuard[ToolResponse]:
+    return (
+        is_json_value(value)
+        and isinstance(value, dict)
+        and value.get('status') in get_args(ToolStatus.__value__)
+        and _has_response_fields(value)
+    )
+
+
 type ToolResult[R] = R | ToolErrorResponse

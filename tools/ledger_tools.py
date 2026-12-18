@@ -4,9 +4,10 @@ Stdio signs in via `utils.ledger_auth`; remote mode reads the caller's own crede
 
 import json
 from http import HTTPStatus
-from typing import Literal, TypedDict
+from typing import Literal
 
 from mcp.server.auth.middleware.auth_context import get_access_token
+from typing_extensions import TypedDict
 
 from utils import request_signal
 from utils.common import (
@@ -37,8 +38,8 @@ from utils.types import (
     JsonValue,
     QueryParams,
     RequestBody,
-    ToolErrorResponse,
     ToolResponse,
+    response_fields,
 )
 
 _API_AUTH_ENV = '/api/auth/env/'
@@ -67,7 +68,7 @@ _STDIO_ONLY_MESSAGE = (
 
 async def _ledger_target(
     region: str, workspace: str, token: str | None
-) -> LedgerTarget | ToolErrorResponse:
+) -> LedgerTarget | ToolResponse:
     """Read the ACL surface and Auth0 settings; refuse what cannot reach the ledger."""
     result = await http_client.get(
         region=region,
@@ -158,7 +159,9 @@ def _remote_authorization_required(target: LedgerTarget) -> ToolResponse:
     }
 
 
-def _remote_ledger_unavailable(target: LedgerTarget, **context: object) -> ToolResponse:
+def _remote_ledger_unavailable(
+    target: LedgerTarget, **context: JsonValue
+) -> ToolResponse:
     """A ledger sign-in just ran and left no working token, so another one would end
     the same way; report it instead of sending the person around again."""
     return error_response(
@@ -172,7 +175,9 @@ def _remote_ledger_unavailable(target: LedgerTarget, **context: object) -> ToolR
     )
 
 
-def _remote_ledger_token(target: LedgerTarget, **context: object) -> str | ToolResponse:
+def _remote_ledger_token(
+    target: LedgerTarget, **context: JsonValue
+) -> str | ToolResponse:
     """The ledger token this caller's own credential carries for the workspace; any
     replica can read it, and no other caller's credential is ever consulted."""
     grant = ledger_grant_of(get_access_token())
@@ -198,7 +203,7 @@ async def _ledger_request(
     default_message: str,
     json_data: RequestBody | None = None,
     params: QueryParams | None = None,
-    **id_context: object,
+    **id_context: JsonValue,
 ) -> ToolResponse:
     """Call the ledger as the person who authorized it, and shape the response."""
     context = {'region': region, 'workspace': workspace, **id_context}
@@ -210,8 +215,8 @@ async def _ledger_request(
     else:
         reused = ledger_authorizer.has_token(target)
         ledger_token = await ledger_authorizer.token_for(target)
-    if isinstance(ledger_token, dict):
-        return {**ledger_token, **context}
+    if not isinstance(ledger_token, str):
+        return {**response_fields(context), **ledger_token}
 
     result = await http_client.request(
         method,
@@ -238,10 +243,11 @@ async def _ledger_request(
                 refused['detail'] = detail
                 return refused
             # Revoked or rejected early; only a new sign-in replaces it.
+            authorization = _remote_authorization_required(target)
             return {
-                **_remote_authorization_required(target),
+                **response_fields(context),
+                **authorization,
                 'detail': detail,
-                **context,
             }
         # The token is useless either way.
         ledger_authorizer.forget(target)
@@ -260,8 +266,8 @@ async def _ledger_request(
             )
         # A cached token expired or was revoked early; sign in again.
         restarted = await ledger_authorizer.token_for(target)
-        if isinstance(restarted, dict):
-            return {**restarted, 'detail': detail, **context}
+        if not isinstance(restarted, str):
+            return {**response_fields(context), **restarted, 'detail': detail}
 
     err = unwrap_http_result(
         result,
@@ -277,7 +283,7 @@ async def _ledger_request(
     return success_response(data=result, **context)
 
 
-class _RowContext(TypedDict, total=False):
+class _RowContext(TypedDict, total=False, closed=True):
     entry_id: str
     admin_id: str
 
@@ -345,12 +351,12 @@ async def _ledger_call(
     rows_here: tuple[Literal['entries', 'admins'], list[str]] | None = None,
     json_data: RequestBody | None = None,
     params: QueryParams | None = None,
-    **id_context: object,
+    **id_context: JsonValue,
 ) -> ToolResponse:
     """Resolve the ledger target, then call it. `scope_to_workspace` adds its ID to
     the list query. `rows_here` names entries or admin grants to check first."""
     target = await _ledger_target(region, workspace, token)
-    if isinstance(target, dict):
+    if not isinstance(target, LedgerTarget):
         return target
     if rows_here:
         collection, row_ids = rows_here
@@ -414,7 +420,7 @@ async def get_ledger_capability(
     """Report `command_acl_surface` and, on the ledger, the caller's admin authority."""
     token = kwargs.get('token')
     target = await _ledger_target(region, workspace, token)
-    if isinstance(target, dict):
+    if not isinstance(target, LedgerTarget):
         if target.get('command_acl_surface') == SURFACE_UPSTREAM:
             return success_response(
                 command_acl_surface=SURFACE_UPSTREAM,
@@ -436,13 +442,16 @@ async def get_ledger_capability(
         return result
     data = result.get('data')
     data = data if isinstance(data, dict) else {}
-    workspace_ids = [str(w) for w in data.get('workspace_ids') or []]
+    ids = data.get('workspace_ids') or []
+    if not isinstance(ids, list | dict | str):
+        raise TypeError(f"'{type(ids).__name__}' object is not iterable")
+    workspace_ids = [str(workspace_id) for workspace_id in ids]
     return success_response(
         command_acl_surface=SURFACE_AI,
         is_ledger_admin=bool(data.get('is_ledger_admin')),
         administers_workspace=target.workspace_id in workspace_ids,
         workspace_id=target.workspace_id,
-        workspace_ids=workspace_ids,
+        workspace_ids=list(workspace_ids),
         region=region,
         workspace=workspace,
     )

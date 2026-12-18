@@ -54,6 +54,7 @@ from utils.types import (
     ToolErrorResponse,
     ToolResponse,
     WorkSessionId,
+    response_fields,
 )
 
 #: Bounds on a proposed reuse duration, in days. The server refuses
@@ -201,13 +202,15 @@ async def list_commands(
     # denial is observable nowhere else.
     entries = result.get('results') if isinstance(result, dict) else None
     sessions: dict[str, JsonValue] = {}
-    for entry in entries if isinstance(entries, list) else ():
+    if not isinstance(entries, list):
+        entries = []
+    for index, entry in enumerate(entries):
         if isinstance(entry, dict):
             _attach_sudo_denial(entry)
             _attach_file_phase_hint(entry)
             _attach_use_file_execution(entry)
             attach_rejection(entry)
-            await _attach_work_session_pause(
+            entries[index] = await _attach_work_session_pause(
                 entry,
                 entry,
                 region=region,
@@ -284,7 +287,7 @@ async def execute_command(
         token=token,
     )
 
-    response = await _settle_submission(
+    response: ToolResponse = await _settle_submission(
         exec_data,
         server_id=server_id,
         command=command,
@@ -300,8 +303,10 @@ async def execute_command(
     # The suggested run must keep the held command's account and Work Session,
     # or following it would submit a run other than the one held. The values
     # this call sent win over the row's.
-    if suggested := response.get('execute_file_suggestion'):
-        arguments = suggested['arguments']
+    suggested = response.get('execute_file_suggestion')
+    if isinstance(suggested, dict) and isinstance(
+        arguments := suggested['arguments'], dict
+    ):
         if username is not None:
             arguments['username'] = username
         if groupname:
@@ -311,7 +316,7 @@ async def execute_command(
     return response
 
 
-def _file_exec_refusal(code: str, **kwargs: object) -> ToolErrorResponse:
+def _file_exec_refusal(code: str, **kwargs: JsonValue) -> ToolErrorResponse:
     """Refuse a file execution locally with the same error_code and hint text
     the server's 400 gets."""
     return error_response(FILE_EXEC_REFUSAL_HINTS[code], error_code=code, **kwargs)
@@ -363,7 +368,7 @@ async def execute_file(
         'interpreter': interpreter,
         'args': list(args or []),
     }
-    context = {
+    context: dict[str, JsonValue] = {
         'server_id': server_id,
         'region': region,
         'workspace': workspace,
@@ -437,8 +442,8 @@ async def execute_file(
             region=region,
             token=token,
         )
-        if isinstance(read, dict):
-            return {**read, **context}
+        if not isinstance(read, str):
+            return {**response_fields(context), **read}
         content = read
 
     if write_file and (
@@ -455,7 +460,7 @@ async def execute_file(
             token=token,
         )
     ):
-        return {**write_err, **context}
+        return {**response_fields(context), **write_err}
 
     exec_data = await _submit_file_execution(
         server_id=server_id,
@@ -479,7 +484,7 @@ async def execute_file(
         token=token,
     )
 
-    response = await _settle_submission(
+    response: ToolResponse = await _settle_submission(
         exec_data,
         server_id=server_id,
         workspace=workspace,
@@ -492,9 +497,12 @@ async def execute_file(
     # points at execute_command's env; on this lane the secret is inside the
     # script and env is refused, so the hint has to say where it goes instead.
     if response.get('error_code') == 'command_inline_credential':
-        response['message'] = response['message'].replace(
-            INLINE_CREDENTIAL_HINT, FILE_EXEC_INLINE_CREDENTIAL_HINT
-        )
+        response = {
+            **response,
+            'message': response['message'].replace(
+                INLINE_CREDENTIAL_HINT, FILE_EXEC_INLINE_CREDENTIAL_HINT
+            ),
+        }
     response['file'] = file_echo
     return response
 
@@ -552,7 +560,7 @@ async def state_command_purpose(
     # The polled row carries the server and the command line, so neither has to
     # be re-stated here—and `server_id` is a validated tool parameter, so
     # accepting one this call does not need would only invite a rejected UUID.
-    response = await _poll_command_result(
+    response: ToolResponse = await _poll_command_result(
         command_id=command_id,
         workspace=workspace,
         timeout=timeout,
@@ -637,7 +645,7 @@ async def execute_command_multi_server(
             token=token,
         )
 
-    deploy_results: dict[str, object] = {}
+    deploy_results: dict[str, JsonValue] = {}
     successful_count = 0
     failed_count = 0
     purpose_truncated = _purpose_was_truncated(purpose)
@@ -656,7 +664,7 @@ async def execute_command_multi_server(
             elif err := _submission_error(
                 result, server_id=sid, region=region, workspace=workspace
             ):
-                deploy_results[sid] = err
+                deploy_results[sid] = dict(err)
                 failed_count += 1
             else:
                 deploy_results[sid] = await _submitted_entry(
@@ -674,7 +682,7 @@ async def execute_command_multi_server(
                 if err := _submission_error(
                     result, server_id=sid, region=region, workspace=workspace
                 ):
-                    deploy_results[sid] = err
+                    deploy_results[sid] = dict(err)
                     failed_count += 1
                 else:
                     deploy_results[sid] = await _submitted_entry(

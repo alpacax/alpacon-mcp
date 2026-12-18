@@ -15,7 +15,7 @@ from utils.common import (
 from utils.decorators import mcp_tool_handler
 from utils.http_client import http_client
 from utils.tool_annotations import READ_ONLY
-from utils.types import ServerId, ToolResponse
+from utils.types import JsonValue, ServerId, ToolResponse
 
 _ARCHITECTURE_DESCRIPTION = 'Filter by architecture, e.g. x86_64 or aarch64.'
 
@@ -375,10 +375,14 @@ async def get_disk_info(
             # plain upstream errors need the disks-vs-partitions label restored.
             is_plain = err.get('status') == 'error' and 'code' not in err
             if is_plain and not err['message'].startswith(default_message):
-                err['message'] = f'{default_message}: {err["message"]}'
+                return {**err, 'message': f'{default_message}: {err["message"]}'}
             return err
 
-    disk_info = {
+    if isinstance(disks_result, BaseException):
+        raise disks_result
+    if isinstance(partitions_result, BaseException):
+        raise partitions_result
+    disk_info: dict[str, JsonValue] = {
         'server_id': server_id,
         'disks': disks_result,
         'partitions': partitions_result,
@@ -462,7 +466,7 @@ async def get_server_overview(
         if isinstance(result, BaseException) and not isinstance(result, Exception):
             raise result
 
-    overview: dict[str, object] = {
+    overview: dict[str, JsonValue] = {
         'server_id': server_id,
         'region': region,
         'workspace': workspace,

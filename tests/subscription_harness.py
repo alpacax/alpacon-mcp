@@ -4,7 +4,6 @@ stubbed. Run as a script: `server` reads remote mode at import.
 
 import os
 import sys
-from typing import cast
 
 os.environ['ALPACON_MCP_AUTH_ENABLED'] = 'true'
 os.environ['AUTH0_ALPACON_DOMAIN'] = 'example.us.auth0.com'
@@ -47,13 +46,14 @@ async def _accept_test_token(self, token: str) -> AccessToken | None:
 def _register_test_endpoints() -> None:
     routes: RouteRegistry = server.mcp
 
-    @routes.custom_route('/_test/subscriptions', methods=['GET'])
     async def subscription_count(request: Request) -> JSONResponse:
-        # The bus listener set is the only place a live listen stream is
-        # counted; ListenHandler subscribes on entry and unsubscribes in its
-        # finally, so this reads the lifecycle rather than a task total.
-        bus = cast(InMemorySubscriptionBus, server.mcp._subscriptions)
+        # The listener set tracks live streams across ListenHandler's lifecycle.
+        bus = server.mcp._subscriptions
+        if not isinstance(bus, InMemorySubscriptionBus):
+            raise TypeError('The subscription harness needs an in-memory bus')
         return JSONResponse({'listeners': len(bus._listeners)})
+
+    routes.custom_route('/_test/subscriptions', methods=['GET'])(subscription_count)
 
     @server.mcp.tool(name=SIGNALLING_TOOL)
     async def raise_upstream_401() -> str:
@@ -65,7 +65,6 @@ def _register_test_endpoints() -> None:
 
 
 def main() -> None:
-    # setattr, not assignment: mypy refuses to rebind a method on the class.
     setattr(Auth0TokenVerifier, 'verify_token', _accept_test_token)  # noqa: B010
 
     server.prepare(server.TRANSPORT_STREAMABLE_HTTP)

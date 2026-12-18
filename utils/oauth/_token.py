@@ -103,7 +103,7 @@ async def _parse_token_request(request: Request) -> dict[str, object]:
                     _ERROR_INVALID_REQUEST, 'Request body must be a JSON object'
                 )
             )
-        return params
+        return dict(params)
 
     try:
         decoded_body = body.decode('utf-8')

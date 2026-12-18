@@ -8,6 +8,7 @@ import pytest
 
 from server import mcp
 from tests.conftest import http_client_fixture
+from tests.json_assertions import json_container, json_object, json_string
 from tools.token_tools import (
     create_api_token,
     delete_api_token,
@@ -67,7 +68,7 @@ class TestListApiTokens:
         result = await list_api_tokens(workspace='testworkspace', region='ap1')
 
         assert result['status'] == 'success'
-        assert result['data']['count'] == 2
+        assert json_object(result['data'])['count'] == 2
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
         mock_http_client.get.assert_called_once_with(
@@ -172,7 +173,7 @@ class TestCreateApiToken:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['name'] == 'My Token'
+        assert json_object(result['data'])['name'] == 'My Token'
         mock_http_client.post.assert_called_once_with(
             region='ap1',
             workspace='testworkspace',
@@ -428,7 +429,7 @@ class TestDuplicateApiToken:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['name'] == 'My Token (copy)'
+        assert json_object(result['data'])['name'] == 'My Token (copy)'
         mock_http_client.post.assert_called_once_with(
             region='ap1',
             workspace='testworkspace',
@@ -553,8 +554,8 @@ class TestListApiTokenScopes:
         result = await list_api_token_scopes(workspace='testworkspace', region='ap1')
 
         assert result['status'] == 'success'
-        assert len(result['data']['resources']) == 2
-        assert result['data']['wildcards'] == ['*']
+        assert len(json_container(json_object(result['data'])['resources'])) == 2
+        assert json_object(result['data'])['wildcards'] == ['*']
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
         mock_http_client.get.assert_called_once_with(
@@ -608,7 +609,7 @@ class TestGetApiToken:
 
         assert result['status'] == 'success'
         assert result['token_id'] == GET_TOKEN_ID
-        assert result['data']['name'] == 'Detail Token'
+        assert json_object(result['data'])['name'] == 'Detail Token'
         mock_http_client.get.assert_called_once_with(
             region='ap1',
             workspace='testworkspace',
@@ -883,7 +884,7 @@ class TestListApiTokenPresets:
         result = await list_api_token_presets(workspace='testworkspace', region='ap1')
 
         assert result['status'] == 'success'
-        assert 'file_upload' in result['data']
+        assert 'file_upload' in json_container(result['data'])
         mock_http_client.get.assert_called_once_with(
             region='ap1',
             workspace='testworkspace',
@@ -933,7 +934,7 @@ class TestApiTokenMutationAuthGuard:
         )
 
         assert result['status'] == 'error'
-        assert 'JWT' in result['message']
+        assert 'JWT' in json_string(result['message'])
         assert mock_http_client.method_calls == []
 
     @pytest.mark.asyncio
@@ -950,7 +951,7 @@ class TestApiTokenMutationAuthGuard:
         )
 
         assert result['status'] == 'error'
-        assert 'JWT' in result['message']
+        assert 'JWT' in json_string(result['message'])
         assert mock_http_client.method_calls == []
 
     @pytest.mark.asyncio
@@ -966,7 +967,7 @@ class TestApiTokenMutationAuthGuard:
         )
 
         assert result['status'] == 'error'
-        assert 'JWT' in result['message']
+        assert 'JWT' in json_string(result['message'])
         assert mock_http_client.method_calls == []
 
     @pytest.mark.asyncio
@@ -982,7 +983,7 @@ class TestApiTokenMutationAuthGuard:
         )
 
         assert result['status'] == 'error'
-        assert 'JWT' in result['message']
+        assert 'JWT' in json_string(result['message'])
         assert mock_http_client.method_calls == []
 
     @pytest.mark.asyncio
@@ -998,7 +999,7 @@ class TestApiTokenMutationAuthGuard:
         )
 
         assert result['status'] == 'error'
-        assert 'JWT' in result['message']
+        assert 'JWT' in json_string(result['message'])
         assert mock_http_client.method_calls == []
 
     @pytest.mark.asyncio

@@ -7,6 +7,7 @@ import re
 import pytest
 from mcp.server.lowlevel.helper_types import ReadResourceContents
 from mcp.shared.uri_template import UriTemplate
+from mcp.types import InputRequiredResult
 
 import tools.resources as res
 from server import ALL_TOOL_MODULES, ALWAYS_ON_MODULES, mcp
@@ -45,7 +46,8 @@ class TestResourceRegistration:
 
         contents = await mcp.read_resource('alpacon://test/ap1/ws/abc')
         assert captured['args'] == ('ap1', 'ws', 'abc')
-        assert contents  # non-empty content list
+        assert not isinstance(contents, InputRequiredResult)
+        assert list(contents)
 
     @pytest.mark.asyncio
     async def test_helper_passes_extra_kwargs(self):

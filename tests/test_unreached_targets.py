@@ -9,6 +9,8 @@ import copy
 import pytest
 
 from tests.conftest import VALID_SERVER_ID, work_session_body
+from tests.json_assertions import json_object, json_string
+from utils.types import ToolResponse
 from utils.unreached_targets import (
     ANALYSIS_PAGE,
     APPROVAL_PAGE,
@@ -415,24 +417,28 @@ class TestPageNote:
 
 class TestAttachScopeNote:
     def test_success_gains_the_note_and_keeps_data(self):
-        body = work_session_body(servers_hidden=2)
-        response = {'status': 'success', 'data': body, 'region': 'ap1'}
+        body = json_object(work_session_body(servers_hidden=2))
+        response: ToolResponse = {'status': 'success', 'data': body, 'region': 'ap1'}
         expected = copy.deepcopy(body)
 
         result = attach_hidden_targets_note(response, session_note)
 
         assert result['data'] == expected
-        assert '2 more servers' in result['hidden_targets_note']
+        assert '2 more servers' in json_string(result['hidden_targets_note'])
 
     def test_no_count_adds_no_key(self):
         result = attach_hidden_targets_note(
-            {'status': 'success', 'data': work_session_body()}, session_note
+            {'status': 'success', 'data': json_object(work_session_body())},
+            session_note,
         )
 
         assert 'hidden_targets_note' not in result
 
     def test_a_result_that_is_not_a_success_is_returned_as_is(self):
-        response = {'status': 'error', 'data': work_session_body(servers_hidden=1)}
+        response: ToolResponse = {
+            'status': 'error',
+            'data': json_object(work_session_body(servers_hidden=1)),
+        }
         expected = copy.deepcopy(response)
 
         assert attach_hidden_targets_note(response, session_note) == expected

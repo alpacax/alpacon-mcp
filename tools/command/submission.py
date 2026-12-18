@@ -37,14 +37,14 @@ def _requester_fields(
     work_session_id: str | None,
     purpose: str | None,
     purpose_demand_supported: bool,
-) -> dict[str, object]:
+) -> dict[str, JsonValue]:
     """Submit-body fields describing the requester, shared by the shell and file
     lanes (ADR 0053) so a rule such as the blank-purpose one holds on both."""
-    fields: dict[str, object] = {}
+    fields: dict[str, JsonValue] = {}
     if username:
         fields['username'] = username
     if run_after:
-        fields['run_after'] = run_after
+        fields['run_after'] = list(run_after)
     if scheduled_at:
         fields['scheduled_at'] = scheduled_at
     if ws_id := resolve_work_session_id(work_session_id):
@@ -82,7 +82,7 @@ async def _submit_command(
     *,
     token: str | None = None,
 ) -> JsonValue:
-    command_data: dict[str, object] = {
+    command_data: dict[str, JsonValue] = {
         'server': server_id,
         'shell': shell,
         'line': command,
@@ -91,7 +91,7 @@ async def _submit_command(
         command_data['groupname'] = groupname
 
     if env:
-        command_data['env'] = env
+        command_data['env'] = dict(env)
     if data:
         command_data['data'] = data
     command_data.update(
@@ -135,14 +135,14 @@ async def _submit_file_execution(
 ) -> JsonValue:
     """Submit a verified file execution (ADR 0053): `content` goes out
     byte-for-byte and the body carries no shell, line, data or env key."""
-    file_spec: dict[str, object] = {
+    file_spec: dict[str, JsonValue] = {
         'path': path,
         'interpreter': interpreter,
         'args': list(args or []),
         'content': content,
         **exclude_none(reuse_days=reuse_days),
     }
-    command_data: dict[str, object] = {
+    command_data: dict[str, JsonValue] = {
         'server': server_id,
         'file': file_spec,
     }

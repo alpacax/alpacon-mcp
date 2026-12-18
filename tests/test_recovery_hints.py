@@ -2,6 +2,8 @@
 
 from http import HTTPStatus
 
+from tests.json_assertions import json_container
+from utils.common import error_response
 from utils.recovery_hints import (
     _detect_error_domain,
     _parse_status_code,
@@ -211,7 +213,7 @@ class TestEnrichErrorResponse:
         enriched = enrich_error_response(resp, tool_name='get_server')
         assert 'recovery_hints' in enriched
         assert 'related_tools' in enriched
-        assert 'list_servers' in enriched['related_tools']
+        assert 'list_servers' in json_container(enriched['related_tools'])
 
     def test_enriches_http_client_error(self):
         resp = {
@@ -221,7 +223,7 @@ class TestEnrichErrorResponse:
         }
         enriched = enrich_error_response(resp, tool_name='execute_command_sync')
         assert 'recovery_hints' in enriched
-        assert 'list_command_acls' in enriched['related_tools']
+        assert 'list_command_acls' in json_container(enriched['related_tools'])
 
     def test_skips_success_response(self):
         resp = {'status': 'success', 'data': []}
@@ -356,7 +358,7 @@ class TestEnrichSkipsWhenTheRefusalSaysMore:
 
         enriched = enrich_error_response(resp, tool_name='execute_command')
 
-        assert 'create_command_acl' in enriched['related_tools']
+        assert 'create_command_acl' in json_container(enriched['related_tools'])
 
     def test_a_plan_feature_lock_keeps_the_status_hints(self):
         resp = {
@@ -368,9 +370,8 @@ class TestEnrichSkipsWhenTheRefusalSaysMore:
 
         enriched = enrich_error_response(resp, tool_name='create_webhook')
 
-        assert (
-            'Creating and updating a webhook needs a paid plan.'
-            in enriched['recovery_hints']
+        assert 'Creating and updating a webhook needs a paid plan.' in json_container(
+            enriched['recovery_hints']
         )
 
 
@@ -380,7 +381,7 @@ class TestServerScopedHints:
     SERVER_ID = '550e8400-e29b-41d4-a716-446655440123'
 
     def _refusal(self, status: HTTPStatus, message: str, **fields: str) -> ToolResponse:
-        return {'status': 'error', 'status_code': status, 'message': message, **fields}
+        return error_response(message, status_code=status, **fields)
 
     def test_a_404_with_a_server_id_points_at_list_servers(self):
         response = self._refusal(

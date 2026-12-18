@@ -7,6 +7,7 @@ from mcp.types import CallToolResult
 
 from server import mcp
 from tests.conftest import HTTP_ERROR_ENVELOPE, http_client_fixture, published_rule
+from tests.json_assertions import json_object, json_string
 from tools.webhook_tools import (
     create_event_subscription,
     create_webhook,
@@ -444,7 +445,7 @@ class TestWebhooks:
         assert result['field'] == 'payload'
         assert (
             'At least one of name, url, ssl_verify or enabled must be provided.'
-            in result['suggestion']
+            in json_string(result['suggestion'])
         )
         mock_http_client.patch.assert_not_called()
 
@@ -507,7 +508,7 @@ class TestGetWebhook:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['id'] == 'wh-1'
+        assert json_object(result['data'])['id'] == 'wh-1'
         mock_http_client.get.assert_called_once_with(
             region='ap1',
             workspace='testworkspace',

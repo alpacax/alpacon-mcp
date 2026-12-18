@@ -14,7 +14,7 @@ from mcp.types import CallToolResult, ClientCapabilities, TextContent
 
 from server import mcp
 from tests.conftest import APPS_CAPS, HTTP_ERROR_ENVELOPE, in_tool_call_round
-from tools import mfa_tools
+from tools import health_tools, mfa_tools, server_tools
 from utils import request_signal
 from utils.http_client import AlpaconHTTPClient, http_client
 
@@ -265,6 +265,26 @@ async def test_get_mfa_completion_on_a_server_without_it_is_an_error(remote_jwt)
 
     assert result['status'] == 'error'
     assert result['status_code'] == HTTPStatus.NOT_FOUND
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'tool_name',
+    [
+        health_tools.health_check.__name__,
+        server_tools.list_servers.__name__,
+        mfa_tools.show_mfa.__name__,
+    ],
+)
+async def test_dictionary_tools_publish_an_open_output_schema(tool_name):
+    tools = await mcp.list_tools()
+
+    tool = next(tool for tool in tools if tool.name == tool_name)
+    assert tool.output_schema == {
+        'additionalProperties': True,
+        'title': f'{tool_name}DictOutput',
+        'type': 'object',
+    }
 
 
 @pytest.mark.asyncio

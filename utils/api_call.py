@@ -7,7 +7,7 @@ from utils.common import (
     success_response,
     unwrap_http_result,
 )
-from utils.types import ApiMethod, QueryParams, RequestBody, ToolResponse
+from utils.types import ApiMethod, JsonValue, QueryParams, RequestBody, ToolResponse
 
 
 async def http_call_response(
@@ -22,7 +22,7 @@ async def http_call_response(
     default_message: str,
     data: RequestBody | None = None,
     params: QueryParams | None = None,
-    **id_context: object,
+    **id_context: JsonValue,
 ) -> ToolResponse:
     """Return the error envelope or a success response; id_context is merged into
     either. Pass method from the tool module so test patches intercept it."""

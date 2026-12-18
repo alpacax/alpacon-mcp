@@ -72,23 +72,21 @@ def with_response_warning[**P, R](
             return result
         message = holder[0]
         if isinstance(result, dict):
-            return {**result, 'warning': message}
+            # Adding an extra field to a fresh copy preserves the caller's envelope type.
+            return cast(ToolResult[R], {**result, 'warning': message})
         if isinstance(result, CallToolResult):
-            return cast(
-                ToolResult[R],
-                result.model_copy(
-                    update={
-                        'content': [
-                            *result.content,
-                            TextContent(type='text', text=f'Warning: {message}'),
-                        ],
-                        'structured_content': (
-                            {**result.structured_content, 'warning': message}
-                            if isinstance(result.structured_content, dict)
-                            else result.structured_content
-                        ),
-                    }
-                ),
+            return result.model_copy(
+                update={
+                    'content': [
+                        *result.content,
+                        TextContent(type='text', text=f'Warning: {message}'),
+                    ],
+                    'structured_content': (
+                        {**result.structured_content, 'warning': message}
+                        if isinstance(result.structured_content, dict)
+                        else result.structured_content
+                    ),
+                }
             )
         return result
 

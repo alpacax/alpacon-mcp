@@ -18,6 +18,7 @@ from tests.command_support import (
 )
 from tests.command_support import mock_http_client as mock_http_client
 from tests.conftest import VALID_SERVER_ID, tool_descriptions
+from tests.json_assertions import json_object, json_string
 from tools.command.host_file import FILE_CONTENT_MAX_BYTES, _get_capped
 from tools.command_tools import execute_file
 from utils.types import JsonValue
@@ -225,7 +226,7 @@ class TestExecuteFileWriteFile:
 
         assert result['status'] == 'error'
         assert result['error_code'] == 'file_write_failed'
-        assert result['file']['path'] == '/opt/deploy.sh'
+        assert json_object(result['file'])['path'] == '/opt/deploy.sh'
         mock_submit.assert_not_called()
 
     @pytest.mark.asyncio
@@ -276,7 +277,9 @@ class TestExecuteFileWriteFile:
 
         assert result['status'] == status
         assert 'error_code' not in result
-        assert result['message'].startswith('Could not write /opt/deploy.sh')
+        assert json_string(result['message']).startswith(
+            'Could not write /opt/deploy.sh'
+        )
         mock_submit.assert_not_called()
 
     @pytest.mark.asyncio
@@ -300,7 +303,9 @@ class TestExecuteFileWriteFile:
 
         assert result['status'] == 'error'
         assert result['error_code'] == 'permission_denied'
-        assert result['message'].startswith('Could not write /opt/deploy.sh')
+        assert json_string(result['message']).startswith(
+            'Could not write /opt/deploy.sh'
+        )
         mock_submit.assert_not_called()
 
     @pytest.mark.asyncio
@@ -326,8 +331,10 @@ class TestExecuteFileWriteFile:
 
         assert result['error_code'] == 'webftp_limit_exceeded'
         assert result['axis'] == 'webftp'
-        assert 'testworkspace/settings/billing' in result['next_action']
-        assert result['message'].startswith('Could not write /opt/deploy.sh')
+        assert 'testworkspace/settings/billing' in json_string(result['next_action'])
+        assert json_string(result['message']).startswith(
+            'Could not write /opt/deploy.sh'
+        )
         mock_submit.assert_not_called()
 
     @pytest.mark.asyncio
@@ -417,9 +424,9 @@ class TestExecuteFileWriteFile:
             )
 
         assert result['error_code'] == 'file_write_failed'
-        assert '/opt/deploy.sh already exists.' in result['message']
-        assert 'overwrite=true' in result['message']
-        assert 'read_from_server=true' in result['message']
+        assert '/opt/deploy.sh already exists.' in json_string(result['message'])
+        assert 'overwrite=true' in json_string(result['message'])
+        assert 'read_from_server=true' in json_string(result['message'])
         mock_submit.assert_not_called()
 
     @pytest.mark.asyncio
@@ -451,7 +458,7 @@ class TestExecuteFileWriteFile:
 
         assert result['status'] == 'error'
         assert result['error_code'] == 'file_write_failed'
-        assert 'Unexpected upstream response shape' in result['message']
+        assert 'Unexpected upstream response shape' in json_string(result['message'])
         mock_submit.assert_not_called()
 
     @pytest.mark.asyncio
@@ -633,7 +640,7 @@ class TestExecuteFileReadFromServer:
 
         assert result['status'] == 'error'
         assert result['error_code'] == 'file_exec_invalid_options'
-        assert 'read_from_server' in result['message']
+        assert 'read_from_server' in json_string(result['message'])
         mock_http_client.post.assert_not_called()
         mock_http_client.get.assert_not_called()
 
@@ -651,7 +658,7 @@ class TestExecuteFileReadFromServer:
         assert result['status'] == 'error'
         assert result['error_code'] == 'file_exec_empty_content'
         # The refusal names the way out for a script already on the host.
-        assert 'read_from_server=true' in result['message']
+        assert 'read_from_server=true' in json_string(result['message'])
         mock_http_client.post.assert_not_called()
 
     @pytest.mark.asyncio
@@ -703,9 +710,9 @@ class TestExecuteFileReadFromServer:
 
         assert result['status'] == 'error'
         assert result['error_code'] == code
-        assert phrase in result['message']
-        assert '/opt/deploy.sh' in result['message']
-        assert result['file']['path'] == '/opt/deploy.sh'
+        assert phrase in json_string(result['message'])
+        assert '/opt/deploy.sh' in json_string(result['message'])
+        assert json_object(result['file'])['path'] == '/opt/deploy.sh'
         mock_submit.assert_not_called()
 
     @pytest.mark.asyncio
@@ -791,7 +798,9 @@ class TestExecuteFileReadFromServer:
 
         assert result['status'] == 'error'
         assert result['error_code'] == 'file_read_failed'
-        assert result['message'].startswith('Could not read /opt/deploy.sh')
+        assert json_string(result['message']).startswith(
+            'Could not read /opt/deploy.sh'
+        )
         mock_get.assert_not_called()
         mock_submit.assert_not_called()
 
@@ -817,7 +826,7 @@ class TestExecuteFileReadFromServer:
             )
 
         assert result['error_code'] == 'file_read_failed'
-        assert 'Permission denied' in result['message']
+        assert 'Permission denied' in json_string(result['message'])
         mock_submit.assert_not_called()
 
     @pytest.mark.asyncio
@@ -844,7 +853,7 @@ class TestExecuteFileReadFromServer:
         assert result['status'] == 'error'
         assert result['error_code'] == 'file_read_failed'
         assert result['download_id'] == 'down-1'
-        assert 'success: ' in result['message']
+        assert 'success: ' in json_string(result['message'])
         mock_submit.assert_not_called()
 
     @pytest.mark.asyncio
@@ -999,7 +1008,7 @@ class TestExecuteFileReadFromServer:
             )
 
         assert result['error_code'] == 'file_read_failed'
-        assert '404 - Not Found' in result['message']
+        assert '404 - Not Found' in json_string(result['message'])
         assert calls == [
             '/api/events/commands/cmd-d1/',
             '/api/webftp/downloads/down-1/status/',
@@ -1027,7 +1036,9 @@ class TestExecuteFileReadFromServer:
 
         assert result['code'] == 'work_session_required'
         assert 'error_code' not in result
-        assert result['message'].startswith('Could not read /opt/deploy.sh')
+        assert json_string(result['message']).startswith(
+            'Could not read /opt/deploy.sh'
+        )
         mock_submit.assert_not_called()
 
     @pytest.mark.asyncio

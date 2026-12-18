@@ -7,6 +7,8 @@ from typing import Literal, TypeGuard
 
 from mcp.server.mcpserver.exceptions import ToolError
 
+from utils.types import ToolErrorResponse
+
 # 'dev' is internal: tool schemas offer it only on a staging or dev deployment.
 type ServedRegion = Literal['ap1', 'us1']
 type Region = Literal['ap1', 'us1', 'dev']  # flat, so a schema lists one enum
@@ -104,7 +106,7 @@ def validate_file_path(file_path: str, allow_relative: bool = False) -> bool:
 
 def format_validation_error(
     field: str, value: object, expected_format: str | None = None
-) -> dict[str, str]:
+) -> ToolErrorResponse:
     """Build a validation error response; expected_format overrides the per-field
     hint."""
     message = f"'{field}' value is invalid."
@@ -131,7 +133,7 @@ def format_validation_error(
     }
 
 
-def uuid_field_error(field: str, value: str) -> dict[str, str] | None:
+def uuid_field_error(field: str, value: str) -> ToolErrorResponse | None:
     """Return the validation error for a non-UUID `value`, or None if it is one."""
     if validate_uuid_format(value):
         return None

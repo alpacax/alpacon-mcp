@@ -10,6 +10,7 @@ import pytest
 from server import mcp
 from tests.command_support import mock_http_client as mock_http_client
 from tests.conftest import VALID_SERVER_ID, tool_descriptions
+from tests.json_assertions import json_object, json_string
 from tools.command.submission import (
     PURPOSE_MAX_LENGTH,
     _answer_purpose_demand,
@@ -192,7 +193,7 @@ class TestPurposeDemand:
         assert 'shell' not in result
         # The polled row carries both anyway, which is why dropping the echo
         # loses the caller nothing.
-        assert result['data']['id'] == 'cmd-510'
+        assert json_object(result['data'])['id'] == 'cmd-510'
 
     @pytest.mark.asyncio
     async def test_execute_command_still_echoes_what_it_knows(
@@ -249,7 +250,7 @@ class TestPurposeDemand:
         assert result['requires_human_approval'] is False
         assert result['answerable_by_agent'] is True
         assert result['command_id'] == 'cmd-504'
-        assert 'state_command_purpose' in result['next_action']
+        assert 'state_command_purpose' in json_string(result['next_action'])
         # No timestamp on this row, so no deadline is invented for it.
         assert 'deadline_seconds' not in result
 
@@ -349,8 +350,8 @@ class TestPurposeDemand:
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.BAD_REQUEST
         assert result['error_code'] == 'command_purpose_not_demanded'
-        assert 'Do not resubmit' in result['message']
-        assert 'check_command_status' in result['message']
+        assert 'Do not resubmit' in json_string(result['message'])
+        assert 'check_command_status' in json_string(result['message'])
         mock_poll.assert_not_called()
 
     @pytest.mark.asyncio
@@ -413,7 +414,9 @@ class TestPurposeDemandWindow:
         expiry = datetime.now(UTC) + timedelta(seconds=30)
         result = await self._demand(self._parked(expiry.isoformat()))
 
-        assert abs(result['deadline_seconds'] - 30) <= 2
+        deadline = result['deadline_seconds']
+        assert isinstance(deadline, int)
+        assert abs(deadline - 30) <= 2
         assert result['deadline_at'] == expiry.isoformat()
         assert (
             f'If no purpose arrives by {expiry.isoformat()} '
@@ -421,7 +424,7 @@ class TestPurposeDemandWindow:
             'without one: it runs, waits for a human approver (who is notified '
             'then), or is refused. Read the result with check_command_status; do not '
             'resubmit.'
-        ) in result['message']
+        ) in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_an_elapsed_window_reports_zero_not_a_negative(
@@ -437,7 +440,7 @@ class TestPurposeDemandWindow:
             'the command is judged again without one: it runs, waits for a '
             'human approver (who is notified then), or is refused. Read the '
             'result with check_command_status; do not resubmit.'
-        ) in result['message']
+        ) in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_no_expiry_means_no_deadline_rather_than_a_guess(
@@ -449,10 +452,12 @@ class TestPurposeDemandWindow:
 
         assert 'deadline_seconds' not in result
         assert 'deadline_at' not in result
-        assert 'the command is judged again without one' in result['message']
+        assert 'the command is judged again without one' in json_string(
+            result['message']
+        )
         assert (
             'Read the result with check_command_status; do not resubmit.'
-            in result['message']
+            in json_string(result['message'])
         )
 
     @pytest.mark.asyncio
