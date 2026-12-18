@@ -669,21 +669,62 @@ def _paused_b_session_read(
 
 
 def _expired_at_the_session_read(
-    refused: frozenset[str] = frozenset(),
+    body: dict[str, str] = EXPIRED_BODY, refused: frozenset[str] = frozenset()
 ) -> Callable[[httpx.Request], httpx.Response]:
-    """_paused_b_session_read for a token that has expired by the session read: like a
-    real server, this refuses every request after that read, and the submission to
-    each server in refused."""
+    """_paused_b_session_read with the token expiring at the session read: every later
+    request, and each submission to a server in refused, answers 401 with body."""
     expired = False
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal expired
         expired = expired or request.url.path.startswith('/api/work-sessions/')
         if expired or json.loads(request.content or b'{}').get('server') in refused:
-            return httpx.Response(401, json=EXPIRED_BODY)
-        return _paused_b_session_read(request, EXPIRED_BODY)
+            return httpx.Response(401, json=body)
+        return _paused_b_session_read(request, body)
 
     return handler
+
+
+# The sentence each refusal of the session read puts in next_action.
+SIGN_INS = pytest.mark.parametrize(
+    ('body', 'due'),
+    [
+        (EXPIRED_BODY, 'no longer accepts the current sign-in'),
+        (SIGN_IN_MFA_BODY, 'needs a sign-in with MFA'),
+    ],
+    ids=['expired', 'mfa-missing'],
+)
+
+
+# The single operations that create a command and then read its paused session.
+ONE_OPERATION = pytest.mark.parametrize(
+    'call',
+    [
+        lambda: command_tools.execute_command(
+            SERVER_B,
+            'uptime',
+            'acme',
+            region='ap1',
+            wait=False,
+            work_session_id=SESSION,
+        ),
+        lambda: command_tools.execute_command(
+            SERVER_B, 'uptime', 'acme', region='ap1', work_session_id=SESSION
+        ),
+        lambda: command_tools.execute_file(
+            SERVER_B,
+            '/tmp/run.sh',
+            'acme',
+            region='ap1',
+            content='echo hi',
+            work_session_id=SESSION,
+        ),
+        lambda: command_tools.state_command_purpose(
+            f'cmd-{SERVER_B}', 'Free space on /var before log cleanup', 'acme'
+        ),
+    ],
+    ids=['detached', 'waiting', 'file', 'purpose'],
+)
 
 
 def _upload_then_refusal(
@@ -942,11 +983,12 @@ class TestRealStack:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('parallel', [False, True], ids=['sequential', 'parallel'])
-    async def test_an_expired_login_on_a_paused_session_read_keeps_command_ids(
-        self, remote, parallel
+    @SIGN_INS
+    async def test_a_paused_session_read_that_needs_a_sign_in_keeps_command_ids(
+        self, remote, parallel, body, due
     ):
         # SERVER_B goes last, so no later request needs the sign-in.
-        with _real_stack(_expired_at_the_session_read()):
+        with _real_stack(_expired_at_the_session_read(body)):
             result = await command_tools.execute_command_multi_server(
                 [SERVER_A, SERVER_C, SERVER_B],
                 'uptime',
@@ -965,19 +1007,18 @@ class TestRealStack:
             f'cmd-{SERVER_C}',
         ]
         assert entries[SERVER_B]['work_session_status'] is None
-        assert (
-            'no longer accepts the current sign-in' in entries[SERVER_B]['next_action']
-        )
+        assert due in entries[SERVER_B]['next_action']
         # Any entry here would replace the response with a re-auth challenge.
         assert remote == {}
 
     @pytest.mark.asyncio
+    @SIGN_INS
     async def test_a_cancelled_command_names_the_sign_in_its_session_read_left_out(
-        self, remote
+        self, remote, body, due
     ):
         def handler(request: httpx.Request) -> httpx.Response:
             if request.url.path.startswith('/api/work-sessions/'):
-                return httpx.Response(401, json=EXPIRED_BODY)
+                return httpx.Response(401, json=body)
             row = {
                 'id': 'cmd-1',
                 'status': 'cancelled',
@@ -997,7 +1038,7 @@ class TestRealStack:
             )
 
         assert result['command_id'] == 'cmd-1'
-        assert 'no longer accepts the current sign-in' in result['next_action']
+        assert due in result['next_action']
         assert remote == {}
 
     @pytest.mark.asyncio
@@ -1006,7 +1047,7 @@ class TestRealStack:
         self, remote, parallel
     ):
         # In parallel SERVER_C is refused before the read; in sequence, after it.
-        with _real_stack(_expired_at_the_session_read(frozenset({SERVER_C}))):
+        with _real_stack(_expired_at_the_session_read(refused=frozenset({SERVER_C}))):
             await command_tools.execute_command_multi_server(
                 [SERVER_A, SERVER_B, SERVER_C],
                 'uptime',
@@ -1019,34 +1060,7 @@ class TestRealStack:
         assert remote['mfa_required'] is False
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        'call',
-        [
-            lambda: command_tools.execute_command(
-                SERVER_B,
-                'uptime',
-                'acme',
-                region='ap1',
-                wait=False,
-                work_session_id=SESSION,
-            ),
-            lambda: command_tools.execute_command(
-                SERVER_B, 'uptime', 'acme', region='ap1', work_session_id=SESSION
-            ),
-            lambda: command_tools.execute_file(
-                SERVER_B,
-                '/tmp/run.sh',
-                'acme',
-                region='ap1',
-                content='echo hi',
-                work_session_id=SESSION,
-            ),
-            lambda: command_tools.state_command_purpose(
-                f'cmd-{SERVER_B}', 'Free space on /var before log cleanup', 'acme'
-            ),
-        ],
-        ids=['detached', 'waiting', 'file', 'purpose'],
-    )
+    @ONE_OPERATION
     async def test_one_operation_whose_paused_session_read_needs_mfa_keeps_its_id(
         self, remote, call
     ):
@@ -1056,6 +1070,19 @@ class TestRealStack:
         assert result['status'] == 'mfa_required'
         assert 'already_sent' not in result
         assert result['partial_result']['command_id'] == f'cmd-{SERVER_B}'
+
+    @pytest.mark.asyncio
+    @ONE_OPERATION
+    @SIGN_INS
+    async def test_one_operation_whose_paused_session_read_needs_a_sign_in_keeps_its_id(
+        self, remote, call, body, due
+    ):
+        with _real_stack(_expired_at_the_session_read(body)):
+            result = await call()
+
+        assert result['command_id'] == f'cmd-{SERVER_B}'
+        assert due in result['next_action']
+        assert remote == {}
 
     @pytest.mark.asyncio
     async def test_a_status_read_that_sent_nothing_still_asks_for_the_login(

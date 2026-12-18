@@ -643,8 +643,7 @@ def with_error_handling[**P, R](
 
             if isinstance(result, dict):
                 if refusals := _inactive_session_refusals(result):
-                    signal = request_signal.current_signal()
-                    already_signalled = bool(signal)
+                    already_signalled = request_signal.is_set()
                     try:
                         await _attach_refused_session_wait(
                             refusals, call_arguments(*args, **kwargs)
@@ -660,14 +659,13 @@ def with_error_handling[**P, R](
                             raise
                         # A sign-in would replace the result: leave it to the next
                         # call, unless a request of this one needed it too.
-                        if signal and not already_signalled:
+                        if taken := request_signal.withdraw_if_new(already_signalled):
                             _name_sign_in_due(
                                 refusals,
-                                with_mfa=bool(signal.get('mfa_required')),
+                                with_mfa=bool(taken.get('mfa_required')),
                                 fleet=fleet,
                                 sent=sent,
                             )
-                            signal.clear()
                 return enrich_error_response(result, tool_name=func_name)
             if isinstance(result, CallToolResult):
                 return cast(ToolResult[R], _enriched_call_result(result, func_name))

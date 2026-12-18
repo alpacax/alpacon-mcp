@@ -25,15 +25,11 @@ async def _guidance_session(
     token: str | None,
     sessions: dict[str, JsonValue] | None,
 ) -> tuple[JsonValue, str | None]:
-    """The session the pause guidance reads, and why it could not be read.
-
-    Once this call has sent a request, a read that needs MFA or a new sign-in leaves
-    the status unverified: the result it would discard holds what was sent (#557).
-    """
+    """The session the pause guidance reads, or None and why: once a request of this
+    call went through, a read needing MFA or a sign-in must not discard it (#557)."""
     # Callers read once their fan-out has finished, so no other request of this call
     # can signal between this sample and the read.
-    signal = request_signal.current_signal()
-    already_signalled = bool(signal)
+    already_signalled = request_signal.is_set()
     try:
         session = await _current_work_session(
             session_id,
@@ -49,8 +45,7 @@ async def _guidance_session(
             return None, _READ_NEEDS_MFA
         # A sign-in would replace the result: leave it to the next call, unless
         # another request of this one needs it too, before this read or after it.
-        if signal and not already_signalled:
-            signal.clear()
+        request_signal.withdraw_if_new(already_signalled)
         return None, sign_in_due(with_mfa=exc.mfa_required)
     return session, None
 
