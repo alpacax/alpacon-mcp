@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, fields
 from time import monotonic
-from typing import Literal
+from typing import Literal, cast
 from urllib.parse import urlsplit, urlunsplit
 from xml.sax.saxutils import escape
 
@@ -32,10 +32,11 @@ from utils.common import (
 from utils.http_client import http_client
 from utils.logger import get_logger
 from utils.notification_context import ConsoleLinks
+from utils.session_admission import ADMISSION_WAITS, AdmissionState
 
 logger = get_logger('local_signal')
 
-type SignalKind = Literal['denied', 'approval_pending', 'paused']
+type SignalKind = Literal['denied', 'paused'] | AdmissionState
 type SignalTarget = Literal['command', 'file_transfer', 'work_session', 'sudo_policy']
 type PendingKey = tuple[SignalKind, SignalTarget, str, str, str]
 type PauseKey = tuple[str, str, str, str]
@@ -305,6 +306,26 @@ class Signal:
                 f'{subject} is waiting for approval. '
                 'Open the approval or wait for an approver.'
             )
+        elif self.kind not in ('approval_pending', 'denied'):
+            title, outcome = {
+                'risk_band_pending': (
+                    'Alpacon: risk rating pending',
+                    'is waiting for its AI risk rating. No approver has been asked yet.',
+                ),
+                'opened_by_rule': (
+                    'Alpacon: session opened by a rule',
+                    'was opened by a workspace rule. No person approved it.',
+                ),
+                'approved_by_person': (
+                    'Alpacon: session approved',
+                    'was approved by a person.',
+                ),
+                'rejected_by_rule': (
+                    'Alpacon: session rejected by a rule',
+                    f'was rejected by a workspace rule at the {self.gate} gate.',
+                ),
+            }[self.kind]
+            body = f'Work Session {self.session} {outcome}'
         else:
             subject = (
                 'File transfer'
@@ -359,6 +380,32 @@ class RateLimiter:
         )
         self._pause_sessions: OrderedDict[WindowKey, tuple[str, str]] = OrderedDict()
         self._pause_counter = 0
+        # The wait last announced for a Work Session that is not decided yet.
+        self._admission_waits: OrderedDict[tuple[str, str, str], AdmissionState] = (
+            OrderedDict()
+        )
+
+    def admission_change(
+        self,
+        session_id: str,
+        state: AdmissionState,
+        workspace: str,
+        region: str,
+        *,
+        created: bool,
+    ) -> AdmissionState | None:
+        """The state to announce: the wait a new session starts with, then how a wait
+        this process announced ended. A plain read of any other session is silent."""
+        key = (session_id[:128], workspace, region)
+        known = self._admission_waits.pop(key, None)
+        waits = state in ADMISSION_WAITS
+        if known is None and not (created and waits):
+            return None
+        if waits:
+            self._admission_waits[key] = state
+            if len(self._admission_waits) > 256:
+                self._admission_waits.popitem(last=False)
+        return state if state != known else None
 
     def observe_session(
         self, session_id: str, status: object, workspace: str, region: str
@@ -596,7 +643,7 @@ class RateLimiter:
         pending_key: PendingKey | None = None
         if kind == 'paused' and (pause_id or pause_command_id):
             pending_key = episode
-        elif kind in ('approval_pending', 'denied') and pending_id:
+        elif kind != 'paused' and pending_id:
             pending_key = (kind, target, pending_id, workspace, region)
             if pending_key in self._pending:
                 return None
@@ -766,6 +813,32 @@ def _raw_string(fields: Mapping[str, object], key: str) -> str:
     return value if isinstance(value, str) else ''
 
 
+def _admission_to_signal(
+    result: Mapping[str, object], arguments: Mapping[str, object], tool_name: str
+) -> AdmissionState | None:
+    """The admission state ``result`` signals, or None.
+
+    A session tool signals a change only. A refused operation signals its session's wait
+    every time, because work stopped.
+    """
+    state = cast(AdmissionState | None, result.get('admission_state'))
+    # A queued change asks for an approval of its own, whatever opened the session.
+    if state is None or result.get('category') == 'WORK_SESSION_MOD_PENDING':
+        return None
+    session_tool = tool_name.startswith('work_session_')
+    data = result.get('data')
+    change = _limiter.admission_change(
+        _raw_string(data if isinstance(data, dict) else {}, 'id')
+        if session_tool
+        else resolve_work_session_id(_raw_string(arguments, 'work_session_id')) or '',
+        state,
+        _string(arguments, 'workspace'),
+        _string(arguments, 'region'),
+        created=tool_name == 'work_session_create',
+    )
+    return change if session_tool or state not in ADMISSION_WAITS else state
+
+
 def _from_result(
     result: Mapping[str, object],
     arguments: Mapping[str, object],
@@ -774,6 +847,7 @@ def _from_result(
 ) -> Signal | None:
     if tool_name.startswith('list_') or tool_name == 'explain_approval_decision':
         return None
+    admission = _admission_to_signal(result, arguments, tool_name)
     data = result.get('data')
     details = result.get('details')
     row = data if isinstance(data, dict) else details
@@ -786,6 +860,8 @@ def _from_result(
         or _string(result, 'rejection_gate')
         or _string(row, 'rejection_gate')
     )
+    if admission == 'rejected_by_rule':  # `gate` names what refused the operation
+        gate = _string(result, 'rejection_gate') or _string(row, 'rejection_gate')
     if not gate and isinstance(code, str) and is_work_session_gate_code(code):
         gate = 'work_session'
     cause = _string(result, 'rejection_cause') or _string(row, 'rejection_cause')
@@ -824,8 +900,12 @@ def _from_result(
                 return None
     if (status == 'error' and code in PAUSE_DENIAL_CODES) or pause_marked:
         kind: SignalKind = 'paused'
+    elif admission is not None:
+        kind = admission
     elif approval_pending:
         kind = 'approval_pending'
+    elif code == 'work_session_not_active':
+        return None  # decided since the refusal: no change to announce, no denial
     elif (
         tool_name in DENIAL_TOOLS
         and gate in _REFUSAL_GATES
@@ -865,7 +945,11 @@ def _from_result(
     if result.get('category') == 'SUDO_POLICY_REQUEST_PENDING':
         target = 'sudo_policy'
         pending_id = _raw_string(row, 'id') or _raw_string(result, 'request_id')
-    elif work_session_wait or tool_name.startswith('work_session_'):
+    elif (
+        work_session_wait
+        or admission is not None
+        or tool_name.startswith('work_session_')
+    ):
         target = 'work_session'
         pending_id = session_id
     else:
