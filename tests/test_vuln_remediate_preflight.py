@@ -140,7 +140,11 @@ def _preflight(
             **env,
         },
     )
-    keys = dict(re.findall(r'^([a-z0-9_]+)=(.*)$', result.stdout, re.M))
+    keys: dict[str, str] = {}
+    for match in re.finditer(r'^([a-z0-9_]+)=(.*)$', result.stdout, re.M):
+        key, value = match[1], match[2]
+        assert isinstance(key, str) and isinstance(value, str)
+        keys[key] = value
     return keys, result
 
 

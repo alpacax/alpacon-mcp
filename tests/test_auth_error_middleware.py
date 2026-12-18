@@ -101,16 +101,20 @@ def _http_scope(auth_header: str = 'Bearer test-jwt', path: str = '/') -> Scope:
 
 
 async def _collect_response(messages: list[Message]) -> tuple[int, dict[str, str], str]:
-    status = 0
+    status: int = 0
     headers: dict[str, str] = {}
-    body = b''
+    body: bytes = b''
     for msg in messages:
         if msg['type'] == 'http.response.start':
-            status = msg['status']
+            value = msg['status']
+            assert isinstance(value, int)
+            status = value
             for k, v in msg.get('headers', []):
                 headers[k.decode()] = v.decode()
         elif msg['type'] == 'http.response.body':
-            body += msg.get('body', b'')
+            chunk = msg.get('body', b'')
+            assert isinstance(chunk, bytes)
+            body += chunk
     return status, headers, body.decode()
 
 

@@ -109,7 +109,10 @@ async def _fetch_jwks(jwks_url: str, *, force: bool = False) -> dict[str, JsonVa
         async with httpx.AsyncClient(timeout=10.0) as client:
             response = await client.get(jwks_url)
             response.raise_for_status()
-            _jwks_cache = response.json()
+            body: JsonValue = response.json()
+            if not isinstance(body, dict):
+                raise ValueError('JWKS must be a JSON object')
+            _jwks_cache = body
             _jwks_cache_expiry = now + _JWKS_CACHE_TTL
 
         keys = _jwks_cache.get('keys')
@@ -162,7 +165,7 @@ def decode_jwt(
     """Decode and verify a JWT as RS256 against the audience and issuer; None when
     verification fails."""
     try:
-        claims = jwt.decode(
+        claims: JwtClaims = jwt.decode(
             token,
             public_key,
             algorithms=['RS256'],
@@ -185,7 +188,7 @@ def decode_claims_unverified(jwt_token: str) -> JwtClaims | None:
     """Read a JWT's claims without verifying it; the caller must already trust the
     token, as one the auth middleware verified or this process obtained itself."""
     try:
-        return jwt.decode(
+        claims: JwtClaims = jwt.decode(
             jwt_token,
             options={
                 'verify_signature': False,
@@ -194,6 +197,7 @@ def decode_claims_unverified(jwt_token: str) -> JwtClaims | None:
                 'verify_exp': False,
             },
         )
+        return claims
     except Exception as e:
         logger.error('JWT decode failed: %s', escape_for_log(e))
         return None

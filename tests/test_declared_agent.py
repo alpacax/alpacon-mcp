@@ -74,7 +74,14 @@ async def _headers_inside(ctx: _Context) -> dict[str, str]:
 
     result = await capture_declared_agent(ctx, call_next)
     assert isinstance(result, dict)
-    return result
+    assert all(
+        isinstance(key, str) and isinstance(value, str) for key, value in result.items()
+    )
+    return {
+        key: value
+        for key, value in result.items()
+        if isinstance(key, str) and isinstance(value, str)
+    }
 
 
 class TestCapture:

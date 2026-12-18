@@ -21,6 +21,7 @@ from utils.oauth._http import (
     _OAuthRequestError,
     logger,
 )
+from utils.types import JsonValue
 
 _DEVICE_SCOPE_PREFIX = 'device:'
 
@@ -187,7 +188,9 @@ def _verify_state(state: str) -> dict[str, object] | None:
         return None
 
     try:
-        payload = json.loads(base64.urlsafe_b64decode(encoded.encode()).decode())
+        payload: JsonValue = json.loads(
+            base64.urlsafe_b64decode(encoded.encode()).decode()
+        )
     except (json.JSONDecodeError, UnicodeDecodeError, binascii.Error):
         return None
 
@@ -198,7 +201,7 @@ def _verify_state(state: str) -> dict[str, object] | None:
     if not isinstance(expires_at, int) or expires_at < int(time.time()):
         return None
 
-    return payload
+    return dict(payload)
 
 
 def _build_state(redirect_uri: str, state: str, **extra: object) -> str:

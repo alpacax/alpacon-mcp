@@ -142,7 +142,9 @@ def test_typed_outcome_preserves_specialized_envelopes(
 
 
 @pytest.mark.parametrize('region', ['', None])
-def test_refusal_without_resolved_region_retains_only_metadata(region: object) -> None:
+def test_refusal_without_resolved_region_retains_only_metadata(
+    region: str | None,
+) -> None:
     result = _unwrap_error(
         {
             'error': 'HTTP Error',
@@ -157,7 +159,7 @@ def test_refusal_without_resolved_region_retains_only_metadata(region: object) -
         },
         default_message='Refused',
         workspace='demo',
-        region=cast(JsonValue, region),
+        region=region,
     )
     assert result['next_step'] == _WAIT_STEP
     assert 'next_tool_call' not in result
@@ -270,7 +272,7 @@ class TestWorkSessionGateResponse:
         assert len(_WORK_SESSION_GATE_CODES) == 7
 
     def test_unknown_code_fails_loudly_instead_of_raising_key_error(self):
-        # Mypy rejects this call; the ignore turns into [unused-ignore] if it ever stops.
+        # Deliberately exercise a code outside the literal union.
         with pytest.raises(AssertionError):
             work_session_gate_response(
                 cast(WorkSessionGateCode, 'work_session_unknown')

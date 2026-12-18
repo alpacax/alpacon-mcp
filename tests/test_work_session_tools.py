@@ -725,6 +725,7 @@ class TestWorkSessionExtend:
     ):
         """reason is a required parameter; omitting it never reaches the server."""
         with pytest.raises(TypeError):
+            # Bypass the static signature to exercise the omitted argument at runtime.
             await cast(Callable[..., Awaitable[object]], work_session_extend)(
                 session_id=SESSION_ID,
                 workspace='testworkspace',

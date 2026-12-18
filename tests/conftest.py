@@ -135,9 +135,10 @@ async def tool_descriptions() -> dict[str, str]:
 async def published_rule(tool: str, param: str) -> tuple[str, str]:
     """The schema description of one parameter and the tool's own description."""
     found = {t.name: t for t in await mcp.list_tools()}[tool]
-    return found.input_schema['properties'][param][
-        'description'
-    ], found.description or ''
+    description = found.input_schema['properties'][param]['description']
+    if not isinstance(description, str):
+        raise AssertionError(f'{tool}.{param} has no schema description')
+    return description, found.description or ''
 
 
 @pytest.fixture(autouse=True)

@@ -13,6 +13,7 @@ from utils.error_handler import format_validation_error
 from utils.http_client import http_client
 from utils.tool_annotations import ADDITIVE, DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY
 from utils.types import (
+    JsonValue,
     OptionalServerId,
     OptionalServerIds,
     ServerId,
@@ -298,7 +299,7 @@ async def create_alert_rule(
 
     token = kwargs.get('token')
 
-    rule_data: dict[str, object] = {
+    rule_data: dict[str, JsonValue] = {
         'name': name,
         'target': target,
         'threshold': threshold,
@@ -371,7 +372,7 @@ async def update_alert_rule(
 
     token = kwargs.get('token')
 
-    update_data: dict[str, object] = exclude_none(
+    update_data: dict[str, JsonValue] = exclude_none(
         name=name,
         target=target,
         threshold=threshold,
@@ -616,7 +617,7 @@ async def preview_alert_rule(
 
     # The server always requires the rule object; an empty one previews the
     # rule_id rule unchanged.
-    body: dict[str, object] = {
+    body: dict[str, JsonValue] = {
         'rule': exclude_none(
             target=target,
             threshold=threshold,
@@ -629,7 +630,11 @@ async def preview_alert_rule(
             notify_email=notify_email,
             notify_slack_channel=notify_slack_channel,
         ),
-        **exclude_none(rule_id=rule_id, servers=servers, window_s=window_s),
+        **exclude_none(
+            rule_id=rule_id,
+            servers=list(servers) if servers is not None else None,
+            window_s=window_s,
+        ),
     }
     id_context: _RuleContext = {} if rule_id is None else {'rule_id': rule_id}
 
@@ -781,7 +786,7 @@ async def create_rule_override(
     (server, rule) pair is refused, and enabled=False exempts the server."""
     token = kwargs.get('token')
 
-    override_data: dict[str, object] = {
+    override_data: dict[str, JsonValue] = {
         'server': server_id,
         'rule': rule_id,
         **exclude_none(
@@ -834,7 +839,7 @@ async def update_rule_override(
     omitted field keeps its current value."""
     token = kwargs.get('token')
 
-    update_data: dict[str, object] = exclude_none(
+    update_data: dict[str, JsonValue] = exclude_none(
         server=server_id,
         rule=rule_id,
         threshold=threshold,

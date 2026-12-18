@@ -32,7 +32,7 @@ from utils.session_admission import (
     attach_admission_states,
 )
 from utils.tool_annotations import ADDITIVE, DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY
-from utils.types import OptionalServerIds, ServerIds, SessionId, ToolResponse
+from utils.types import JsonValue, OptionalServerIds, ServerIds, SessionId, ToolResponse
 from utils.unreached_targets import (
     SESSION_PAGE,
     SESSION_TARGETS_DESCRIPTION,
@@ -179,10 +179,10 @@ async def work_session_create(
     """Create a Work Session for auditable, approval-gated infrastructure access."""
     token = kwargs.get('token')
 
-    data: dict[str, str | list[str]] = {
+    data: dict[str, JsonValue] = {
         'requester_type': 'agent',
-        'scopes': scopes,
-        'servers': servers,
+        'scopes': list(scopes),
+        'servers': list(servers),
         'expires_at': expires_at,
         'description': description,
     }
@@ -399,11 +399,11 @@ async def work_session_update(
     """Partially update a Work Session."""
     token = kwargs.get('token')
 
-    data: dict[str, str | list[str]] = exclude_none(
+    data: dict[str, JsonValue] = exclude_none(
         title=title,
         description=description,
-        scopes=scopes,
-        servers=servers,
+        scopes=list(scopes) if scopes is not None else None,
+        servers=list(servers) if servers is not None else None,
         expires_at=expires_at,
     )
 

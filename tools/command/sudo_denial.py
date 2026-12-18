@@ -320,9 +320,11 @@ def _attach_sudo_denial(
                 unbound = _CANCELLED_GRANT_HINT  # held is null only once cancelled
     code = approvals[-1] if approvals else human[0]  # held names the newest grant
     # Only the category is disclosed—never the risk score or reasoning.
-    sudo_denial = pending_approval_response(_SUDO_DENIAL_HINTS[code], category=code)
+    sudo_denial = dict(
+        pending_approval_response(_SUDO_DENIAL_HINTS[code], category=code)
+    )
     if held:
-        sudo_denial = {**sudo_denial, **held, 'status': 'pending_approval'}
+        sudo_denial.update(held)
     elif message := settled or unbound:
         sudo_denial['message'] = message
         sudo_denial['next_action'] = message
@@ -347,4 +349,4 @@ def _attach_sudo_denial(
             sudo_denial[key] = ' '.join([str(sudo_denial[key]), *notes])
     # A re-run is denied on a hard denial again, so it is the hint when present.
     target['sudo_hint'] = _SUDO_DENIAL_HINTS[hard] if hard else sudo_denial['message']
-    target['sudo_denial'] = dict(sudo_denial)
+    target['sudo_denial'] = sudo_denial

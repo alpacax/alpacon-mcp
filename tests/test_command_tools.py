@@ -4,7 +4,7 @@ import json
 from contextlib import ExitStack
 from http import HTTPStatus
 from pathlib import Path
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -1729,7 +1729,7 @@ class TestCheckCommandStatus:
     """One GET by command_id that never waits and never resubmits."""
 
     @staticmethod
-    async def _check(row: object) -> tuple[ToolResponse, MagicMock]:
+    async def _check(row: object) -> tuple[ToolResponse, MagicMock | AsyncMock]:
         with patch(
             'tools.command.results._get_command_result', return_value=row
         ) as mock_poll:

@@ -1120,7 +1120,9 @@ async def get_server_metrics_summary(
     metric_results = dict(zip(tasks, gathered, strict=True))
 
     # Helper function to extract summary from metric result (from http_client directly)
-    def extract_summary(result: object, metric_type: str) -> _MetricSummary:
+    def extract_summary(
+        result: JsonValue | BaseException, metric_type: str
+    ) -> _MetricSummary:
         # Handle exceptions first
         if isinstance(result, Exception):
             return {'available': False, 'error': str(result)}

@@ -55,7 +55,7 @@ class TestSystemInfoEdgeCases:
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
         assert 'data' in result
-        assert result['data']['hostname'] == 'web-server-01'
+        assert json_object(result['data'])['hostname'] == 'web-server-01'
 
         # Verify HTTP client was called correctly
         mock_http_client.get.assert_called_once_with(
@@ -146,7 +146,7 @@ class TestListSystemUsersEdgeCases:
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
         assert 'data' in result
-        assert result['data']['count'] == 3
+        assert json_object(result['data'])['count'] == 3
 
         # Verify HTTP client was called correctly
         mock_http_client.get.assert_called_once_with(
@@ -202,7 +202,7 @@ class TestListSystemPackagesEdgeCases:
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
         assert 'data' in result
-        assert result['data']['count'] == 2
+        assert json_object(result['data'])['count'] == 2
 
     @pytest.mark.asyncio
     async def test_packages_list_empty(self, mock_http_client, mock_token_manager):

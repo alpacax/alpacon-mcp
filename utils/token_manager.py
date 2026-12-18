@@ -80,7 +80,7 @@ class TokenManager:
 
         try:
             with open(self.token_file) as f:
-                tokens = json.load(f)
+                tokens: JsonValue = json.load(f)
         except json.JSONDecodeError as e:
             logger.error('JSON decode error in %s: %s', self.token_file, e)
             return {}

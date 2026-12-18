@@ -62,7 +62,7 @@ class TestListEvents:
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
         assert 'data' in result
-        assert result['data']['count'] == 3
+        assert json_object(result['data'])['count'] == 3
 
         # Verify HTTP client was called correctly
         mock_http_client.get.assert_called_once_with(
@@ -145,7 +145,7 @@ class TestGetEvent:
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
         assert 'data' in result
-        assert result['data']['id'] == 'event-123'
+        assert json_object(result['data'])['id'] == 'event-123'
 
         # Verify HTTP client was called correctly
         mock_http_client.get.assert_called_once_with(
@@ -216,7 +216,7 @@ class TestSearchEvents:
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
         assert 'data' in result
-        assert result['data']['count'] == 2
+        assert json_object(result['data'])['count'] == 2
 
         # Verify HTTP client was called correctly
         mock_http_client.get.assert_called_once_with(

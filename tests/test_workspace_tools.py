@@ -131,6 +131,7 @@ class TestListWorkspaces:
         """An unserved region is a validation error, not an empty list.
         @mcp_tool_handler puts this tool behind the region gate, so a typo reads as one.
         """
+        # An unserved region deliberately falls outside the published enum.
         result = await list_workspaces(region=cast(ServedRegion, 'nonexistent'))
 
         assert result['status'] == 'error'

@@ -455,6 +455,18 @@ class TestCapability:
         assert result['administers_workspace'] is False
 
     @pytest.mark.asyncio
+    async def test_non_iterable_workspace_ids_return_an_error(self, ledger):
+        client, _ = ledger
+        client.request.return_value = {'is_ledger_admin': True, 'workspace_ids': 1}
+
+        result = await get_ledger_capability(workspace='testworkspace', region='ap1')
+
+        assert result['status'] == 'error'
+        assert result['message'] == (
+            "Failed in get_ledger_capability: 'int' object is not iterable"
+        )
+
+    @pytest.mark.asyncio
     async def test_authorization_required_passes_through(self, ledger):
         _, authorizer = ledger
         authorizer.token_for.return_value = PENDING

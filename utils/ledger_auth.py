@@ -109,7 +109,7 @@ async def _post_form(url: str, data: dict[str, str]) -> tuple[int, _Auth0Body]:
             headers={'Content-Type': 'application/x-www-form-urlencoded'},
         )
     try:
-        body = response.json()
+        body: JsonValue = response.json()
     except ValueError:
         body = None
     return response.status_code, body if isinstance(body, dict) else {}

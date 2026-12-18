@@ -21,7 +21,7 @@ from utils.error_handler import ServedRegion
 from utils.http_client import http_client
 from utils.token_manager import TokenManager, get_token_manager
 from utils.tool_annotations import IDEMPOTENT_WRITE, READ_ONLY
-from utils.types import JsonValue, ToolErrorResponse, ToolResponse
+from utils.types import JsonValue, ToolErrorResponse, ToolResponse, is_json_value
 
 # Mirrors alpacon-server's AgentUpgradePolicy choices
 # (workspaces/api/agent_rollout.py); kept here rather than imported since this
@@ -536,13 +536,15 @@ async def update_workspace_preferences(
     `agent_rollout_policy` counts as omitted. Errors when nothing is left to send."""
     token = kwargs.get('token')
 
-    update_data: dict[str, object] = exclude_none(
+    update_data: dict[str, JsonValue] = exclude_none(
         front_url=front_url,
         country=country,
         language=language,
         timezone=timezone,
         invite_ttl=invite_ttl,
-        enabled_extensions=enabled_extensions,
+        enabled_extensions=list(enabled_extensions)
+        if enabled_extensions is not None
+        else None,
         websh_session_timeout=websh_session_timeout,
         package_proxy=package_proxy,
         billing_email=billing_email,
@@ -553,6 +555,8 @@ async def update_workspace_preferences(
         if validation_error:
             return error_response(validation_error, region=region, workspace=workspace)
         if agent_rollout_policy:
+            if not is_json_value(agent_rollout_policy):
+                raise TypeError('Agent rollout policy must be JSON serializable')
             update_data['agent_rollout_policy'] = agent_rollout_policy
 
     if not update_data:

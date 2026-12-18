@@ -11,7 +11,7 @@ from utils.ui_tools import hide_ui_tools
 
 
 def _probe_server() -> MCPServer[None]:
-    probe = MCPServer('probe', middleware=[hide_ui_tools])
+    probe = MCPServer[None]('probe', middleware=[hide_ui_tools])
 
     @probe.tool(meta={'ui': {'resourceUri': 'ui://probe'}})
     async def ui_tool() -> str:

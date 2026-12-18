@@ -1,7 +1,5 @@
 """Read and write verified-file scripts on a host over WebFTP."""
 
-from typing import cast
-
 import httpx
 
 from utils.common import (
@@ -93,7 +91,7 @@ def _transfer_refusal(
             if 'error_code' not in refused:
                 refused['error_code'] = error_code
         # A plan-limit answer carries no message of its own.
-        refused['message'] = prefix + cast(str, refused.get('message', default_message))
+        return {**refused, 'message': prefix + refused.get('message', default_message)}
     return refused
 
 
@@ -132,7 +130,7 @@ async def _read_file_from_host(
 ) -> str | ToolResponse:
     """Read `path` from the host through WebFTP, returning its UTF-8 contents
     unnormalized or an error response."""
-    download_data: dict[str, object] = {
+    download_data: dict[str, JsonValue] = {
         'server': server_id,
         'name': path.rsplit('/', 1)[-1],
         'path': path,
@@ -286,7 +284,7 @@ async def _write_file_to_host(
 ) -> ToolResponse | None:
     """Write `content` (UTF-8) to `path` through WebFTP and wait; return an
     error response, or None once written. An existing file needs `overwrite`."""
-    upload_data: dict[str, object] = {
+    upload_data: dict[str, JsonValue] = {
         'server': server_id,
         'name': path.rsplit('/', 1)[-1],
         'path': path,

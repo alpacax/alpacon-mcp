@@ -23,8 +23,9 @@ from utils.error_handler import UpstreamAuthError
         ((), {'workspace': 'other-ws', 'region': 'us1'}, 'other-ws', 'us1'),
         (('other-ws', 'us1'), {}, 'other-ws', 'us1'),
         ((), {}, 'default-ws', 'ap1'),
+        ((['other-ws'], 0), {}, ['other-ws'], 0),
     ],
-    ids=['keywords', 'positional', 'defaults'],
+    ids=['keywords', 'positional', 'defaults', 'diagnostic-json-values'],
 )
 @pytest.mark.asyncio
 async def test_exception_becomes_error_with_call_context(

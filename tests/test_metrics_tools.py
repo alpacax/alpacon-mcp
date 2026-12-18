@@ -85,7 +85,7 @@ class TestGetCpuUsage:
         assert 'data' in result
 
         # Verify parsed data structure
-        data = result['data']
+        data = json_object(result['data'])
         assert data['server_id'] == SERVER_ID
         assert data['metric_type'] == 'cpu_usage'
         assert 'statistics' in data
@@ -176,7 +176,7 @@ class TestGetMemoryUsage:
         assert result['workspace'] == 'testworkspace'
 
         # Verify parsed data
-        data = result['data']
+        data = json_object(result['data'])
         assert json_object(data)['server_id'] == SERVER_ID
         assert json_object(data)['metric_type'] == 'memory_usage'
         assert 'statistics' in json_container(data)
@@ -236,7 +236,7 @@ class TestGetDiskUsage:
         assert result['workspace'] == 'testworkspace'
 
         # Verify parsed data
-        data = result['data']
+        data = json_object(result['data'])
         assert json_object(data)['server_id'] == SERVER_ID
         assert json_object(data)['metric_type'] == 'disk_usage'
         assert json_object(data)['device'] == '/dev/sda1'
@@ -369,7 +369,7 @@ class TestGetNetworkTraffic:
         assert result['workspace'] == 'testworkspace'
 
         # Verify parsed data
-        data = result['data']
+        data = json_object(result['data'])
         assert json_object(data)['server_id'] == SERVER_ID
         assert json_object(data)['metric_type'] == 'network_traffic'
         assert json_object(data)['interface'] == INTERFACE_ID
@@ -432,8 +432,10 @@ class TestRawDataAvailable:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['statistics']['available'] is False
-        assert result['data']['raw_data_available'] is False
+        assert (
+            json_object(json_object(result['data'])['statistics'])['available'] is False
+        )
+        assert json_object(result['data'])['raw_data_available'] is False
 
 
 class TestGetDiskIo:
@@ -2278,7 +2280,10 @@ class TestMetricsToolsBodyShapes:
         from_list = await self._call(name)
 
         assert from_object['status'] == 'success'
-        assert from_list['data']['statistics'] == from_object['data']['statistics']
+        assert (
+            json_object(from_list['data'])['statistics']
+            == json_object(from_object['data'])['statistics']
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('name', CALLS)
@@ -2290,7 +2295,9 @@ class TestMetricsToolsBodyShapes:
         result = await self._call(name)
 
         assert result['status'] == 'success'
-        assert result['data']['statistics']['available'] is False
+        assert (
+            json_object(json_object(result['data'])['statistics'])['available'] is False
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('name', CALLS)

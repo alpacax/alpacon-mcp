@@ -10,7 +10,7 @@ import shutil
 from collections.abc import AsyncIterator
 from http import HTTPStatus
 from pathlib import Path
-from typing import Annotated, BinaryIO, NamedTuple, cast
+from typing import Annotated, NamedTuple
 
 import httpx
 import pybase64
@@ -47,6 +47,7 @@ from utils.host_transfer import (
 from utils.http_client import http_client
 from utils.tool_annotations import ADDITIVE, READ_ONLY
 from utils.types import (
+    JsonValue,
     OptionalServerId,
     ServerId,
     ToolErrorResponse,
@@ -152,7 +153,7 @@ async def _ensure_parent_dir(local_path: str) -> None:
 async def _save_stream(response: httpx.Response, local_path: str) -> int:
     """Write the body to `local_path`, return bytes written; failure deletes it."""
     try:
-        dest_file = cast(BinaryIO, await asyncio.to_thread(open, local_path, 'wb'))
+        dest_file = await asyncio.to_thread(lambda: open(local_path, 'wb'))
     except OSError as e:
         raise _LocalSaveError(str(e)) from e
     file_size = 0
@@ -179,7 +180,7 @@ async def _save_stream(response: httpx.Response, local_path: str) -> int:
 
 async def _aiter_file(path: str, chunk_size: int = _CHUNK_SIZE) -> AsyncIterator[bytes]:
     """Yield file chunks for streaming uploads. Single-shot: not replayable on retry."""
-    src_file = cast(BinaryIO, await asyncio.to_thread(open, path, 'rb'))
+    src_file = await asyncio.to_thread(lambda: open(path, 'rb'))
     try:
         while chunk := await asyncio.to_thread(src_file.read, chunk_size):
             yield chunk
@@ -362,7 +363,7 @@ async def _download_remote_mode(
     if resource_type == 'folder':
         file_name += '.zip'
 
-    download_data: dict[str, object] = {
+    download_data: dict[str, JsonValue] = {
         'server': server_id,
         'path': remote_file_path,
         'name': file_name,
@@ -638,7 +639,7 @@ async def webftp_upload_content(
 
     name = file_name or os.path.basename(remote_file_path)
 
-    upload_data: dict[str, object] = {
+    upload_data: dict[str, JsonValue] = {
         'server': server_id,
         'name': name,
         'path': remote_file_path,
@@ -927,10 +928,10 @@ async def webftp_bulk_upload(
         return format_validation_error('remote_directory', remote_directory)
 
     file_names = [os.path.basename(p) for p in local_file_paths]
-    bulk_data: dict[str, object] = {
+    bulk_data: dict[str, JsonValue] = {
         'server': server_id,
         'path': remote_directory,
-        'names': file_names,
+        'names': list(file_names),
         'allow_overwrite': allow_overwrite,
     }
     if username:
@@ -1020,7 +1021,7 @@ async def webftp_bulk_upload(
             workspace=workspace,
             endpoint=_API_BULK_UPLOAD_TRIGGER,
             token=token,
-            data={'ids': file_ids},
+            data={'ids': list(file_ids)},
         )
         if trigger_err := unwrap_http_result(
             trigger_result,
@@ -1089,9 +1090,9 @@ async def webftp_bulk_download(
                     remote_paths=list(remote_paths),
                 )
 
-    download_data: dict[str, object] = {
+    download_data: dict[str, JsonValue] = {
         'server': server_id,
-        'path': remote_paths,
+        'path': list(remote_paths),
     }
     if username:
         download_data['username'] = username

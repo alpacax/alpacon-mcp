@@ -61,7 +61,9 @@ def strip_heredoc_bodies(command: str) -> tuple[str, list[str]]:
 
 def split_substitutions(command: str) -> tuple[str, list[str]]:
     """Replace each $(...) and `...` outside single quotes with one word; return their bodies."""
-    outer, inner, quote, i = [], [], None, 0
+    outer: list[str] = []
+    inner: list[str] = []
+    quote, i = None, 0
     while i < len(command):
         char = command[i]
         if char == '\\' and quote != "'":

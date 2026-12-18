@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, fields
 from time import monotonic
-from typing import Literal, cast
+from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 from xml.sax.saxutils import escape
 
@@ -32,7 +32,7 @@ from utils.common import (
 from utils.http_client import http_client
 from utils.logger import get_logger
 from utils.notification_context import ConsoleLinks
-from utils.session_admission import ADMISSION_WAITS, AdmissionState
+from utils.session_admission import ADMISSION_WAITS, AdmissionState, is_admission_state
 
 logger = get_logger('local_signal')
 
@@ -235,9 +235,11 @@ def command_argv0(command: str) -> str:
             if assignment:
                 return ''
         if not assignment:
-            word = re.split(
-                r"[ \t\n\r;|&<>()$`'\"\\]", command[start:index], maxsplit=1
+            word = re.compile(r"[ \t\n\r;|&<>()$`'\"\\]").split(
+                command[start:index], maxsplit=1
             )[0]
+            if not isinstance(word, str):
+                return ''
             basename = word.rsplit('/', 1)[-1]
             return basename if _ARGV0.fullmatch(basename) else ''
     return ''
@@ -821,9 +823,12 @@ def _admission_to_signal(
     A session tool signals a change only. A refused operation signals its session's wait
     every time, because work stopped.
     """
-    state = cast(AdmissionState | None, result.get('admission_state'))
+    state = result.get('admission_state')
     # A queued change asks for an approval of its own, whatever opened the session.
-    if state is None or result.get('category') == 'WORK_SESSION_MOD_PENDING':
+    if (
+        not is_admission_state(state)
+        or result.get('category') == 'WORK_SESSION_MOD_PENDING'
+    ):
         return None
     session_tool = tool_name.startswith('work_session_')
     data = result.get('data')

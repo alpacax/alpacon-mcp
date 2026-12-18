@@ -400,7 +400,7 @@ def _structured(result: CallToolResult | InputRequiredResult) -> ToolPayload:
     assert isinstance(result.structured_content, dict), (
         f'tool returned no structured content object: {type(result.structured_content)}'
     )
-    return result.structured_content
+    return {key: value for key, value in result.structured_content.items()}
 
 
 _REFUSAL_SERVER_ID = '550e8400-e29b-41d4-a716-446655440000'

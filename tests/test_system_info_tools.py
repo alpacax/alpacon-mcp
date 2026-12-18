@@ -53,7 +53,7 @@ class TestGetSystemInfo:
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
         assert 'data' in result
-        assert result['data']['hostname'] == 'web-server-1'
+        assert json_object(result['data'])['hostname'] == 'web-server-1'
 
         # Verify HTTP client was called correctly
         mock_http_client.get.assert_called_once_with(

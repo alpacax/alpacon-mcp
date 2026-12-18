@@ -1,7 +1,7 @@
 """System information tools for Alpacon MCP server."""
 
 import asyncio
-from typing import Annotated, cast
+from typing import Annotated
 
 from pydantic import Field
 
@@ -374,15 +374,18 @@ async def get_disk_info(
             # Work Session gate responses already carry a specific message; only
             # plain upstream errors need the disks-vs-partitions label restored.
             is_plain = err.get('status') == 'error' and 'code' not in err
-            if is_plain and not cast(str, err['message']).startswith(default_message):
-                err['message'] = f'{default_message}: {err["message"]}'
+            if is_plain and not err['message'].startswith(default_message):
+                return {**err, 'message': f'{default_message}: {err["message"]}'}
             return err
 
-    # The exception paths above either returned an error or propagated cancellation.
+    if isinstance(disks_result, BaseException):
+        raise disks_result
+    if isinstance(partitions_result, BaseException):
+        raise partitions_result
     disk_info: dict[str, JsonValue] = {
         'server_id': server_id,
-        'disks': cast(JsonValue, disks_result),
-        'partitions': cast(JsonValue, partitions_result),
+        'disks': disks_result,
+        'partitions': partitions_result,
         'region': region,
         'workspace': workspace,
     }
