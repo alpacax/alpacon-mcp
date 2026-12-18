@@ -1,9 +1,10 @@
 """Alert management tools for Alpacon MCP server."""
 
 from http import HTTPStatus
-from typing import Annotated, TypedDict
+from typing import Annotated
 
 from pydantic import Field
+from typing_extensions import TypedDict
 
 from utils.api_call import http_call_response
 from utils.common import build_list_params, exclude_none, success_response
@@ -26,7 +27,9 @@ _ACTION_TYPES_SENTENCE = f'One of {", ".join(sorted(ALERT_ACTION_TYPES))}.'
 ALERT_ALREADY_ACKNOWLEDGED = 'alert_already_acknowledged'
 
 
-class _RuleContext(TypedDict, total=False):  # extra ids echoed in a preview response
+class _RuleContext(
+    TypedDict, total=False, closed=True
+):  # extra ids echoed in a preview response
     rule_id: str
 
 

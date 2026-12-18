@@ -1,5 +1,7 @@
 """Read and write verified-file scripts on a host over WebFTP."""
 
+from typing import cast
+
 import httpx
 
 from utils.common import (
@@ -23,7 +25,7 @@ from utils.host_transfer import (
     deadline_after,
 )
 from utils.http_client import http_client
-from utils.types import ToolErrorResponse
+from utils.types import JsonValue, ToolErrorResponse, ToolResponse
 from utils.webftp_shapes import TRANSFER_REQUEST
 
 #: Ceiling the server puts on a verified file's content, in UTF-8 bytes (ADR
@@ -64,7 +66,7 @@ async def _put_to_s3(upload_url: str, data: bytes) -> str | None:
 
 
 def _transfer_refusal(
-    result: object,
+    result: JsonValue,
     default_message: str,
     rendering: RefusalRendering = DEFAULT_REFUSAL_RENDERING,
     /,
@@ -73,8 +75,8 @@ def _transfer_refusal(
     error_code: str,
     region: str,
     workspace: str,
-    **extra: object,
-) -> ToolErrorResponse | None:
+    **extra: JsonValue,
+) -> ToolResponse | None:
     """Render a refused WebFTP call on the file lane, or None if not refused."""
     # Only a bare refusal gets error_code: beside a gate's `code` or `gate`, or
     # a pending_approval, it would read as a separate transfer failure.
@@ -88,9 +90,10 @@ def _transfer_refusal(
         **extra,
     ):
         if refused['status'] == 'error' and not {'code', 'gate'} & refused.keys():
-            refused.setdefault('error_code', error_code)
+            if 'error_code' not in refused:
+                refused['error_code'] = error_code
         # A plan-limit answer carries no message of its own.
-        refused['message'] = prefix + refused.get('message', default_message)
+        refused['message'] = prefix + cast(str, refused.get('message', default_message))
     return refused
 
 
@@ -126,7 +129,7 @@ async def _read_file_from_host(
     work_session_id: str | None,
     region: str,
     token: str | None,
-) -> str | ToolErrorResponse:
+) -> str | ToolResponse:
     """Read `path` from the host through WebFTP, returning its UTF-8 contents
     unnormalized or an error response."""
     download_data: dict[str, object] = {
@@ -142,16 +145,16 @@ async def _read_file_from_host(
 
     prefix = f'Could not read {path} from the host, so nothing was submitted: '
 
-    def _failed(reason: str, **extra: object) -> ToolErrorResponse:
+    def _failed(reason: str, **extra: JsonValue) -> ToolErrorResponse:
         return error_response(prefix + reason, error_code='file_read_failed', **extra)
 
     def _refused(
-        result: object,
+        result: JsonValue,
         default_message: str,
         rendering: RefusalRendering = DEFAULT_REFUSAL_RENDERING,
         /,
-        **extra: object,
-    ) -> ToolErrorResponse | None:
+        **extra: JsonValue,
+    ) -> ToolResponse | None:
         return _transfer_refusal(
             result,
             default_message,
@@ -199,7 +202,7 @@ async def _read_file_from_host(
         outcome: Stalled,
         poll_message: str,
         rendering: RefusalRendering = DEFAULT_REFUSAL_RENDERING,
-    ) -> ToolErrorResponse:
+    ) -> ToolResponse:
         match outcome:
             case Refused(response):
                 refused = _refused(
@@ -280,7 +283,7 @@ async def _write_file_to_host(
     work_session_id: str | None,
     region: str,
     token: str | None,
-) -> ToolErrorResponse | None:
+) -> ToolResponse | None:
     """Write `content` (UTF-8) to `path` through WebFTP and wait; return an
     error response, or None once written. An existing file needs `overwrite`."""
     upload_data: dict[str, object] = {
@@ -299,12 +302,12 @@ async def _write_file_to_host(
 
     prefix = f'Could not write {path} on the host, so nothing was submitted: '
 
-    def _failed(reason: str, **extra: object) -> ToolErrorResponse:
+    def _failed(reason: str, **extra: JsonValue) -> ToolErrorResponse:
         return error_response(prefix + reason, error_code='file_write_failed', **extra)
 
     def _refused(
-        result: object, default_message: str, **extra: object
-    ) -> ToolErrorResponse | None:
+        result: JsonValue, default_message: str, **extra: JsonValue
+    ) -> ToolResponse | None:
         return _transfer_refusal(
             result,
             default_message,

@@ -5,6 +5,7 @@ from http import HTTPStatus
 import httpx
 import pytest
 
+from tests.json_assertions import json_string
 from tools.security_tools import (
     bulk_server_acl,
     create_command_acl,
@@ -216,14 +217,14 @@ async def test_pending_acl_includes_only_accepted_review_urls(
         )
 
     assert result['status'] == 'pending_approval'
-    assert 'Alpacon web console' in result['next_action']
+    assert 'Alpacon web console' in json_string(result['next_action'])
     if accepted:
         assert result['review_url'] == review_url
-        assert review_url in result['next_action']
+        assert review_url in json_string(result['next_action'])
     else:
         assert 'review_url' not in result
         if review_url is not None:
-            assert review_url not in result['next_action']
+            assert review_url not in json_string(result['next_action'])
 
 
 @pytest.mark.parametrize(

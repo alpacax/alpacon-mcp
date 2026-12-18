@@ -3,6 +3,7 @@
 import pytest
 
 from tests.conftest import HTTP_ERROR_ENVELOPE, http_client_fixture
+from tests.json_assertions import json_object, json_string
 from tools.events_tools import get_event, list_events, search_events
 
 mock_http_client = http_client_fixture('tools.events_tools')
@@ -105,7 +106,7 @@ class TestListEvents:
         result = await list_events(workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
     @pytest.mark.asyncio
@@ -189,7 +190,7 @@ class TestGetEvent:
         result = await get_event(event_id='event-123', workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
     @pytest.mark.asyncio
@@ -289,8 +290,8 @@ class TestSearchEvents:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['count'] == 0
-        assert result['data']['results'] == []
+        assert json_object(result['data'])['count'] == 0
+        assert json_object(result['data'])['results'] == []
 
     @pytest.mark.asyncio
     async def test_search_events_no_token(self, mock_http_client, mock_token_manager):
@@ -299,7 +300,7 @@ class TestSearchEvents:
         result = await search_events(search_query='test', workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_search_events_error_envelope(

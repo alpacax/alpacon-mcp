@@ -4,12 +4,14 @@ import inspect
 import json
 import sys
 from http import HTTPStatus
-from typing import TypedDict, cast
+from typing import cast
 
 import pytest
+from typing_extensions import TypedDict
 
 from server import mcp
 from tests.conftest import HTTP_ERROR_ENVELOPE, http_client_fixture
+from tests.json_assertions import json_array, json_container, json_object, json_string
 from tools.alert_tools import (
     _DEVICE_DESCRIPTION,
     _IS_DEFAULT_DESCRIPTION,
@@ -62,7 +64,7 @@ NEW_DESTINATION_FIELDS = [
 ALL_NOTIFY_EMAIL_VALUES = ['all', 'admins', 'group_members', 'none']
 
 
-class _PreviewRuleFields(TypedDict, total=False):
+class _PreviewRuleFields(TypedDict, total=False, closed=True):
     target: str
     threshold: float
     operator: str
@@ -263,7 +265,7 @@ class TestAcknowledgeAlert:
         assert result['alert_id'] == ALERT_ID
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'testworkspace'
-        assert 'get_alert' in result['message']
+        assert 'get_alert' in json_string(result['message'])
         assert 'error_code' not in result
         assert 'data' not in result
 
@@ -704,7 +706,7 @@ class TestUpdateAlertRule:
             'At least one of name, target, threshold, is_default, operator, '
             'duration_s, recovery_threshold, no_data_after_s, device, '
             'severity, notify_email or notify_slack_channel must be '
-            'provided.' in result['suggestion']
+            'provided.' in json_string(result['suggestion'])
         )
         mock_http_client.patch.assert_not_called()
 
@@ -747,13 +749,16 @@ class TestGetAlertRuleRecipients:
 
         assert result['status'] == 'success'
         assert result['rule_id'] == RULE_ID
-        assert result['data']['email'] == {
+        assert json_object(result['data'])['email'] == {
             'mode': 'group_members',
             'count': 7,
             'reasons': {'admins': 0, 'group_members': 6, 'owner': 1},
         }
-        assert result['data']['slack_channel'] == {'enabled': True, 'connected': True}
-        assert result['data']['event_subscriptions'] == 2
+        assert json_object(result['data'])['slack_channel'] == {
+            'enabled': True,
+            'connected': True,
+        }
+        assert json_object(result['data'])['event_subscriptions'] == 2
         mock_http_client.get.assert_called_once_with(
             region='ap1',
             workspace='testworkspace',
@@ -779,8 +784,13 @@ class TestGetAlertRuleRecipients:
             rule_id=RULE_ID, workspace='testworkspace', region='ap1'
         )
 
-        reasons = result['data']['email']['reasons']
-        assert sum(reasons.values()) > result['data']['email']['count']
+        reasons = json_object(json_object(result['data'])['email'])['reasons']
+        counts = json_object(reasons).values()
+        assert all(isinstance(count, int) for count in counts)
+        total = sum(count for count in counts if isinstance(count, int))
+        recipient_count = json_object(json_object(result['data'])['email'])['count']
+        assert isinstance(recipient_count, int)
+        assert total > recipient_count
 
     @pytest.mark.asyncio
     async def test_not_found_when_servers_are_out_of_reach(
@@ -952,8 +962,10 @@ class TestPreviewAlertRule:
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.BAD_REQUEST
         assert result['error_code'] == code
-        assert result['message'].startswith('HTTP 400')
-        assert result['message'].endswith(ALERT_RULE_PREVIEW_REFUSAL_HINTS[code])
+        assert json_string(result['message']).startswith('HTTP 400')
+        assert json_string(result['message']).endswith(
+            ALERT_RULE_PREVIEW_REFUSAL_HINTS[code]
+        )
 
     @pytest.mark.asyncio
     async def test_unknown_server_surfaces_server_not_found(
@@ -989,7 +1001,10 @@ class TestPreviewAlertRule:
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.NOT_FOUND
         assert result['rule_id'] == RULE_ID
-        assert any('preview_alert_rule' in h for h in result['recovery_hints'])
+        assert any(
+            'preview_alert_rule' in json_container(h)
+            for h in json_array(result['recovery_hints'])
+        )
 
     @pytest.mark.asyncio
     async def test_forbidden_passes_through(self, mock_http_client, mock_token_manager):
@@ -1022,7 +1037,7 @@ class TestPreviewAlertRule:
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.FORBIDDEN
         assert result['error_code'] == 'workspace_extension_not_enabled'
-        assert 'workspace admin' in result['message']
+        assert 'workspace admin' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_non_uuid_server_is_refused_before_the_request(
@@ -1320,7 +1335,8 @@ class TestUpdateRuleOverride:
         assert result['field'] == 'payload'
         assert (
             'At least one of server_id, rule_id, threshold, recovery_threshold, '
-            'duration_s or enabled must be provided.' in result['suggestion']
+            'duration_s or enabled must be provided.'
+            in json_string(result['suggestion'])
         )
         mock_http_client.patch.assert_not_called()
 

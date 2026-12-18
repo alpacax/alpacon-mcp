@@ -138,7 +138,7 @@ def _report(
     stopped_because: str,
     started_from_cursor: bool,
     next_cursor: str | None,
-) -> dict[str, object]:
+) -> dict[str, JsonValue]:
     """The walk's report minus per-outcome fields; complete means the response holds the
     whole list, so a resumed walk never is unless the server ignored pagination."""
     return {
@@ -162,7 +162,7 @@ async def cursor_list_response(
     default_message: str,
     params: QueryParams,
     opt_in_pagination: bool = False,
-    **id_context: object,
+    **id_context: JsonValue,
 ) -> ToolResponse:
     """Walk a cursor list in up to MAX_CURSOR_PAGES requests; a failure discards the
     records read. opt_in_pagination: the endpoint pages only if cursor is named."""

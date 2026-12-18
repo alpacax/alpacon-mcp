@@ -7,7 +7,7 @@ from utils.common import MCP_VERSION, is_auth_enabled
 from utils.http_client import http_client
 from utils.logger import get_logger
 from utils.token_manager import get_token_manager
-from utils.types import ToolResponse
+from utils.types import JsonValue
 
 logger = get_logger('health')
 
@@ -15,14 +15,14 @@ logger = get_logger('health')
 _start_time = time.monotonic()
 
 
-def _get_auth_info_remote() -> dict[str, object]:
+def _get_auth_info_remote() -> dict[str, JsonValue]:
     return {
         'mode': 'jwt',
         'auth_required': True,
     }
 
 
-def _get_auth_info_local() -> dict[str, object]:
+def _get_auth_info_local() -> dict[str, JsonValue]:
     token_manager = get_token_manager()
     auth_status = token_manager.get_auth_status()
     return {
@@ -33,7 +33,7 @@ def _get_auth_info_local() -> dict[str, object]:
     }
 
 
-async def get_health_info() -> ToolResponse:
+async def get_health_info() -> dict[str, JsonValue]:
     """Health status dict; never exposes token values, workspace names, file paths or
     internal URLs."""
     # Auth config — mode-appropriate info only
@@ -42,7 +42,7 @@ async def get_health_info() -> ToolResponse:
     # HTTP client pool status
     http_pool_active = http_client.pool_active
 
-    health_info = {
+    health_info: dict[str, JsonValue] = {
         'status': 'ok',
         'version': MCP_VERSION,
         'uptime_seconds': round(time.monotonic() - _start_time, 2),

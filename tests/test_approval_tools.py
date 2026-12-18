@@ -14,6 +14,7 @@ from tests.conftest import (
     tool_descriptions,
     work_session_body,
 )
+from tests.json_assertions import json_object, json_string
 from tools.approval_tools import (
     explain_approval_decision,
     get_approval_request,
@@ -46,7 +47,7 @@ class TestListApprovalRequests:
         result = await list_approval_requests(workspace='testworkspace', region='ap1')
 
         assert result['status'] == 'success'
-        assert result['data']['count'] == 2
+        assert json_object(result['data'])['count'] == 2
         mock_http_client.get.assert_called_once_with(
             region='ap1',
             workspace='testworkspace',
@@ -131,7 +132,7 @@ class TestGetApprovalRequest:
 
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.NOT_FOUND
-        assert result['message'].startswith('Failed to ')
+        assert json_string(result['message']).startswith('Failed to ')
 
 
 class TestApprovalDecisionIsHumanOnly:
@@ -156,7 +157,7 @@ class TestApprovalDecisionIsHumanOnly:
         assert result['requires_human_approval'] is True
         assert result['approvable_by_agent'] is False
         assert result['request_id'] == 'req-1'
-        assert 'out-of-band' in result['next_action']
+        assert 'out-of-band' in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     async def test_explain_never_calls_the_server(
@@ -214,7 +215,7 @@ class TestSudoPolicies:
 
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.NOT_FOUND
-        assert result['message'].startswith('Failed to ')
+        assert json_string(result['message']).startswith('Failed to ')
 
     @pytest.mark.asyncio
     async def test_list_sudo_policies_forwards_user_and_server_filters(
@@ -432,8 +433,10 @@ class TestUnreachedServersAreCounted:
 
         assert result['status'] == 'success'
         assert result['data'] == body
-        assert '`work_session.servers_hidden`' in result['hidden_targets_note']
-        assert '2 more servers' in result['hidden_targets_note']
+        assert '`work_session.servers_hidden`' in json_string(
+            result['hidden_targets_note']
+        )
+        assert '2 more servers' in json_string(result['hidden_targets_note'])
 
     @pytest.mark.asyncio
     async def test_get_without_counts_adds_no_note(
@@ -467,9 +470,9 @@ class TestUnreachedServersAreCounted:
         assert result['data'] == page
         assert (
             f'request {REQUEST_ID} (overlapping session other: 1 more shared server)'
-            in result['hidden_targets_note']
+            in json_string(result['hidden_targets_note'])
         )
-        assert 'req-plain' not in result['hidden_targets_note']
+        assert 'req-plain' not in json_string(result['hidden_targets_note'])
 
     @pytest.mark.asyncio
     async def test_descriptions_name_the_counts(self):

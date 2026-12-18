@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import MutableMapping
-from typing import TypedDict
+from typing import TypedDict, cast
 
 from tools.command.submission import _CommandRecord
 from utils.error_handler import validate_file_path
@@ -119,7 +119,8 @@ def _file_phase_hint(result: _CommandRecord) -> str | None:
 
 
 def _attach_file_phase_hint(
-    target: MutableMapping[str, JsonValue], source: _CommandRecord | None = None
+    target: MutableMapping[str, JsonValue] | ToolResponse,
+    source: _CommandRecord | None = None,
 ) -> None:
     """Attach the file-lane hint for ``source``'s ``error_phase`` onto ``target``."""
     hint = _file_phase_hint(target if source is None else source)
@@ -238,22 +239,22 @@ def _attach_file_execution_suggestion(
         and signal in _SCRIPT_BODY_SIGNALS
         and not _stdin_was_fed(result, stdin_fed)
     ):
-        response['message'] += _SCRIPT_BODY_HINT
+        response['message'] = cast(str, response['message']) + _SCRIPT_BODY_HINT
         response['script_body_suggestion'] = {'signal': signal}
         return
     if shell_lane or well_formed:
-        response['message'] += _FILE_LANE_HINT
+        response['message'] = cast(str, response['message']) + _FILE_LANE_HINT
     # execute_file has no stdin, so a run fed data cannot be suggested as one.
     if not well_formed or _stdin_was_fed(result, stdin_fed):
         return
     # The rest of the call comes off the polled row, so a caller that did not
     # submit the command (state_command_purpose) still suggests the run held.
     coordinates = _rerun_coordinates(result)
-    arguments: dict[str, object] = {
+    arguments: dict[str, JsonValue] = {
         'server_id': server_id or coordinates.get('server_id'),
         'path': path,
         'interpreter': interpreter,
-        'args': args,
+        'args': list(args),
         'read_from_server': True,
         'workspace': workspace,
         'region': region,
@@ -261,7 +262,7 @@ def _attach_file_execution_suggestion(
     arguments.update(
         (key, value) for key, value in coordinates.items() if key != 'server_id'
     )
-    call: dict[str, object] = {'tool': 'execute_file', 'arguments': arguments}
+    call: dict[str, JsonValue] = {'tool': 'execute_file', 'arguments': arguments}
     if interpreter is None:
         call['interpreter_name'] = interpreter_name
         call['instruction'] = (

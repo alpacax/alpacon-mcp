@@ -1,6 +1,6 @@
 """Carry server console links to the local signal without changing tool results."""
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -10,7 +10,7 @@ _links: ContextVar[ConsoleLinks | None] = ContextVar('notification_links', defau
 
 
 @contextmanager
-def capture_console_links(enabled: bool) -> Iterator[ConsoleLinks | None]:
+def capture_console_links(enabled: bool) -> Generator[ConsoleLinks | None]:
     links: ConsoleLinks | None = {} if enabled else None
     token = _links.set(links)
     try:

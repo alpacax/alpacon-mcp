@@ -72,7 +72,7 @@ def with_response_warning[**P, R](
             return result
         message = holder[0]
         if isinstance(result, dict):
-            return {**result, 'warning': message}
+            return cast(ToolResult[R], {**result, 'warning': message})
         if isinstance(result, CallToolResult):
             return cast(
                 ToolResult[R],

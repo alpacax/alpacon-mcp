@@ -22,7 +22,10 @@ CURRENT = (
     f'203.0.113.9 - - {TIME} "GET /api/user/current HTTP/1.1" 200 900 "-" "agent-x"'
 )
 SECOND = doc_blocks(SEARCH, 'text')[0].strip()
-LINE = re.search("^line='(.*)'$", doc_blocks(SEARCH, 'sh')[0], re.M)[1]  # type: ignore[index]
+LINE_MATCH = re.search("^line='(.*)'$", doc_blocks(SEARCH, 'sh')[0], re.M)
+if LINE_MATCH is None:
+    raise ValueError(f'Missing line pattern in {SEARCH}')
+LINE = LINE_MATCH[1]
 VHOST_LINE = LINE.replace('^', '^[^ "[]+ ', 1)
 BROKEN = re.compile(r'match pattern=\d+ file=\S+ line=\d+ broken')
 NOTICE = '2026/08/04 10:12:01 [notice] 42#42: signal process started'

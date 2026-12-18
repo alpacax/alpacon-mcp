@@ -13,7 +13,7 @@ import subprocess
 import sys
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, fields
@@ -179,7 +179,7 @@ def _console_url(value: str, workspace_url: str) -> str:
 
 
 @contextmanager
-def stdio_transport() -> Iterator[None]:
+def stdio_transport() -> Generator[None]:
     token = _stdio.set(True)
     try:
         yield

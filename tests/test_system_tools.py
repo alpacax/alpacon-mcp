@@ -8,6 +8,7 @@ from typing import Protocol
 import pytest
 
 from tests.conftest import http_client_fixture
+from tests.json_assertions import json_container, json_object, json_string
 from tools.system_info_tools import (
     get_disk_info,
     get_system_info,
@@ -72,7 +73,7 @@ class TestSystemInfoEdgeCases:
         result = await get_system_info(server_id=SERVER_ID, workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
     @pytest.mark.asyncio
@@ -163,7 +164,7 @@ class TestListSystemUsersEdgeCases:
         result = await list_system_users(server_id=SERVER_ID, workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
 
@@ -212,7 +213,7 @@ class TestListSystemPackagesEdgeCases:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['count'] == 0
+        assert json_object(result['data'])['count'] == 0
 
     @pytest.mark.asyncio
     async def test_packages_list_no_token(self, mock_http_client, mock_token_manager):
@@ -223,7 +224,7 @@ class TestListSystemPackagesEdgeCases:
         )
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
 
@@ -270,11 +271,11 @@ class TestGetDiskInfoEdgeCases:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['server_id'] == SERVER_ID
-        assert result['data']['region'] == 'ap1'
-        assert result['data']['workspace'] == 'testworkspace'
-        assert 'disks' in result['data']
-        assert 'partitions' in result['data']
+        assert json_object(result['data'])['server_id'] == SERVER_ID
+        assert json_object(result['data'])['region'] == 'ap1'
+        assert json_object(result['data'])['workspace'] == 'testworkspace'
+        assert 'disks' in json_container(result['data'])
+        assert 'partitions' in json_container(result['data'])
 
         # Verify both endpoints were called
         assert mock_http_client.get.call_count == 2
@@ -286,7 +287,7 @@ class TestGetDiskInfoEdgeCases:
         result = await get_disk_info(server_id=SERVER_ID, workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.get.assert_not_called()
 
     @pytest.mark.asyncio
@@ -297,7 +298,7 @@ class TestGetDiskInfoEdgeCases:
 
         # A failed sub-call must surface as an error, not a wrapped success.
         assert result['status'] == 'error'
-        assert 'Disk service unavailable' in result['message']
+        assert 'Disk service unavailable' in json_string(result['message'])
 
 
 class TestCrossFunctionScenarios:

@@ -6,6 +6,7 @@ import pytest
 
 from server import mcp
 from tests.conftest import HTTP_ERROR_ENVELOPE, http_client_fixture
+from tests.json_assertions import json_string
 from tools.security_tools import (
     bulk_server_acl,
     create_command_acl,
@@ -264,9 +265,9 @@ class TestCreateCommandAcl:
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.METHOD_NOT_ALLOWED
         assert result['error_code'] == 'command_acl_moved'
-        assert 'pre-approval ledger' in result['message']
-        assert 'web console' in result['message']
-        assert 'Do not retry' in result['message']
+        assert 'pre-approval ledger' in json_string(result['message'])
+        assert 'web console' in json_string(result['message'])
+        assert 'Do not retry' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_create_empty_command_returns_error(
@@ -280,7 +281,7 @@ class TestCreateCommandAcl:
         )
 
         assert result['status'] == 'error'
-        assert 'command' in result['message']
+        assert 'command' in json_string(result['message'])
         mock_http_client.post.assert_not_called()
 
     @pytest.mark.asyncio
@@ -295,7 +296,7 @@ class TestCreateCommandAcl:
         )
 
         assert result['status'] == 'error'
-        assert 'command' in result['message']
+        assert 'command' in json_string(result['message'])
         mock_http_client.post.assert_not_called()
 
 
@@ -369,7 +370,7 @@ class TestUpdateCommandAcl:
         )
 
         assert result['status'] == 'error'
-        assert 'command' in result['message']
+        assert 'command' in json_string(result['message'])
         mock_http_client.patch.assert_not_called()
 
     @pytest.mark.asyncio
@@ -384,7 +385,7 @@ class TestUpdateCommandAcl:
         )
 
         assert result['status'] == 'error'
-        assert 'command' in result['message']
+        assert 'command' in json_string(result['message'])
         mock_http_client.patch.assert_not_called()
 
 
@@ -411,8 +412,8 @@ class TestDeleteCommandAcl:
         )
 
         assert result['error_code'] == 'command_acl_moved'
-        assert 'revoke the entry' in result['message']
-        assert 'add or re-enable' not in result['message']
+        assert 'revoke the entry' in json_string(result['message'])
+        assert 'add or re-enable' not in json_string(result['message'])
         tool = next(
             tool for tool in await mcp.list_tools() if tool.name == 'delete_command_acl'
         )
@@ -605,7 +606,7 @@ class TestUpdateServerAcl:
             acl_id='acl-1', workspace='testworkspace', server_id=SERVER_ID, region='ap1'
         )
 
-        assert result['message'].startswith(
+        assert json_string(result['message']).startswith(
             'The service token is locked. Another change'
         )
 
@@ -963,7 +964,7 @@ class TestListFileAcls:
         result = await list_file_acls(workspace='testworkspace', region='ap1')
 
         assert result['status'] == 'error'
-        assert result['message'].startswith('Failed to ')
+        assert json_string(result['message']).startswith('Failed to ')
         assert result['status_code'] == HTTP_ERROR_ENVELOPE['status_code']
         assert result['workspace'] == 'testworkspace'
         assert result['region'] == 'ap1'
@@ -1173,7 +1174,7 @@ class TestCreateFileAcl:
         )
 
         assert result['status'] == 'error'
-        assert 'path' in result['message']
+        assert 'path' in json_string(result['message'])
         mock_http_client.post.assert_not_called()
 
     @pytest.mark.asyncio
@@ -1189,7 +1190,7 @@ class TestCreateFileAcl:
         )
 
         assert result['status'] == 'error'
-        assert 'path' in result['message']
+        assert 'path' in json_string(result['message'])
         mock_http_client.post.assert_not_called()
 
     @pytest.mark.asyncio
@@ -1280,7 +1281,7 @@ class TestUpdateFileAcl:
         )
 
         assert result['status'] == 'error'
-        assert 'path' in result['message']
+        assert 'path' in json_string(result['message'])
         mock_http_client.patch.assert_not_called()
 
     @pytest.mark.asyncio
@@ -1295,7 +1296,7 @@ class TestUpdateFileAcl:
         )
 
         assert result['status'] == 'error'
-        assert 'path' in result['message']
+        assert 'path' in json_string(result['message'])
         mock_http_client.patch.assert_not_called()
 
     @pytest.mark.asyncio

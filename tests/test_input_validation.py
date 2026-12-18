@@ -5,6 +5,7 @@ import importlib
 import inspect
 from pathlib import Path
 from types import FunctionType
+from typing import cast
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -669,7 +670,7 @@ class TestPathIdentifierValidation:
             mock_client.get = AsyncMock(return_value={})
 
             result = await get_certificate_authority(
-                ca_id=['../../iam/users'],  # type: ignore[arg-type]
+                ca_id=cast(str, ['../../iam/users']),
                 workspace='demo',
                 region='ap1',
             )

@@ -14,6 +14,7 @@ import pytest
 
 import server
 from tests.conftest import http_client_fixture
+from tests.json_assertions import json_string
 from tools import resources as res
 from tools.ledger_tools import (
     disable_ledger_entry,
@@ -159,7 +160,7 @@ class TestSurface:
 
         assert result['status'] == 'error'
         assert result['command_acl_surface'] == 'upstream'
-        assert 'create_command_acl' in result['message']
+        assert 'create_command_acl' in json_string(result['message'])
         client.request.assert_not_called()
 
     @pytest.mark.asyncio
@@ -171,7 +172,7 @@ class TestSurface:
 
         assert result['status'] == 'success'
         assert result['command_acl_surface'] == 'upstream'
-        assert 'list_command_acls' in result['message']
+        assert 'list_command_acls' in json_string(result['message'])
         authorizer.token_for.assert_not_called()
 
     @pytest.mark.asyncio
@@ -197,7 +198,7 @@ class TestSurface:
         result = await list_ledger_admins(workspace='testworkspace', region='ap1')
 
         assert result['status'] == 'error'
-        assert 'Auth0' in result['message']
+        assert 'Auth0' in json_string(result['message'])
         authorizer.token_for.assert_not_called()
 
     @pytest.mark.asyncio
@@ -258,8 +259,8 @@ class TestStdioOnly:
 
         for result in (listed, capability):
             assert result['status'] == 'error'
-            assert 'stdio MCP server' in result['message']
-            assert 'Pre-approved commands' in result['message']
+            assert 'stdio MCP server' in json_string(result['message'])
+            assert 'Pre-approved commands' in json_string(result['message'])
         spy.assert_not_called()
         mock_http_client.request.assert_not_called()
 
@@ -348,7 +349,7 @@ class TestAuthorization:
 
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.UNAUTHORIZED
-        assert 'ALPACON_MCP_LEDGER_AUDIENCE' in result['message']
+        assert 'ALPACON_MCP_LEDGER_AUDIENCE' in json_string(result['message'])
         assert result['detail'] == UNAUTHORIZED_BODY
         assert result['workspace'] == 'testworkspace'
         authorizer.forget.assert_called_once()
@@ -670,7 +671,7 @@ class TestEntriesOfAnotherWorkspace:
         )
 
         assert result['status'] == 'error'
-        assert 'did not say which workspace' in result['message']
+        assert 'did not say which workspace' in json_string(result['message'])
         assert changes(client) == []
 
     @pytest.mark.asyncio
@@ -727,8 +728,8 @@ class TestEntriesOfAnotherWorkspace:
         )
 
         assert result['status'] == 'error'
-        assert SECOND_ENTRY_ID in result['message']
-        assert 'nothing was revoked' in result['message'].lower()
+        assert SECOND_ENTRY_ID in json_string(result['message'])
+        assert 'nothing was revoked' in json_string(result['message']).lower()
         assert changes(client) == []
 
     @pytest.mark.asyncio
@@ -798,7 +799,7 @@ class TestLedgerUrl:
         )
 
         assert result['status'] == 'error'
-        assert 'ALPACON_MCP_LEDGER_URL' in result['message']
+        assert 'ALPACON_MCP_LEDGER_URL' in json_string(result['message'])
         assert result['workspace'] == 'testworkspace'
         authorizer.token_for.assert_not_called()
         client.request.assert_not_called()
@@ -811,7 +812,7 @@ class TestLedgerUrl:
         result = await get_ledger_capability(workspace='testworkspace', region='ap1')
 
         assert result['status'] == 'error'
-        assert 'https' in result['message']
+        assert 'https' in json_string(result['message'])
         authorizer.token_for.assert_not_called()
         client.request.assert_not_called()
 
@@ -882,7 +883,7 @@ class TestAdmins:
         )
 
         assert result['status'] == 'error'
-        assert 'another workspace' in result['message']
+        assert 'another workspace' in json_string(result['message'])
         assert result['admin_id'] == admin_id
         assert changes(client) == []
 
@@ -983,15 +984,17 @@ class TestTransportAwarePointers:
         result = unwrap_http_result(self.MOVED, default_message='failed')
 
         assert result is not None
-        assert 'web console' in result['message']
+        assert 'web console' in json_string(result['message'])
         assert (
             "For a personal API token, follow the workspace's command approval policy."
-            in result['message']
+            in json_string(result['message'])
         )
-        assert not any(name in result['message'] for name in REMOVED_LEDGER_TOOLS)
-        assert ('revoke_ledger_entry' in result['message']) is named
+        assert not any(
+            name in json_string(result['message']) for name in REMOVED_LEDGER_TOOLS
+        )
+        assert ('revoke_ledger_entry' in json_string(result['message'])) is named
         for detail in ('command pattern', 'service token', 'servers', 'account'):
-            assert detail in result['message']
+            assert detail in json_string(result['message'])
 
     @pytest.mark.parametrize(
         ('transport', 'named'),
@@ -1034,10 +1037,12 @@ class TestTransportAwarePointers:
 
         assert response is not None
         guidance = response['message']
-        assert 'For a service token entry' in guidance
-        assert 'older personal API token entry' in guidance
-        assert 'revoke_ledger_entry with the ledger entry ID' in guidance
-        assert ('MCP server with the ledger tools enabled' in guidance) is not selected
+        assert 'For a service token entry' in json_string(guidance)
+        assert 'older personal API token entry' in json_string(guidance)
+        assert 'revoke_ledger_entry with the ledger entry ID' in json_string(guidance)
+        assert (
+            'MCP server with the ledger tools enabled' in json_string(guidance)
+        ) is not selected
 
     @pytest.mark.parametrize('stdio', [True, False])
     def test_command_acl_tool_notes(self, stdio):

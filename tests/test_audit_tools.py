@@ -11,6 +11,7 @@ from tests.conftest import (
     published_rule,
     tool_descriptions,
 )
+from tests.json_assertions import json_string
 from tools.audit_tools import (
     get_activity_log,
     get_session_analysis_detail,
@@ -302,8 +303,10 @@ class TestUnreachedServersAreCounted:
 
         assert result['status'] == 'success'
         assert result['data'] == body
-        assert '`work_session_detail.servers_hidden`' in result['hidden_targets_note']
-        assert '2 more servers' in result['hidden_targets_note']
+        assert '`work_session_detail.servers_hidden`' in json_string(
+            result['hidden_targets_note']
+        )
+        assert '2 more servers' in json_string(result['hidden_targets_note'])
 
     @pytest.mark.asyncio
     async def test_detail_without_counts_adds_no_note(
@@ -334,9 +337,9 @@ class TestUnreachedServersAreCounted:
         assert result['data'] == page
         assert (
             f'analysis analysis-1 of session {self.SESSION_ID} (1 more server)'
-            in result['hidden_targets_note']
+            in json_string(result['hidden_targets_note'])
         )
-        assert 'analysis-0' not in result['hidden_targets_note']
+        assert 'analysis-0' not in json_string(result['hidden_targets_note'])
 
     @pytest.mark.asyncio
     async def test_descriptions_name_the_counts(self):

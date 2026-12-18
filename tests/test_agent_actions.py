@@ -7,6 +7,7 @@ import pytest
 
 from server import mcp
 from tests.conftest import HTTP_ERROR_ENVELOPE, http_client_fixture, tool_descriptions
+from tests.json_assertions import json_string
 from tools.server_tools import (
     install_pam,
     restart_agent,
@@ -100,7 +101,7 @@ class TestUpgradeAgent:
         )
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
         mock_http_client.post.assert_not_called()
 
 

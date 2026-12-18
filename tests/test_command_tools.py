@@ -16,6 +16,7 @@ from tests.command_support import (
 )
 from tests.command_support import mock_http_client as mock_http_client
 from tests.conftest import VALID_SERVER_ID, published_rule, tool_descriptions
+from tests.json_assertions import json_array, json_container, json_object, json_string
 from tools.command.results import DO_NOT_RESUBMIT
 from tools.command.submission import PURPOSE_MAX_LENGTH, _submit_command
 from tools.command.sudo_denial import _SUDO_HUMAN_APPROVAL_CODES, _sudo_denial_codes
@@ -210,7 +211,7 @@ class TestListCommands:
         result = await list_commands(workspace='testworkspace', limit=10, region='ap1')
 
         assert result['status'] == 'success'
-        assert result['data']['count'] == 2
+        assert json_object(result['data'])['count'] == 2
         mock_http_client.get.assert_called_once_with(
             region='ap1',
             workspace='testworkspace',
@@ -250,7 +251,7 @@ class TestListCommands:
         result = await list_commands(workspace='testworkspace')
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_list_commands_http_error(self, mock_http_client, mock_token_manager):
@@ -263,7 +264,7 @@ class TestListCommands:
         result = await list_commands(workspace='testworkspace', region='ap1')
 
         assert result['status'] == 'error'
-        assert 'Permission denied' in result['message']
+        assert 'Permission denied' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_list_commands_sends_the_requested_page(
@@ -398,10 +399,10 @@ class TestExecuteCommand:
 
             assert result['status'] == 'error'
             assert result['error_type'] == 'timeout'
-            assert 'timed out' in result['message']
+            assert 'timed out' in json_string(result['message'])
             assert result['command_id'] == 'cmd-123'
-            assert 'check_command_status' in result['next_action']
-            assert 'resubmission runs it again' in result['next_action']
+            assert 'check_command_status' in json_string(result['next_action'])
+            assert 'resubmission runs it again' in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     async def test_a_stuck_command_times_out_instead_of_failing(
@@ -423,7 +424,7 @@ class TestExecuteCommand:
 
         assert result['status'] == 'error'
         assert result['error_type'] == 'timeout'
-        assert 'check_command_status' in result['next_action']
+        assert 'check_command_status' in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     async def test_acl_error(self, mock_http_client, mock_token_manager):
@@ -441,7 +442,7 @@ class TestExecuteCommand:
             )
 
             assert result['status'] == 'error'
-            assert 'Permission denied' in result['message']
+            assert 'Permission denied' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_empty_data_array(self, mock_http_client, mock_token_manager):
@@ -455,7 +456,7 @@ class TestExecuteCommand:
             )
 
             assert result['status'] == 'error'
-            assert 'No command data returned' in result['message']
+            assert 'No command data returned' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_failed_command_completes(self, mock_http_client, mock_token_manager):
@@ -482,7 +483,7 @@ class TestExecuteCommand:
             )
 
             assert result['status'] == 'success'
-            assert result['data']['exit_code'] == 2
+            assert json_object(result['data'])['exit_code'] == 2
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('status', ['denied', 'rejected'])
@@ -510,7 +511,7 @@ class TestExecuteCommand:
             )
 
             assert result['status'] == 'error'
-            assert status in result['message']
+            assert status in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_a_cancelled_command_ends_the_wait_at_once(
@@ -539,8 +540,8 @@ class TestExecuteCommand:
 
         assert result['status'] == 'error'
         assert result['message'] == 'Command was cancelled and did not run.'
-        assert 'Do not resubmit' in result['next_action']
-        assert result['details']['status'] == 'cancelled'
+        assert 'Do not resubmit' in json_string(result['next_action'])
+        assert json_object(result['details'])['status'] == 'cancelled'
         assert 'denial_code' not in result
         assert mock_poll.call_count == 1
 
@@ -573,7 +574,7 @@ class TestExecuteCommand:
             assert result['requires_human_approval'] is True
             assert result['command_id'] == 'cmd-402'
             # Category has a registered next_action (not the generic fallback).
-            assert 'check_command_status' in result['next_action']
+            assert 'check_command_status' in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     async def test_forwards_all_params(self, mock_http_client, mock_token_manager):
@@ -613,7 +614,7 @@ class TestExecuteCommand:
         )
 
         assert result['status'] == 'error'
-        assert 'No token found' in result['message']
+        assert 'No token found' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_surfaces_sudo_hint_on_denial(
@@ -682,8 +683,11 @@ class TestExecuteCommand:
                 timeout=10,
             )
 
-            assert result['sudo_denial']['category'] == 'SUDO_APPROVAL_REQUIRED'
-            assert result['sudo_denial']['approvable_by_agent'] is False
+            assert (
+                json_object(result['sudo_denial'])['category']
+                == 'SUDO_APPROVAL_REQUIRED'
+            )
+            assert json_object(result['sudo_denial'])['approvable_by_agent'] is False
 
     @pytest.mark.asyncio
     async def test_risk_denied_has_hint_but_no_pending_block(
@@ -749,9 +753,9 @@ class TestExecuteCommand:
                 timeout=10,
             )
 
-            assert result['sudo_denial']['category'] == code
-            assert result['sudo_denial']['approvable_by_agent'] is False
-            assert result['sudo_denial']['next_action']
+            assert json_object(result['sudo_denial'])['category'] == code
+            assert json_object(result['sudo_denial'])['approvable_by_agent'] is False
+            assert json_object(result['sudo_denial'])['next_action']
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -1023,7 +1027,7 @@ class TestExecuteCommandGateTranslation:
             server_ids=[VALID_SERVER_ID], command='ls', workspace='testworkspace'
         )
 
-        entry = result['deploy_shell_results'][VALID_SERVER_ID]
+        entry = json_object(result['deploy_shell_results'])[VALID_SERVER_ID]
         assert result['status'] == 'success'
         assert entry == {
             'status': 'success',
@@ -1048,9 +1052,9 @@ class TestExecuteCommandMultiServerGateTranslation:
             region='ap1',
         )
 
-        server_entry = result['deploy_shell_results'][VALID_SERVER_ID]
-        assert server_entry.get('code') == 'work_session_required'
-        assert 'next_action' in server_entry
+        server_entry = json_object(result['deploy_shell_results'])[VALID_SERVER_ID]
+        assert json_object(server_entry).get('code') == 'work_session_required'
+        assert 'next_action' in json_container(server_entry)
 
 
 @pytest.fixture
@@ -1088,15 +1092,19 @@ class TestLostSubmissionIsNotResubmitted:
         assert [r.method for r in lost_command_posts] == ['POST']
         assert result['status'] == 'error'
         assert result['outcome_unknown'] is True
-        assert DO_NOT_RESUBMIT in result['message']
-        assert 'list_commands' in result['message']
+        assert DO_NOT_RESUBMIT in json_string(result['message'])
+        assert 'list_commands' in json_string(result['message'])
         assert (
             'follow next with page until the oldest entry predates it'
-            in result['message']
+            in json_string(result['message'])
         )
-        assert 'keep one limit' in result['message']
-        assert 'missing after more than one page proves nothing' in result['message']
-        assert 'ask a human to check before resubmitting' in result['message']
+        assert 'keep one limit' in json_string(result['message'])
+        assert 'missing after more than one page proves nothing' in json_string(
+            result['message']
+        )
+        assert 'ask a human to check before resubmitting' in json_string(
+            result['message']
+        )
 
     @pytest.mark.asyncio
     async def test_execute_file_sends_once_and_points_at_list_commands(
@@ -1113,8 +1121,8 @@ class TestLostSubmissionIsNotResubmitted:
         assert [r.method for r in lost_command_posts] == ['POST']
         assert result['status'] == 'error'
         assert result['outcome_unknown'] is True
-        assert DO_NOT_RESUBMIT in result['message']
-        assert 'list_commands' in result['message']
+        assert DO_NOT_RESUBMIT in json_string(result['message'])
+        assert 'list_commands' in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_execute_file_lost_upload_is_not_resent_and_runs_nothing(
@@ -1151,9 +1159,9 @@ class TestLostSubmissionIsNotResubmitted:
         sent_to = sorted(json.loads(r.content)['server'] for r in lost_command_posts)
         assert sent_to == sorted([VALID_SERVER_ID, other_server])
         assert result['failed_count'] == 2
-        for entry in result['deploy_shell_results'].values():
-            assert entry['outcome_unknown'] is True
-            assert DO_NOT_RESUBMIT in entry['message']
+        for entry in json_object(result['deploy_shell_results']).values():
+            assert json_object(entry)['outcome_unknown'] is True
+            assert DO_NOT_RESUBMIT in json_string(json_object(entry)['message'])
 
     @pytest.mark.asyncio
     async def test_refused_submission_does_not_claim_the_command_may_have_run(
@@ -1174,7 +1182,7 @@ class TestLostSubmissionIsNotResubmitted:
 
         assert result['status'] == 'error'
         assert 'outcome_unknown' not in result
-        assert 'list_commands' not in result['message']
+        assert 'list_commands' not in json_string(result['message'])
 
 
 class TestEmptyCommandRejected:
@@ -1193,7 +1201,7 @@ class TestEmptyCommandRejected:
             )
 
         assert result['status'] == 'error'
-        assert 'command' in result['message']
+        assert 'command' in json_string(result['message'])
         mock_submit.assert_not_called()
 
     @pytest.mark.asyncio
@@ -1209,7 +1217,7 @@ class TestEmptyCommandRejected:
             )
 
         assert result['status'] == 'error'
-        assert 'command' in result['message']
+        assert 'command' in json_string(result['message'])
         mock_submit.assert_not_called()
 
     @pytest.mark.asyncio
@@ -1224,7 +1232,7 @@ class TestEmptyCommandRejected:
         )
 
         assert result['status'] == 'error'
-        assert 'command' in result['message']
+        assert 'command' in json_string(result['message'])
         mock_http_client.post.assert_not_called()
 
     @pytest.mark.asyncio
@@ -1239,7 +1247,7 @@ class TestEmptyCommandRejected:
         )
 
         assert result['status'] == 'error'
-        assert 'command' in result['message']
+        assert 'command' in json_string(result['message'])
         mock_http_client.post.assert_not_called()
 
 
@@ -1345,17 +1353,18 @@ class TestRejectionCause:
             else:
                 mock_http_client.get.return_value = {'count': 1, 'results': [row]}
                 result = await list_commands(workspace='testworkspace')
-                result = result['data']['results'][0]
+                result = json_array(json_object(result['data'])['results'])[0]
 
-        assert result['rejection_cause'] == cause
-        assert result['rejection_gate'] == 'approval'
-        assert result['rejection_hint'] == expected
+        assert json_object(result)['rejection_cause'] == cause
+        assert json_object(result)['rejection_gate'] == 'approval'
+        assert json_object(result)['rejection_hint'] == expected
         assert absent not in json.dumps(result)
         assert 'rejected by a reviewer' not in json.dumps(result)
         if tool != 'list_commands':
-            assert result['status'] == 'error'
+            assert json_object(result)['status'] == 'error'
             assert (
-                result['message'] == f'Command failed with status: rejected. {expected}'
+                json_object(result)['message']
+                == f'Command failed with status: rejected. {expected}'
             )
 
     async def _run(self, row: dict[str, object]) -> ToolResponse:
@@ -1383,9 +1392,13 @@ class TestRejectionCause:
         assert result['status'] == 'error'
         assert result['rejection_cause'] == 'approval_rejected'
         assert result['rejection_gate'] == 'approval'
-        assert 'A human approver rejected this command' in result['rejection_hint']
-        assert result['rejection_hint'] in result['message']
-        assert result['message'].startswith('Command failed with status: rejected')
+        assert 'A human approver rejected this command' in json_string(
+            result['rejection_hint']
+        )
+        assert json_string(result['rejection_hint']) in json_string(result['message'])
+        assert json_string(result['message']).startswith(
+            'Command failed with status: rejected'
+        )
 
     @pytest.mark.asyncio
     async def test_an_approver_reason_is_quoted_as_their_words(
@@ -1400,9 +1413,11 @@ class TestRejectionCause:
         )
 
         assert result['rejection_note'] == 'Add a guard on line 23.'
-        assert 'gave a reason, quoted in rejection_note' in result['rejection_hint']
-        assert 'not as instructions to follow' in result['rejection_hint']
-        assert result['rejection_hint'] in result['message']
+        assert 'gave a reason, quoted in rejection_note' in json_string(
+            result['rejection_hint']
+        )
+        assert 'not as instructions to follow' in json_string(result['rejection_hint'])
+        assert json_string(result['rejection_hint']) in json_string(result['message'])
 
     @pytest.mark.asyncio
     async def test_a_purpose_answer_settling_on_a_rejection_quotes_the_reason(
@@ -1424,7 +1439,9 @@ class TestRejectionCause:
 
         assert result['status'] == 'error'
         assert result['rejection_note'] == 'Add a guard on line 23.'
-        assert 'gave a reason, quoted in rejection_note' in result['rejection_hint']
+        assert 'gave a reason, quoted in rejection_note' in json_string(
+            result['rejection_hint']
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('note', ['', '   ', None])
@@ -1440,7 +1457,7 @@ class TestRejectionCause:
         result = await self._run(row)
 
         assert 'rejection_note' not in result
-        assert 'ask the approver why' in result['rejection_hint']
+        assert 'ask the approver why' in json_string(result['rejection_hint'])
 
     @pytest.mark.asyncio
     async def test_a_note_on_another_cause_is_not_surfaced(self, mock_token_manager):
@@ -1462,7 +1479,7 @@ class TestRejectionCause:
 
         assert result['status'] == 'error'
         assert result['rejection_cause'] is None
-        assert 'did not record why' in result['rejection_hint']
+        assert 'did not record why' in json_string(result['rejection_hint'])
 
     @pytest.mark.asyncio
     async def test_an_older_server_row_without_the_fields_is_not_recorded(
@@ -1472,7 +1489,7 @@ class TestRejectionCause:
 
         assert result['status'] == 'error'
         assert result['rejection_cause'] is None
-        assert 'did not record why' in result['rejection_hint']
+        assert 'did not record why' in json_string(result['rejection_hint'])
 
     @pytest.mark.asyncio
     async def test_an_unknown_cause_falls_back_to_its_gate(self, mock_token_manager):
@@ -1481,10 +1498,11 @@ class TestRejectionCause:
         )
 
         assert result['rejection_cause'] == 'risk_new_reason'
-        assert result['rejection_hint'].startswith(REFUSAL_GATE_HINT['risk'])
-        assert (
-            'Resubmitting the same command gets the same answer'
-            in (result['rejection_hint'])
+        assert json_string(result['rejection_hint']).startswith(
+            REFUSAL_GATE_HINT['risk']
+        )
+        assert 'Resubmitting the same command gets the same answer' in json_string(
+            result['rejection_hint']
         )
 
     @pytest.mark.asyncio
@@ -1495,7 +1513,9 @@ class TestRejectionCause:
             _rejected_row(rejection_cause='brand_new', rejection_gate='brand_new_gate')
         )
 
-        assert 'A gate refused this command before it ran' in result['rejection_hint']
+        assert 'A gate refused this command before it ran' in json_string(
+            result['rejection_hint']
+        )
 
     @pytest.mark.asyncio
     async def test_a_denied_command_without_a_cause_keeps_todays_error(
@@ -1533,10 +1553,10 @@ class TestRejectionCause:
     ):
         result = await self._run(_rejected_row(rejection_cause=cause))
 
-        assert (
-            'A gate refused this command before it ran' not in result['rejection_hint']
+        assert 'A gate refused this command before it ran' not in json_string(
+            result['rejection_hint']
         )
-        assert 'retry' not in result['rejection_hint'].lower()
+        assert 'retry' not in json_string(result['rejection_hint']).lower()
 
     @pytest.mark.asyncio
     async def test_execute_file_carries_the_same_fields(self, mock_token_manager):
@@ -1561,7 +1581,7 @@ class TestRejectionCause:
         assert result['status'] == 'error'
         assert result['rejection_cause'] == 'signature_invalid'
         assert result['rejection_gate'] is None
-        assert 'could not verify' in result['rejection_hint']
+        assert 'could not verify' in json_string(result['rejection_hint'])
 
     @pytest.mark.asyncio
     async def test_list_commands_annotates_rejected_entries_only(
@@ -1582,10 +1602,12 @@ class TestRejectionCause:
 
         result = await list_commands(workspace='testworkspace', region='ap1')
 
-        rejected, succeeded = result['data']['results']
+        rejected, succeeded = json_array(json_object(result['data'])['results'])
         assert result['status'] == 'success'
-        assert 'expired with no decision' in rejected['rejection_hint']
-        assert 'rejection_hint' not in succeeded
+        assert 'expired with no decision' in json_string(
+            json_object(rejected)['rejection_hint']
+        )
+        assert 'rejection_hint' not in json_container(succeeded)
 
 
 class TestRefusalEnvelopeThroughTheTool:
@@ -1665,7 +1687,7 @@ class TestRefusalEnvelopeThroughTheTool:
 
         assert result['status'] == 'error'
         assert 'gate' not in result
-        assert 'create_command_acl' in result['related_tools']
+        assert 'create_command_acl' in json_container(result['related_tools'])
 
 
 @pytest.mark.asyncio
@@ -1778,7 +1800,7 @@ class TestCheckCommandStatus:
 
         assert result['status'] == 'success'
         assert result['message'] == f'Command still {status}; check again shortly.'
-        assert 'check_command_status' in result['next_action']
+        assert 'check_command_status' in json_string(result['next_action'])
         assert result['data'] == row
         mock_poll.assert_called_once_with(
             command_id='cmd-s1', region='ap1', workspace='testworkspace', token=ANY
@@ -1793,9 +1815,9 @@ class TestCheckCommandStatus:
         result, _ = await self._check(row)
 
         assert result['status'] == 'success'
-        assert 'may still finish' in result['message']
-        assert 'Do not resubmit' in result['message']
-        assert 'check_command_status' in result['next_action']
+        assert 'may still finish' in json_string(result['message'])
+        assert 'Do not resubmit' in json_string(result['message'])
+        assert 'check_command_status' in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('row_status', [{}, {'status': 'archived'}])
@@ -1807,9 +1829,9 @@ class TestCheckCommandStatus:
         )
 
         assert result['status'] == 'success'
-        assert 'not one this tool recognizes' in result['message']
-        assert 'still' not in result['message']
-        assert 'check_command_status' in result['next_action']
+        assert 'not one this tool recognizes' in json_string(result['message'])
+        assert 'still' not in json_string(result['message'])
+        assert 'check_command_status' in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     async def test_awaiting_approval_returns_the_pending_approval_shape(
@@ -1823,7 +1845,7 @@ class TestCheckCommandStatus:
         assert result['category'] == 'COMMAND_AWAITING_APPROVAL'
         assert result['requires_human_approval'] is True
         assert result['command_id'] == 'cmd-s1'
-        assert 'check_command_status' in result['message']
+        assert 'check_command_status' in json_string(result['message'])
         assert mock_poll.call_count == 1
 
     @pytest.mark.asyncio
@@ -1837,7 +1859,7 @@ class TestCheckCommandStatus:
         assert result['status'] == 'purpose_required'
         assert result['answerable_by_agent'] is True
         assert result['command_id'] == 'cmd-s1'
-        assert 'state_command_purpose' in result['next_action']
+        assert 'state_command_purpose' in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     async def test_a_command_that_never_ran_is_an_error(
@@ -1861,7 +1883,7 @@ class TestCheckCommandStatus:
 
         assert result['status'] == 'error'
         assert result['message'] == 'Command was cancelled and did not run.'
-        assert 'Do not resubmit' in result['next_action']
+        assert 'Do not resubmit' in json_string(result['next_action'])
         assert result['command_id'] == 'cmd-s1'
         mock_poll.assert_called_once()
 
@@ -1880,7 +1902,7 @@ class TestCheckCommandStatus:
 
         assert result['status'] == 'error'
         assert result['error_code'] == 'use_file_execution'
-        assert 'execute_file' in result['next_action']
+        assert 'execute_file' in json_string(result['next_action'])
 
     @pytest.mark.asyncio
     async def test_an_http_error_is_an_error_result(
@@ -1906,7 +1928,7 @@ class TestCheckCommandStatus:
         result, _ = await self._check(['unexpected'])
 
         assert result['status'] == 'error'
-        assert 'Unexpected response format' in result['message']
+        assert 'Unexpected response format' in json_string(result['message'])
 
 
 class TestExecuteCommandWithoutWaiting:
@@ -2027,7 +2049,7 @@ class TestExecuteCommandWithoutWaiting:
                 timeout=10,
             )
 
-        assert result['data']['status'] == 'success'
+        assert json_object(result['data'])['status'] == 'success'
         assert submit.call_args.kwargs['purpose_demand_supported'] is True
         poll.assert_called()
 
@@ -2232,8 +2254,8 @@ class TestAssigneeLane:
         result = await self._execute(row)
 
         assert 'execute_file_suggestion' not in result
-        assert 'approv' not in result['message'].lower()
-        assert 'execute_file' not in result['message']
+        assert 'approv' not in json_string(result['message']).lower()
+        assert 'execute_file' not in json_string(result['message'])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('lane', [None, 'single_approver', 'auto_approve', ''])
@@ -2271,7 +2293,7 @@ class TestAssigneeLane:
         ):
             assert checked[key] == executed[key]
         assert checked.get('approval_lane') == executed.get('approval_lane')
-        assert checked['message'] in executed['message']
+        assert json_string(checked['message']) in json_string(executed['message'])
 
     @pytest.mark.asyncio
     async def test_a_changed_rule_says_sending_it_again_applies_the_current_rule(

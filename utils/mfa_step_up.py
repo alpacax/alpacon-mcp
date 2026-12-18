@@ -1,7 +1,7 @@
 """The MFA step-up Alpacon asks for with 401 ``auth_mfa_required``: the tool call
 answers ``mfa_required`` with a link instead of a 403 re-login challenge."""
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -79,7 +79,7 @@ _holder: ContextVar[_Holder | None] = ContextVar('mfa_step_up_holder', default=N
 
 
 @contextmanager
-def tool_call() -> Iterator[_Holder | None]:
+def tool_call() -> Generator[_Holder | None]:
     """Install the holder for the outermost tool call; a nested call, finding one
     already installed, gets None."""
     if _holder.get() is not None:

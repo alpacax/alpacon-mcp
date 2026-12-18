@@ -39,7 +39,7 @@ pytest                      # test suite
 pytest -n auto              # test suite in parallel (pytest-xdist), faster
 ruff check .                # lint
 ruff format --check .       # formatting check
-mypy .                      # type check
+uv run ty check             # type check
 python -c "from server import mcp; print('ok')"   # import smoke check
 ```
 

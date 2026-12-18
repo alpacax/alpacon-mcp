@@ -1,4 +1,4 @@
-# No `rev:`: uv.lock pins these tools, so bump one with `uv lock --upgrade-package <tool>`.
+# No `rev:`: uv.lock pins these tools. ty also has an exact version in pyproject.toml.
 # `python -m` is deliberate—plain `uv run --no-sync ruff` falls back to any ruff on
 # PATH when the venv has none. `--no-sync` keeps the hook out of the environment: without
 # it, a commit that edits pyproject.toml gets its own dependency change installed by the
@@ -18,10 +18,9 @@ repos:
         language: system
         types_or: [python, pyi, jupyter]
 
-      # Blocks the commit, unlike the advisory CI step (continue-on-error).
-      - id: mypy
-        name: mypy
-        entry: uv run --no-sync python -m mypy .
+      - id: ty
+        name: ty
+        entry: uv run --no-sync python -m ty check
         language: system
-        types_or: [python, pyi]
+        files: '(\.pyi?$|^pyproject\.toml$|^uv\.lock$)'
         pass_filenames: false

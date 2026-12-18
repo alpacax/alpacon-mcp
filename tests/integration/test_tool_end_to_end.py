@@ -11,6 +11,7 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
 from server import mcp
+from tests.json_assertions import json_array, json_container, json_object, json_string
 from tools.command.results import DO_NOT_RESUBMIT
 from tools.command_tools import execute_command
 from tools.events_tools import list_events
@@ -66,8 +67,8 @@ class TestServerToolsEndToEnd:
         result = await list_servers(workspace='production', region='ap1')
 
         assert result['status'] == 'success'
-        assert result['data']['count'] == 2
-        assert len(result['data']['results']) == 2
+        assert json_object(result['data'])['count'] == 2
+        assert len(json_container(json_object(result['data'])['results'])) == 2
         assert result['region'] == 'ap1'
         assert result['workspace'] == 'production'
 
@@ -89,7 +90,7 @@ class TestServerToolsEndToEnd:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['name'] == 'web-server-01'
+        assert json_object(result['data'])['name'] == 'web-server-01'
         assert result['server_id'] == SERVER_ID
 
     async def test_get_server_not_found(
@@ -140,7 +141,7 @@ class TestServerToolsEndToEnd:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['id'] == 'note-001'
+        assert json_object(result['data'])['id'] == 'note-001'
 
         # Verify the POST body
         assert captured_body['server'] == SERVER_ID
@@ -167,8 +168,13 @@ class TestIAMToolsEndToEnd:
         result = await list_iam_users(workspace='production', region='ap1')
 
         assert result['status'] == 'success'
-        assert result['data']['count'] == 1
-        assert result['data']['results'][0]['username'] == 'testuser'
+        assert json_object(result['data'])['count'] == 1
+        assert (
+            json_object(json_array(json_object(result['data'])['results'])[0])[
+                'username'
+            ]
+            == 'testuser'
+        )
 
     async def test_create_iam_user(
         self, patched_http_client, mock_token_for_integration, sample_api_responses
@@ -192,7 +198,7 @@ class TestIAMToolsEndToEnd:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['username'] == 'newuser'
+        assert json_object(result['data'])['username'] == 'newuser'
         assert captured_body['username'] == 'newuser'
         assert captured_body['email'] == 'new@example.com'
 
@@ -220,7 +226,7 @@ class TestIAMToolsEndToEnd:
         )
 
         assert result['status'] == 'success'
-        assert result['data']['email'] == 'updated@example.com'
+        assert json_object(result['data'])['email'] == 'updated@example.com'
         assert captured_method[0] == 'PATCH'
         assert captured_body == {'email': 'updated@example.com'}
 
@@ -298,9 +304,9 @@ class TestIAMToolsEndToEnd:
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.FORBIDDEN
         assert result['error_code'] == 'auth_session_principal_required'
-        assert 'requires a signed-in session' in result['message']
-        assert 'Use the Alpacon web console' in result['message']
-        assert 'CLI' not in result['message']
+        assert 'requires a signed-in session' in json_string(result['message'])
+        assert 'Use the Alpacon web console' in json_string(result['message'])
+        assert 'CLI' not in json_string(result['message'])
         assert bool(result.get('hint')) == bool(refusal_hint)
         if 'hint' in result:
             assert result['hint'] == (
@@ -377,7 +383,7 @@ class TestEventsEndToEnd:
         result = await list_events(workspace='production', region='ap1', limit=50)
 
         assert result['status'] == 'success'
-        assert result['data']['count'] == 2
+        assert json_object(result['data'])['count'] == 2
         assert captured_params.get('page_size') == '50'
         assert captured_params.get('ordering') == '-added_at'
 
@@ -406,14 +412,14 @@ class TestMetricsEndToEnd:
         )
 
         assert result['status'] == 'success'
-        stats = result['data']['statistics']
-        assert stats['available'] is True
-        assert stats['data_points'] == 3
+        stats = json_object(result['data'])['statistics']
+        assert json_object(stats)['available'] is True
+        assert json_object(stats)['data_points'] == 3
         # Verify parsed values from the sample data: [25.5, 30.2, 45.8]
-        assert stats['raw_values']['current'] == 45.8
-        assert stats['raw_values']['min'] == 25.5
-        assert stats['raw_values']['max'] == 45.8
-        assert stats['status'] == 'low'  # 45.8 < 50 falls in 'low' range
+        assert json_object(json_object(stats)['raw_values'])['current'] == 45.8
+        assert json_object(json_object(stats)['raw_values'])['min'] == 25.5
+        assert json_object(json_object(stats)['raw_values'])['max'] == 45.8
+        assert json_object(stats)['status'] == 'low'  # 45.8 < 50 falls in 'low' range
 
 
 class TestSystemInfoEndToEnd:
@@ -446,7 +452,9 @@ class TestSystemInfoEndToEnd:
             'network_interfaces',
             'disk_info',
         ):
-            assert 'error' not in sections[key], f'{key}: {sections[key]}'
+            assert 'error' not in json_container(json_object(sections)[key]), (
+                f'{key}: {json_object(sections)[key]}'
+            )
         assert requested, 'no request reached the transport'
 
 
@@ -480,10 +488,11 @@ class TestAuthVerificationUnavailable:
         assert result['status'] == 'error'
         assert result['status_code'] == HTTPStatus.SERVICE_UNAVAILABLE
         assert result['error_code'] == 'auth_verification_unavailable'
-        assert 'not rejected' in result['message']
-        assert 'Retry the call' in result['message']
+        assert 'not rejected' in json_string(result['message'])
+        assert 'Retry the call' in json_string(result['message'])
         assert any(
-            'temporarily unavailable' in hint for hint in result['recovery_hints']
+            'temporarily unavailable' in json_string(hint)
+            for hint in json_array(result['recovery_hints'])
         )
         assert signal == {}
 
@@ -587,7 +596,7 @@ class TestAuthVerificationUnavailable:
 
         assert calls == 2
         assert result['status'] == 'success'
-        assert result['data']['name'] == 'web-server-01'
+        assert json_object(result['data'])['name'] == 'web-server-01'
 
     async def test_metrics_summary_sections_carry_error_code_and_hint(
         self, patched_http_client, mock_token_for_integration
@@ -603,13 +612,13 @@ class TestAuthVerificationUnavailable:
             server_id=SERVER_ID, workspace='production', region='ap1'
         )
 
-        metrics = result['data']['metrics']
+        metrics = json_object(result['data'])['metrics']
         for name in ('cpu', 'memory'):
-            section = metrics[name]
-            assert section['available'] is False
-            assert section['status_code'] == HTTPStatus.SERVICE_UNAVAILABLE
-            assert section['error_code'] == 'auth_verification_unavailable'
-            assert 'not rejected' in section['error']
+            section = json_object(metrics)[name]
+            assert json_object(section)['available'] is False
+            assert json_object(section)['status_code'] == HTTPStatus.SERVICE_UNAVAILABLE
+            assert json_object(section)['error_code'] == 'auth_verification_unavailable'
+            assert 'not rejected' in json_string(json_object(section)['error'])
 
     async def test_metrics_summary_hides_the_body_of_an_uncoded_5xx(
         self, patched_http_client, mock_token_for_integration
@@ -625,12 +634,14 @@ class TestAuthVerificationUnavailable:
             server_id=SERVER_ID, workspace='production', region='ap1'
         )
 
-        section = result['data']['metrics']['cpu']
-        assert section['available'] is False
-        assert section['status_code'] == HTTPStatus.INTERNAL_SERVER_ERROR
-        assert 'error_code' not in section
-        assert 'secret-internal-detail' not in section['error']
-        assert section['error'] == 'Server error after 3 attempts'
+        section = json_object(json_object(result['data'])['metrics'])['cpu']
+        assert json_object(section)['available'] is False
+        assert json_object(section)['status_code'] == HTTPStatus.INTERNAL_SERVER_ERROR
+        assert 'error_code' not in json_container(section)
+        assert 'secret-internal-detail' not in json_string(
+            json_object(section)['error']
+        )
+        assert json_object(section)['error'] == 'Server error after 3 attempts'
 
 
 class TestWriteThatMayHaveActed:
@@ -658,8 +669,8 @@ class TestWriteThatMayHaveActed:
         assert result['status'] == 'error'
         assert result['status_code'] == status
         assert result['outcome_unknown'] is True
-        assert DO_NOT_RESUBMIT in result['message']
-        hints = ' '.join(result.get('recovery_hints', []))
+        assert DO_NOT_RESUBMIT in json_string(result['message'])
+        hints = ' '.join(map(json_string, json_array(result.get('recovery_hints', []))))
         assert 'Try again' not in hints
 
     async def test_any_post_tool_exposes_outcome_unknown(

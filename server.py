@@ -4,7 +4,7 @@ import os
 import re
 import signal
 import sys
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from types import FrameType
 from typing import Final, Literal, NoReturn
@@ -114,7 +114,7 @@ ALWAYS_ON_TOOLSET_NAMES: frozenset[str] = frozenset(ALWAYS_ON)
 
 
 @asynccontextmanager
-async def app_lifespan(app: MCPServer[None]) -> AsyncIterator[None]:
+async def app_lifespan(app: MCPServer[None]) -> AsyncGenerator[None]:
     """Lifespan: installs a SIGTERM handler on Unix; on shutdown closes the HTTP client
     and stops the log listener."""
     original_handler = None
