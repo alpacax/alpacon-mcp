@@ -498,7 +498,16 @@ No approval request exists during the purpose demand, so a client must not treat
 approval: answer it with `state_command_purpose`. The window is the server's demand deadline, which `deadline_at` and `deadline_seconds` report.
 
 **Held for approval:** a `status: "pending_approval"` response with `category:
-"COMMAND_AWAITING_APPROVAL"` says in its `message` that a script already on the host can move to
+"COMMAND_AWAITING_APPROVAL"` means a person must decide. When the Alpacon server sends a
+top-level `hint`, `execute_command`, `execute_file`, `check_command_status` and
+`state_command_purpose` return it verbatim in both `hint` and `message`. A valid `next_step` of
+kind `wait_for_approval` accompanies the hint when supplied, with `request_id`, `status_path`,
+`expires_at`, `retry: false` and an optional `approval_url` and instructions in `next_step.hint`.
+Keep using `check_command_status` with the same `command_id`. Do not resubmit a waiting command.
+The server's hint can explain when sudo needs separate approval. Without a top-level hint,
+the response is unchanged.
+
+For a shell command, the `message` also says that a script already on the host can move to
 `execute_file` with `read_from_server: true`. When the server names the script the held line runs, the
 response also carries `execute_file_suggestion`: `{"tool": "execute_file", "arguments": {...}}` with
 `server_id`, `path`, `interpreter`, `args`, `read_from_server: true`, `workspace`, and `region`, plus

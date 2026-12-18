@@ -2,15 +2,15 @@
 
 from http import HTTPStatus
 from typing import Annotated
-from urllib.parse import urlsplit
 
-from pydantic import Field, HttpUrl
+from pydantic import Field
 
 from utils.api_call import http_call_response
 from utils.common import (
     COMMAND_PREAPPROVAL_HANDOFF,
     LEGACY_COMMAND_ACL_REVOKE,
     RefusalRendering,
+    approval_review_url,
     build_list_params,
     command_acl_revoke_handoff,
     empty_value_error,
@@ -74,31 +74,6 @@ _SERVICE_TOKEN_REFUSAL_HINTS = {
 }
 
 
-def _approval_review_url(value: object) -> str | None:
-    """Accept an absolute HTTPS link or an HTTP link to localhost."""
-    if (
-        not isinstance(value, str)
-        or '\\' in value
-        or any(char.isspace() or not char.isprintable() for char in value)
-    ):
-        return None
-    try:
-        parts = urlsplit(value)
-        HttpUrl(value)
-    except ValueError:
-        return None
-    if (
-        parts.hostname
-        and parts.username is None
-        and (
-            parts.scheme == 'https'
-            or (parts.scheme == 'http' and parts.hostname == 'localhost')
-        )
-    ):
-        return value
-    return None
-
-
 async def _acl_change_response(
     method: ApiMethod,
     *,
@@ -140,7 +115,7 @@ async def _acl_change_response(
         and isinstance(approval_id := body.get('approval_request_id'), str)
         and approval_id
     ):
-        review_url = _approval_review_url(body.get('review_url'))
+        review_url = approval_review_url(body.get('review_url'))
         response = pending_approval_response(
             'The ACL change is waiting for approval.',
             category='ACL_CHANGE_PENDING',

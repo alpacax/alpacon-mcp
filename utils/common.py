@@ -9,9 +9,9 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from typing import Literal, NamedTuple, TypeGuard, assert_never, get_args
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import HttpUrl, TypeAdapter, ValidationError
 
 from utils.error_handler import validate_region_format, validate_workspace_format
 from utils.logger import get_logger
@@ -674,6 +674,31 @@ def success_response(data: object = None, **kwargs: object) -> ToolResponse:
         response['data'] = data
     response.update(kwargs)
     return response
+
+
+def approval_review_url(value: object) -> str | None:
+    """Accept an absolute HTTPS link or an HTTP link to localhost."""
+    if (
+        not isinstance(value, str)
+        or '\\' in value
+        or any(char.isspace() or not char.isprintable() for char in value)
+    ):
+        return None
+    try:
+        parts = urlsplit(value)
+        HttpUrl(value)
+    except ValueError:
+        return None
+    if (
+        parts.hostname
+        and parts.username is None
+        and (
+            parts.scheme == 'https'
+            or (parts.scheme == 'http' and parts.hostname == 'localhost')
+        )
+    ):
+        return value
+    return None
 
 
 def pending_approval_response(
