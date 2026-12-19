@@ -277,8 +277,8 @@ class LedgerAuthorizer:
             'Call the tool again to get a new link.'
         )
         detail = body.get('error_description')
-        if error == 'access_denied':
-            message = auth0_denial_message(detail) or message
+        if error == 'access_denied' and (guidance := auth0_denial_message(detail)):
+            message = guidance
             detail = None
         return error_response(
             message,

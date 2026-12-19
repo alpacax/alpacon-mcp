@@ -67,7 +67,9 @@ async def oauth_callback(request: Request) -> Response:
     try:
         state = _restore_callback_state(request)
         if error == _ERROR_ACCESS_DENIED:
-            error_description = auth0_denial_message(error_description)
+            error_description = (
+                auth0_denial_message(error_description) or error_description
+            )
         # Before the error branch: an Auth0 refusal of the ledger leg (say, the
         # person left that organization) must not cost them the regular sign-in.
         if state.stage == _STAGE_LEDGER and state.ledger_org:

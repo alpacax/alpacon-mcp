@@ -67,6 +67,10 @@ OAUTH_ENV = {
 REPORT_ONLY = {'ALPACON_MCP_REDIRECT_URI_REPORT_ONLY': 'true'}
 
 _OTHER_DEVICES = 'You signed out other devices. Sign in again to approve this one.'
+_VERIFY_EMAIL_GUIDANCE = (
+    "Your email address isn't verified yet. Verify it, then sign in to "
+    'Alpacon again from your MCP client.'
+)
 AUTH0_DENIALS = [
     pytest.param(
         {'error_description': 'signed_out'},
@@ -82,7 +86,7 @@ AUTH0_DENIALS = [
     ),
     pytest.param(
         {'error_description': _OTHER_DEVICES + ' More'},
-        '',
+        None,
         id='other_devices_suffix',
     ),
     pytest.param(
@@ -93,19 +97,37 @@ AUTH0_DENIALS = [
         id='original_method',
     ),
     pytest.param(
-        {'error_description': 'Please verify your email address. a@example.com'},
-        "Your email address isn't verified yet. Verify it, then sign in to "
-        'Alpacon again from your MCP client.',
+        {'error_description': 'Please verify your email address.'},
+        _VERIFY_EMAIL_GUIDANCE,
         id='verify_email',
     ),
-    pytest.param({'error_description': 'signed_out later'}, '', id='signed_out_suffix'),
+    pytest.param(
+        {'error_description': 'Please verify your email address. a@example.com'},
+        _VERIFY_EMAIL_GUIDANCE,
+        id='verify_email_prefix',
+    ),
+    pytest.param(
+        {'error_description': 'Please verify your email address'},
+        None,
+        id='verify_email_missing_period',
+    ),
+    pytest.param({'error_description': 'Signed_out'}, None, id='case'),
+    pytest.param({'error_description': ' signed_out '}, None, id='whitespace'),
+    pytest.param(
+        {'error_description': 'signed_out later'}, None, id='signed_out_suffix'
+    ),
     pytest.param(
         {'error_description': 'Sign in with your original sign-in method. More'},
-        '',
+        None,
         id='original_method_suffix',
     ),
-    pytest.param({'error_description': 'User denied'}, '', id='with_description'),
-    pytest.param({}, '', id='without_description'),
+    pytest.param(
+        {'error_description': 'Sign in with your original sign-in method'},
+        None,
+        id='original_method_missing_period',
+    ),
+    pytest.param({'error_description': 'User denied'}, None, id='with_description'),
+    pytest.param({}, None, id='without_description'),
 ]
 
 # RFC 7636 appendix B's challenge—43 characters, so it clears the format check

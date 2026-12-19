@@ -6,8 +6,8 @@ _OTHER_DEVICES_SIGNED_OUT = (
 )
 
 
-def auth0_denial_message(description: object) -> str:
-    """Return only known guidance. An unrecognized denial uses the caller's default."""
+def auth0_denial_message(description: object) -> str | None:
+    """Return guidance for a known denial, or None to keep Auth0's description."""
     if description == _SIGNED_OUT:
         return (
             "You've been signed out. Sign in again in your browser, then sign in to "
@@ -31,4 +31,4 @@ def auth0_denial_message(description: object) -> str:
             "Your email address isn't verified yet. Verify it, then sign in to "
             'Alpacon again from your MCP client.'
         )
-    return ''
+    return None

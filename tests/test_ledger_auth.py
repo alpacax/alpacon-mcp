@@ -174,7 +174,7 @@ class TestDeviceAuthorization:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(('fields', 'message'), AUTH0_DENIALS)
-    async def test_device_denial_shows_only_sign_in_guidance(
+    async def test_device_denial_replaces_only_known_descriptions(
         self, authorizer, auth0, clock, fields, message
     ):
         auth0.side_effect = [
@@ -193,7 +193,7 @@ class TestDeviceAuthorization:
             'Call the tool again to get a new link.',
             'status_code': HTTPStatus.FORBIDDEN,
             'error_code': 'access_denied',
-            'detail': None,
+            'detail': None if message else fields.get('error_description'),
         }
 
     @pytest.mark.asyncio
@@ -395,6 +395,22 @@ class TestDeviceAuthorization:
         result = await authorizer.token_for(TARGET)
         assert isinstance(result, dict)
         assert result['status'] == AUTHORIZATION_REQUIRED
+
+    @pytest.mark.asyncio
+    async def test_device_code_refusal_keeps_its_description(self, authorizer, auth0):
+        auth0.return_value = (
+            HTTPStatus.FORBIDDEN,
+            {'error': 'access_denied', 'error_description': 'signed_out'},
+        )
+
+        result = await authorizer.token_for(TARGET)
+
+        assert isinstance(result, dict)
+        assert result['detail'] == 'signed_out'
+        assert result['message'] == (
+            'The sign-in service refused to start an authorization for the '
+            'command pre-approval ledger.'
+        )
 
     @pytest.mark.asyncio
     async def test_a_refused_start_is_an_error(self, authorizer, auth0, clock):

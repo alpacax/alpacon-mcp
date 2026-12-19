@@ -252,9 +252,9 @@ class TestOAuthCallback:
         assert response.status_code == HTTPStatus.BAD_REQUEST
         assert response.json()['error'] == 'invalid_request'
 
-    @pytest.mark.parametrize(('query', 'expected_description'), AUTH0_DENIALS)
+    @pytest.mark.parametrize(('query', 'guidance'), AUTH0_DENIALS)
     def test_callback_error_redirects_to_client(
-        self, oauth_app, query, expected_description, caplog
+        self, oauth_app, query, guidance, caplog
     ):
         composite = _make_composite_state('http://localhost:52048/callback', 'xyz')
         response = oauth_app.get(
@@ -266,10 +266,10 @@ class TestOAuthCallback:
         location = response.headers['location']
         assert parse_qs(urlparse(location).query, keep_blank_values=True) == {
             'error': ['access_denied'],
-            'error_description': [expected_description],
+            'error_description': [guidance or query.get('error_description', '')],
             'state': ['xyz'],
         }
-        if query:
+        if guidance:
             assert query['error_description'] not in caplog.text
 
     def test_callback_error_without_description_redirects_an_empty_description(
@@ -289,9 +289,9 @@ class TestOAuthCallback:
         )
         assert query['error_description'] == ['']
 
-    @pytest.mark.parametrize(('query', 'expected_description'), AUTH0_DENIALS)
+    @pytest.mark.parametrize(('query', 'guidance'), AUTH0_DENIALS)
     def test_callback_error_returns_json_without_redirect_uri(
-        self, oauth_app, query, expected_description
+        self, oauth_app, query, guidance
     ):
         """Auth0 errors without client redirect_uri fall back to JSON."""
         response = oauth_app.get(
@@ -301,7 +301,7 @@ class TestOAuthCallback:
         assert response.status_code == HTTPStatus.BAD_REQUEST
         assert response.json() == {
             'error': 'access_denied',
-            'error_description': expected_description,
+            'error_description': guidance or query.get('error_description', ''),
         }
 
     def test_callback_keeps_other_oauth_errors(self, oauth_app):
