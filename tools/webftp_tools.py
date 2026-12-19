@@ -245,6 +245,14 @@ def _download_stalled(
             return _download_failed(
                 reason or 'the host refused the download', file_id=file_id
             )
+        case TimedOut(status_scope_missing=True):
+            return error_response(
+                'Download timed out waiting for the transfer command. '
+                f'Call webftp_download_link(file_id="{file_id}", workspace="{workspace}", '
+                f'region="{region}") later to check completion and get the link.',
+                file_id=file_id,
+                code='download_timeout',
+            )
         case TimedOut():
             return error_response(
                 'Download timed out waiting for server. '
@@ -766,7 +774,7 @@ async def _wait_upload(
     description=(
         'Download a file or folder from a remote server. '
         'Waits for transfer success up to ALPACON_MCP_WEBFTP_DOWNLOAD_TIMEOUT seconds (default 60). '
-        'On download_timeout, use webftp_check_status with file_id. '
+        'On download_timeout, follow the returned instructions with the same file_id. '
         'Local mode saves to local_file_path. Hosted mode returns file_id. '
         'Use webftp_download_link with that ID to fetch a ready download. '
         'For folders, content is packaged as a ZIP archive. '
@@ -1097,7 +1105,7 @@ async def webftp_bulk_upload(
 
 
 @mcp_tool_handler(
-    description='Download multiple files or folders from a remote server as a single ZIP archive. In remote mode (ALPACON_MCP_AUTH_ENABLED=true) the MCP server cannot reach your local filesystem, so this returns error code remote_mode_unsupported; use webftp_download_file per file instead. When to use: downloading several files at once. Related: webftp_download_file (single file), webftp_bulk_upload (upload multiple), webftp_check_status (poll if still processing), work_session_create (create a Work Session). On timeout use webftp_check_status, then webftp_download_link with the same file_id.',
+    description='Download multiple files or folders from a remote server as a single ZIP archive. In remote mode (ALPACON_MCP_AUTH_ENABLED=true) the MCP server cannot reach your local filesystem, so this returns error code remote_mode_unsupported; use webftp_download_file per file instead. When to use: downloading several files at once. Related: webftp_download_file (single file), webftp_bulk_upload (upload multiple), webftp_check_status (poll if still processing), work_session_create (create a Work Session). On timeout follow the returned instructions with the same file_id.',
     annotations=ADDITIVE,
     meta={'anthropic/searchHint': 'bulk download multiple files zip archive batch'},
 )

@@ -246,7 +246,7 @@ webftp_download_file(
 )
 ```
 
-A folder arrives as a ZIP. Hosted callers omit `local_file_path` and receive a `file_id`. If either mode returns `download_timeout`, keep that ID and check for completion before requesting a link.
+A folder arrives as a ZIP. Hosted callers omit `local_file_path` and receive a `file_id`. If either mode returns `download_timeout`, keep that ID and follow the call in the message. With status access, check for completion before requesting a link.
 
 ```
 webftp_check_status(file_id="<id>", transfer_type="download", workspace="production")

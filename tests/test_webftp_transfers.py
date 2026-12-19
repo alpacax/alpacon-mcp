@@ -15,6 +15,7 @@ from server import mcp
 from tests.conftest import VALID_SERVER_ID, http_client_fixture
 from tools import webftp_tools as ftp
 from tools.audit_tools import list_webftp_logs
+from tools.command.host_file import FILE_CONTENT_MAX_BYTES
 from tools.command_tools import execute_file
 from tools.resources import build_resource_wrapper
 from tools.work_session_tools import work_session_timeline
@@ -224,6 +225,34 @@ async def test_download_integrity(
             assert result['download_id'] == FILE
         else:
             assert result['code'] == 'download_failed'
+
+
+@pytest.mark.parametrize(
+    'size,code',
+    [
+        (3, 'webftp_checksum_mismatch'),
+        (FILE_CONTENT_MAX_BYTES + 2, 'file_exec_content_too_large'),
+        (None, 'file_exec_content_too_large'),
+    ],
+)
+async def test_script_over_limit(wire_client, size, code):
+    def route(req):
+        if req.url.path.endswith('/status/'):
+            return httpx.Response(200, json={**_VERIFIED_ABC, 'size': size})
+        if req.url.path.endswith('/download-link/'):
+            return httpx.Response(200, json={**MINT, 'url': SIGNED})
+        if req.url.host == WORKSPACE:
+            return httpx.Response(201, json=BRIDGE)
+        return httpx.Response(200, content=b'x' * (FILE_CONTENT_MAX_BYTES + 2))
+
+    wire_client(route)
+    with patch('tools.command_tools._submit_file_execution') as submit:
+        result = await execute_file(**ARGS, path='/opt/script', read_from_server=True)
+    submit.assert_not_called()
+    assert result['error_code'] == code
+    if code == 'webftp_checksum_mismatch':
+        assert result['file_id'] == result['download_id'] == FILE
+        assert 'Re-run execute_file' in result['message']
 
 
 @pytest.mark.parametrize('verified', [True, False])
@@ -1016,8 +1045,11 @@ async def test_no_mint_without_completion(
     wire_client, case, tmp_path, fake_clock, monkeypatch
 ):
     monkeypatch.setattr(ftp, '_DOWNLOAD_TIMEOUT', 1)
+    ready = False
 
     def route(req):
+        if ready and req.url.path == BASE + 'download-link/':
+            return httpx.Response(200, json={**MINT, 'url': SIGNED})
         if req.url.path == BASE + 'status/':
             return httpx.Response(
                 403,
@@ -1026,6 +1058,8 @@ async def test_no_mint_without_completion(
                 else SCOPE_MISSING,
             )
         if req.url.path == COMMAND:
+            if ready:
+                return httpx.Response(200, json=COMPLETED)
             if case == 'hidden':
                 return httpx.Response(403, json=SCOPE_MISSING)
             if case == 'handled':
@@ -1056,6 +1090,16 @@ async def test_no_mint_without_completion(
     assert all(
         r.url.host == WORKSPACE and r.url.path != BASE + 'download-link/' for r in calls
     )
+    if case in ('timeout', 'handled'):
+        assert 'webftp_check_status' not in result['message']
+        assert (
+            f'webftp_download_link(file_id="{FILE}", workspace="ws", region="ap1")'
+            in result['message']
+        )
+        ready = True
+        resumed = await ftp.webftp_download_link(result['file_id'], 'ws')
+        assert resumed['download_url'] == SIGNED
+        assert [r.url.path for r in calls[-2:]] == [COMMAND, BASE + 'download-link/']
 
 
 @pytest.mark.parametrize('mode', ['download', 'upload', 'bulk_upload'])

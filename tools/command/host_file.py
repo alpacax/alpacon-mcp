@@ -255,14 +255,14 @@ async def _read_file_from_host(
     if isinstance(body, str):
         return _failed(body, download_id=download_id)
 
-    if len(body) > FILE_CONTENT_MAX_BYTES:
+    verifier = DownloadVerifier(transfer)
+    if len(body) > FILE_CONTENT_MAX_BYTES and not verifier.exceeds_size(len(body)):
         return error_response(
             f'{path} on the host is over the 64 KB (65536-byte) ceiling, so '
             'nothing was submitted. Split the script, or move bulk data out of '
             'the entrypoint into a file it reads.',
             error_code='file_exec_content_too_large',
         )
-    verifier = DownloadVerifier(transfer)
     verifier.update(body)
     if reason := verifier.mismatch(len(body), file_id=download_id, tool='execute_file'):
         return error_response(

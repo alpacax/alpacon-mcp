@@ -364,7 +364,7 @@ The upload fails if the directory does not exist or the transfer user cannot wri
 
 **An upload times out.** A single upload can still finish after the 60-second wait. Run the `webftp_check_status` call in the `upload_timeout` message before uploading again. A successful lookup reports `data.success` as null while pending, true when complete or false on failure.
 
-**Large folder downloads time out.** A folder arrives as a ZIP. On `download_timeout`, pass the returned `file_id` to `webftp_check_status` with `transfer_type="download"`. When `data.success` is true, call `webftp_download_link` with the same ID. For future transfers you can raise `ALPACON_MCP_WEBFTP_DOWNLOAD_TIMEOUT` (default 60 seconds).
+**Large folder downloads time out.** A folder arrives as a ZIP. On `download_timeout`, use the call in the message with the returned `file_id`. If it names `webftp_check_status`, wait for `data.success` to become true before calling `webftp_download_link`. If it names only `webftp_download_link`, that call checks completion for you. For future transfers you can raise `ALPACON_MCP_WEBFTP_DOWNLOAD_TIMEOUT` (default 60 seconds).
 
 **A link expires or the server refuses it.** Request a fresh link with `webftp_download_link` before `available_until`. Wait after HTTP 429. A link request that times out or returns HTTP 503 can be repeated. If a transfer creation reports `outcome_unknown`, check history first to avoid creating a duplicate.
 

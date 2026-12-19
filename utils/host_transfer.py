@@ -58,7 +58,7 @@ class Failed:
 
 @dataclass(frozen=True)
 class TimedOut:
-    pass
+    status_scope_missing: bool = False
 
 
 type Stalled = Refused | Failed | TimedOut
@@ -312,6 +312,8 @@ async def await_download_ready(
     )
     if isinstance(command, CommandHidden):
         return state
+    if isinstance(command, TimedOut):
+        return TimedOut(status_scope_missing=True)
     if command is not None:
         return command
     # The mint still checks readiness. Never use it as a poll.
