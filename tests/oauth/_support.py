@@ -67,6 +67,10 @@ OAUTH_ENV = {
 REPORT_ONLY = {'ALPACON_MCP_REDIRECT_URI_REPORT_ONLY': 'true'}
 
 _OTHER_DEVICES = 'You signed out other devices. Sign in again to approve this one.'
+_DELIVERY_FAILURE = (
+    'Please verify your email address. We could not send the verification email '
+    'just now, so please try again shortly.'
+)
 _VERIFY_EMAIL_GUIDANCE = (
     "Your email address isn't verified yet. Verify it, then sign in to "
     'Alpacon again from your MCP client.'
@@ -95,6 +99,17 @@ AUTH0_DENIALS = [
         'from your MCP client the way you first signed up, such as with Google '
         'or a password.',
         id='original_method',
+    ),
+    pytest.param(
+        {'error_description': _DELIVERY_FAILURE},
+        "We couldn't send the verification email. Sign in again from your MCP "
+        'client shortly.',
+        id='delivery_failure',
+    ),
+    pytest.param(
+        {'error_description': _DELIVERY_FAILURE + ' '},
+        _VERIFY_EMAIL_GUIDANCE,
+        id='delivery_failure_trailing_space',
     ),
     pytest.param(
         {'error_description': 'Please verify your email address.'},

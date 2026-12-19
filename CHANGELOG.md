@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The MCP server replaces Auth0's `access_denied` text with sign-in guidance for `signed_out`, `You signed out other devices. Sign in again to approve this one.`, `Sign in with your original sign-in method.` and descriptions starting with `Please verify your email address.`. For these four cases, the OAuth callback returns the guidance in `error_description`, and ledger device token polling returns it in `message` with `detail` set to `null`. All other descriptions pass through unchanged.
+- The MCP server replaces Auth0's `access_denied` text with guidance for `signed_out`, `You signed out other devices. Sign in again to approve this one.`, `Sign in with your original sign-in method.` and descriptions starting with `Please verify your email address.`, with separate retry advice when Auth0 reports that it couldn't send the email. For these matches, ledger device token polling returns guidance in `message` with `detail` set to `null`, and the OAuth callback uses `error_description` when it forwards a denial to the client. A denial during the optional ledger stage still lets regular sign-in continue without forwarding the error.
 
 ### Removed
 

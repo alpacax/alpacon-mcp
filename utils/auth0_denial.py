@@ -24,6 +24,14 @@ def auth0_denial_message(description: object) -> str | None:
             'from your MCP client the way you first signed up, such as with Google '
             'or a password.'
         )
+    if description == (
+        'Please verify your email address. We could not send the verification email '
+        'just now, so please try again shortly.'
+    ):
+        return (
+            "We couldn't send the verification email. Sign in again from your MCP "
+            'client shortly.'
+        )
     if isinstance(description, str) and description.startswith(
         'Please verify your email address.'
     ):
