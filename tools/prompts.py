@@ -70,8 +70,9 @@ here is judged in real time and recorded. Follow this discipline.
    scoped action):
    - Commands: `execute_command` (single host), `execute_file` (a script on the host,
      verified by digest), or `execute_command_multi_server` (fleet).
-   - File transfers: `webftp_download_file`. `webftp_upload_file` is local-mode only—in
-     remote/OAuth mode it returns `remote_mode_unsupported`.
+   - File transfers: `webftp_download_file`. In hosted mode use the returned `file_id` with
+     `webftp_download_link` when ready to fetch. Use `webftp_upload_content` for uploads there.
+     `webftp_upload_file` is local-mode only and returns `remote_mode_unsupported` in hosted mode.
 
 3. Expect risk verdicts. Each action is scored. You cannot self-approve (an agent has no
    presence/MFA). A HIGH-risk command is held: the result is `pending_approval`, so surface

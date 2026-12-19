@@ -10,6 +10,7 @@ from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pybase64
 import pytest
 
@@ -23,7 +24,6 @@ from tests.conftest import (
 from tools.webftp_tools import (
     _MAX_UPLOAD_CONTENT_BYTES,
     _STATUS_ERROR,
-    _aiter_file,
     _ensure_parent_dir,
     _LocalSaveError,
     _S3DownloadError,
@@ -38,6 +38,12 @@ from tools.webftp_tools import (
     webftp_upload_content,
     webftp_upload_file,
     webftp_uploads_list,
+)
+from utils.webftp_storage import (
+    DownloadVerifier,
+    StorageError,
+    UploadTarget,
+    put_object,
 )
 
 mock_http_client = http_client_fixture('tools.webftp_tools')
@@ -99,7 +105,9 @@ def upload_accepted(mock_http_client, mock_httpx):
         'upload_url': 'https://s3.example.com/put?sig=abc',
         'download_url': 'https://s3.example.com/get?sig=abc',
     }
-    mock_http_client.get.return_value = {}
+    mock_http_client.get.side_effect = lambda *, endpoint, **kw: (
+        _TRANSFER_DONE if endpoint.endswith('/status/') else {}
+    )
     put_resp = AsyncMock()
     put_resp.status_code = HTTPStatus.OK
     mock_httpx.put.return_value = put_resp
@@ -306,7 +314,10 @@ class TestWebFtpUploadFile:
                 mock_client.put = AsyncMock(return_value=mock_s3_response)
 
                 # Mock upload trigger response
-                mock_http_client.get.return_value = {'status': 'processed'}
+                mock_http_client.get.side_effect = [
+                    {'status': 'processed'},
+                    _TRANSFER_DONE,
+                ]
 
                 result = await webftp_upload_file(
                     server_id=VALID_SERVER_ID,
@@ -323,21 +334,23 @@ class TestWebFtpUploadFile:
                 assert result['local_file_path'] == '/local/test.txt'
                 assert result['remote_file_path'] == '/remote/test.txt'
                 assert result['file_size'] == len(file_content)
-                assert 'upload_url' in result
-                assert 'download_url' in result
+                assert 'upload_url' not in result
+                assert 'download_url' not in result
+                assert result['upload_id'] == 'upload-123'
 
                 # Verify API calls
                 mock_http_client.post.assert_called_once()
                 mock_client.put.assert_called_once_with(
                     'https://s3.amazonaws.com/bucket/presigned-url',
                     content=file_content,
+                    headers={},
                 )
-                mock_http_client.get.assert_called_once_with(
-                    region='ap1',
-                    workspace='testworkspace',
-                    endpoint='/api/webftp/uploads/upload-123/upload/',
-                    token='test-token',
-                )
+                assert [
+                    c.kwargs['endpoint'] for c in mock_http_client.get.await_args_list
+                ] == [
+                    '/api/webftp/uploads/upload-123/upload/',
+                    '/api/webftp/uploads/upload-123/status/',
+                ]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('upload_url', [None, ''])
@@ -436,12 +449,13 @@ class TestWebFtpDownloadFile:
     def _stream_writing(body=b'new bytes', log=None, seen=None):
         """Stand in for the S3 GET, writing ``body`` where the tool asks."""
 
-        async def _stream(url, path, *, timeout):
+        async def _stream(url, path, *, timeout, verifier):
             if log is not None:
                 log.append('GET ' + url)
             if seen is not None:
                 seen.update(timeout=timeout, mode=Path(path).stat().st_mode & 0o777)
             Path(path).write_bytes(body)
+            verifier.update(body)
             return len(body)
 
         return _stream
@@ -977,7 +991,7 @@ class TestWebFtpCheckStatus:
     ):
         mock_http_client.get.return_value = {
             'id': 'file-123',
-            'status': 'completed',
+            'success': True,
             'file_path': '/home/user/file.txt',
         }
 
@@ -1094,6 +1108,10 @@ class TestWebFtpCheckStatus:
 
 
 class TestWebFtpBulkUpload:
+    @pytest.fixture(autouse=True)
+    def _settled(self, mock_http_client):
+        mock_http_client.get.return_value = _TRANSFER_DONE
+
     @staticmethod
     def _patch_local_file_checks():
         """Patch path/access/stat checks so validation passes."""
@@ -1119,12 +1137,12 @@ class TestWebFtpBulkUpload:
         mock_http_client.post.side_effect = [self._bulk_create_response(3), None]
 
         is_file, os_access, os_stat = self._patch_local_file_checks()
-        with is_file, os_access, os_stat, patch('httpx.AsyncClient') as httpx_cls:
-            client = AsyncMock()
-            httpx_cls.return_value.__aenter__.return_value = client
-            ok = MagicMock(status_code=HTTPStatus.OK)
-            client.put = AsyncMock(return_value=ok)
-
+        with (
+            is_file,
+            os_access,
+            os_stat,
+            patch('tools.webftp_tools.put_object', return_value=100),
+        ):
             result = await webftp_bulk_upload(
                 server_id=VALID_SERVER_ID,
                 local_file_paths=['/local/a.txt', '/local/b.txt', '/local/c.txt'],
@@ -1156,11 +1174,12 @@ class TestWebFtpBulkUpload:
         ]
 
         is_file, os_access, os_stat = self._patch_local_file_checks()
-        with is_file, os_access, os_stat, patch('httpx.AsyncClient') as httpx_cls:
-            client = AsyncMock()
-            httpx_cls.return_value.__aenter__.return_value = client
-            client.put = AsyncMock(return_value=MagicMock(status_code=HTTPStatus.OK))
-
+        with (
+            is_file,
+            os_access,
+            os_stat,
+            patch('tools.webftp_tools.put_object', return_value=100),
+        ):
             result = await webftp_bulk_upload(
                 server_id=VALID_SERVER_ID,
                 local_file_paths=['/local/a.txt'],
@@ -1220,17 +1239,15 @@ class TestWebFtpBulkUpload:
         mock_http_client.post.side_effect = [self._bulk_create_response(3), None]
 
         is_file, os_access, os_stat = self._patch_local_file_checks()
-        with is_file, os_access, os_stat, patch('httpx.AsyncClient') as httpx_cls:
-            client = AsyncMock()
-            httpx_cls.return_value.__aenter__.return_value = client
-            client.put = AsyncMock(
-                side_effect=[
-                    MagicMock(status_code=HTTPStatus.OK),
-                    MagicMock(status_code=HTTPStatus.INTERNAL_SERVER_ERROR),
-                    MagicMock(status_code=HTTPStatus.OK),
-                ]
-            )
-
+        with (
+            is_file,
+            os_access,
+            os_stat,
+            patch(
+                'tools.webftp_tools.put_object',
+                side_effect=[100, StorageError('500'), 100],
+            ),
+        ):
             result = await webftp_bulk_upload(
                 server_id=VALID_SERVER_ID,
                 local_file_paths=['/local/a.txt', '/local/b.txt', '/local/c.txt'],
@@ -1334,7 +1351,7 @@ class TestWebFtpBulkUpload:
         data = result['data']
         assert data[1]['status'] == _STATUS_ERROR
         assert data[1]['file'] == 'b.txt'
-        assert 'boom' in data[1]['message']
+        assert data[1]['message'] == 'RuntimeError'
         assert result['successful_count'] == 2
         assert result['failed_count'] == 1
 
@@ -1396,8 +1413,14 @@ class TestWebFtpBulkUpload:
 
 
 class TestWebFtpBulkDownload:
+    @pytest.fixture(autouse=True)
+    def _settled(self, mock_http_client):
+        mock_http_client.get.return_value = _TRANSFER_DONE
+
     @pytest.mark.asyncio
-    async def test_bulk_download_success(self, mock_http_client, mock_token_manager):
+    async def test_bulk_download_success(
+        self, mock_http_client, mock_token_manager, tmp_path
+    ):
         """Successful streaming download returns size and metadata."""
 
         mock_http_client.post.return_value = {
@@ -1411,18 +1434,20 @@ class TestWebFtpBulkDownload:
             result = await webftp_bulk_download(
                 server_id=VALID_SERVER_ID,
                 remote_paths=['/remote/a.txt', '/remote/b.txt'],
-                local_file_path='/local/out.zip',
+                local_file_path=str(tmp_path / 'out.zip'),
                 workspace='ws',
             )
 
         assert result['status'] == 'success'
         assert result['file_size'] == 2048
-        assert result['local_file_path'] == '/local/out.zip'
+        assert result['local_file_path'] == str(tmp_path / 'out.zip')
         mock_stream.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_bulk_download_s3_error(self, mock_http_client, mock_token_manager):
-        """An _S3DownloadError is surfaced with download_url context."""
+    async def test_bulk_download_s3_error(
+        self, mock_http_client, mock_token_manager, tmp_path
+    ):
+        """Storage errors identify the transfer without returning a bearer URL."""
 
         mock_http_client.post.return_value = {
             'id': 'bulk-1',
@@ -1435,16 +1460,18 @@ class TestWebFtpBulkDownload:
             result = await webftp_bulk_download(
                 server_id=VALID_SERVER_ID,
                 remote_paths=['/remote/a.txt'],
-                local_file_path='/local/out.zip',
+                local_file_path=str(tmp_path / 'out.zip'),
                 workspace='ws',
             )
 
         assert result['status'] == _STATUS_ERROR
         assert 'Failed to download from S3' in result['message']
-        assert result['download_url'] == 'https://s3.example.com/zip'
+        assert 'download_url' not in result and result['file_id'] == 'bulk-1'
 
     @pytest.mark.asyncio
-    async def test_bulk_download_save_error(self, mock_http_client, mock_token_manager):
+    async def test_bulk_download_save_error(
+        self, mock_http_client, mock_token_manager, tmp_path
+    ):
         """A _LocalSaveError is surfaced separately from the S3 path."""
 
         mock_http_client.post.return_value = {
@@ -1458,7 +1485,7 @@ class TestWebFtpBulkDownload:
             result = await webftp_bulk_download(
                 server_id=VALID_SERVER_ID,
                 remote_paths=['/remote/a.txt'],
-                local_file_path='/local/out.zip',
+                local_file_path=str(tmp_path / 'out.zip'),
                 workspace='ws',
             )
 
@@ -1482,7 +1509,9 @@ class TestWebFtpBulkDownload:
             patch('tools.webftp_tools.open', MagicMock(), create=True),
         ):
             with pytest.raises(RuntimeError, match='mid-stream failure'):
-                await _save_stream(response, '/tmp/partial.zip')
+                await _save_stream(
+                    response, '/tmp/partial.zip', DownloadVerifier({'success': True})
+                )
 
             mock_unlink.assert_called_once_with('/tmp/partial.zip')
 
@@ -1619,9 +1648,8 @@ class TestUploadContent:
             )
 
         assert result['status'] == 'success'
-        spy.assert_called_once()
-        assert spy.call_args.args[0] is pybase64.b64decode
-        assert spy.call_args.kwargs == {'validate': True}
+        assert spy.call_args_list[0].args[0] is pybase64.b64decode
+        assert spy.call_args_list[0].kwargs == {'validate': True}
         assert mock_httpx.put.call_args.kwargs['content'] == file_bytes
 
     def test_pybase64_loads_its_c_extension(self):
@@ -1845,7 +1873,7 @@ class TestRemoteModeUnsupported:
 
 
 class TestRemoteModeDownload:
-    """Remote mode answers with the presigned URL only once the host has put the file."""
+    """Remote mode returns the ID. Only an explicit link request returns a URL."""
 
     @pytest.fixture(autouse=True)
     def _remote_mode(self, fake_clock):
@@ -1862,7 +1890,7 @@ class TestRemoteModeDownload:
         )
 
     @pytest.mark.asyncio
-    async def test_remote_download_returns_the_url_once_the_transfer_succeeds(
+    async def test_remote_download_returns_the_id_once_the_transfer_succeeds(
         self, mock_http_client, mock_token_manager
     ):
         mock_http_client.post.return_value = _DOWNLOAD_ROW
@@ -1876,7 +1904,8 @@ class TestRemoteModeDownload:
         result = await self._download()
 
         assert result['status'] == 'success'
-        assert result['download_url'] == _DOWNLOAD_URL
+        assert result['file_id'] == 'dl-abc'
+        assert _DOWNLOAD_URL not in str(result)
         assert calls == [
             '/api/events/commands/cmd-dl/',
             '/api/events/commands/cmd-dl/',
@@ -1900,9 +1929,10 @@ class TestRemoteModeDownload:
         assert result['status'] == 'error'
         assert result['code'] == 'download_timeout'
         assert result['file_id'] == 'dl-abc'
-        assert result['download_url'] == _DOWNLOAD_URL
+        assert result['file_id'] == 'dl-abc'
+        assert _DOWNLOAD_URL not in str(result)
         assert result['message'].endswith(
-            'Once it reports the download completed, fetch download_url.'
+            'Once ready, call webftp_download_link with the same file_id.'
         )
         assert calls == [
             '/api/events/commands/cmd-dl/',
@@ -1912,7 +1942,7 @@ class TestRemoteModeDownload:
         ]
 
     @pytest.mark.asyncio
-    async def test_remote_download_timing_out_on_the_command_still_hands_back_the_url(
+    async def test_remote_download_timing_out_on_the_command_still_hands_back_the_id(
         self, mock_http_client, mock_token_manager
     ):
         mock_http_client.post.return_value = _DOWNLOAD_ROW
@@ -1923,7 +1953,8 @@ class TestRemoteModeDownload:
 
         assert result['status'] == 'error'
         assert result['code'] == 'download_timeout'
-        assert result['download_url'] == _DOWNLOAD_URL
+        assert result['file_id'] == 'dl-abc'
+        assert _DOWNLOAD_URL not in str(result)
         assert mock_http_client.get.call_count == 3
 
     @pytest.mark.asyncio
@@ -1952,7 +1983,8 @@ class TestRemoteModeDownload:
             result = await self._download()
 
         assert result['status'] == 'success'
-        assert result['download_url'] == _DOWNLOAD_URL
+        assert result['file_id'] == 'dl-abc'
+        assert _DOWNLOAD_URL not in str(result)
         assert clock.now <= timeout
 
     @pytest.mark.asyncio
@@ -1969,7 +2001,8 @@ class TestRemoteModeDownload:
             result = await self._download()
 
         assert result['status'] == 'success'
-        assert result['download_url'] == _DOWNLOAD_URL
+        assert result['file_id'] == 'dl-abc'
+        assert _DOWNLOAD_URL not in str(result)
         assert calls == [
             '/api/events/commands/cmd-dl/',
             '/api/events/commands/cmd-dl/',
@@ -2027,7 +2060,8 @@ class TestRemoteModeDownload:
         result = await self._download()
 
         assert result['status'] == 'success'
-        assert result['download_url'] == _DOWNLOAD_URL
+        assert result['file_id'] == 'dl-abc'
+        assert _DOWNLOAD_URL not in str(result)
         assert calls == [
             '/api/events/commands/cmd-dl/',
             '/api/webftp/downloads/dl-abc/status/',
@@ -2080,32 +2114,43 @@ class TestRemoteModeDownload:
         mock_http_client.get.assert_not_called()
 
 
-class TestAiterFile:
+class TestSeekableUpload:
     @pytest.mark.asyncio
-    async def test_aiter_file_yields_chunks(self, tmp_path):
-        """Yields exact file contents in chunks bounded by chunk_size."""
-
+    async def test_file_put_has_a_length(self, tmp_path, monkeypatch):
         path = tmp_path / 'src.bin'
-        payload = b'x' * (1024 * 3 + 17)
+        payload = b'x' * 150000
         path.write_bytes(payload)
+        received = []
 
-        chunks = [c async for c in _aiter_file(str(path), chunk_size=1024)]
+        def route(self, req):
+            received.append((req.headers, req.read()))
+            return httpx.Response(200)
 
-        assert b''.join(chunks) == payload
-        assert all(len(c) <= 1024 for c in chunks)
+        monkeypatch.setattr(httpx.HTTPTransport, 'handle_request', route)
+        assert await put_object(
+            UploadTarget('https://store.example/object', None),
+            path,
+        ) == len(payload)
+        ((headers, body),) = received
+        assert body == payload
+        assert headers['content-length'] == str(len(payload))
+        assert 'transfer-encoding' not in headers
 
     @pytest.mark.asyncio
-    async def test_aiter_file_closes_handle(self):
-        """Closes the underlying file handle after iteration completes."""
-
-        fake_handle = MagicMock()
-        fake_handle.read.side_effect = [b'chunk1', b'']
-
-        with patch('tools.webftp_tools.open', return_value=fake_handle, create=True):
-            chunks = [c async for c in _aiter_file('/tmp/anything')]
-
-        assert chunks == [b'chunk1']
-        fake_handle.close.assert_called_once()
+    async def test_file_put_closes_handle(self, tmp_path):
+        path = tmp_path / 'src.bin'
+        path.write_bytes(b'abc')
+        source = path.open('rb')
+        with (
+            patch.object(Path, 'open', return_value=source),
+            patch('httpx.Client.put', return_value=httpx.Response(403)),
+        ):
+            with pytest.raises(StorageError):
+                await put_object(
+                    UploadTarget('https://store.example/object', None),
+                    path,
+                )
+        assert source.closed
 
 
 class TestEnsureParentDir:
@@ -2207,6 +2252,8 @@ class TestWebFtpUploadContentWithSession:
                 'name': 'hello.txt',
                 'path': '/home/user/hello.txt',
                 'allow_overwrite': True,
+                'declared_size': 11,
+                'expected_sha256': 'b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9',
                 'work_session': 'ws-uuid-abcd',
             },
         )
@@ -2238,6 +2285,8 @@ class TestWebFtpUploadContentWithSession:
                 'name': 'hello.txt',
                 'path': '/home/user/hello.txt',
                 'allow_overwrite': True,
+                'declared_size': 5,
+                'expected_sha256': '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824',
             },
         )
 
@@ -2313,7 +2362,7 @@ class TestNonObjectResponseBodies:
 
         with (
             patch.object(Path, 'read_bytes', return_value=b'data'),
-            patch('tools.webftp_tools._upload_bytes_to_s3') as mock_upload,
+            patch('tools.webftp_tools.put_bytes') as mock_upload,
         ):
             result = await webftp_upload_file(
                 server_id=VALID_SERVER_ID,
