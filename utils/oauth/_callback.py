@@ -8,6 +8,7 @@ import httpx
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
+from utils.auth0_denial import auth0_denial_message
 from utils.ledger_grant import LedgerGrant, seal_stage
 from utils.logger import escape_for_log
 from utils.oauth._http import (
@@ -65,6 +66,8 @@ async def oauth_callback(request: Request) -> Response:
     error_description = request.query_params.get('error_description', '')
     try:
         state = _restore_callback_state(request)
+        if error == _ERROR_ACCESS_DENIED:
+            error_description = auth0_denial_message(error_description)
         # Before the error branch: an Auth0 refusal of the ledger leg (say, the
         # person left that organization) must not cost them the regular sign-in.
         if state.stage == _STAGE_LEDGER and state.ledger_org:

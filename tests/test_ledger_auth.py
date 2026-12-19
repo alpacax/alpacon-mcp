@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
+from tests.oauth._support import AUTH0_DENIALS
 from utils import ledger_auth
 from utils.ledger_auth import (
     AUTHORIZATION_REQUIRED,
@@ -170,6 +171,30 @@ class TestDeviceAuthorization:
         clock.value += 5
         await authorizer.token_for(TARGET)
         assert auth0.await_count == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(('fields', 'message'), AUTH0_DENIALS)
+    async def test_device_denial_shows_only_sign_in_guidance(
+        self, authorizer, auth0, clock, fields, message
+    ):
+        auth0.side_effect = [
+            (HTTPStatus.OK, DEVICE_CODE_BODY),
+            (HTTPStatus.FORBIDDEN, {'error': 'access_denied', **fields}),
+        ]
+        await authorizer.token_for(TARGET)
+        clock.value += 5
+
+        result = await authorizer.token_for(TARGET)
+
+        assert result == {
+            'status': 'error',
+            'message': message
+            or 'Authorization for the command pre-approval ledger was not granted. '
+            'Call the tool again to get a new link.',
+            'status_code': HTTPStatus.FORBIDDEN,
+            'error_code': 'access_denied',
+            'detail': None,
+        }
 
     @pytest.mark.asyncio
     async def test_a_declined_authorization_is_an_error_and_the_next_call_restarts(

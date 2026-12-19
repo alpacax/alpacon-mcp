@@ -1,0 +1,26 @@
+"""Sign-in guidance shared by device authorization and the OAuth callback."""
+
+_SIGNED_OUT = 'signed_out'
+
+
+def auth0_denial_message(description: object) -> str:
+    """Return only known guidance. An unrecognized denial uses the caller's default."""
+    if description == _SIGNED_OUT:
+        return (
+            "You've been signed out. Sign in again in your browser, then sign in to "
+            'Alpacon again from your MCP client.'
+        )
+    if description == 'Sign in with your original sign-in method.':
+        return (
+            'This email is already used by another Alpacon account. Sign in again '
+            'from your MCP client the way you first signed up, such as with Google '
+            'or a password.'
+        )
+    if isinstance(description, str) and description.startswith(
+        'Please verify your email address.'
+    ):
+        return (
+            "Your email address isn't verified yet. Verify it, then sign in to "
+            'Alpacon again from your MCP client.'
+        )
+    return ''
