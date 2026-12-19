@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- When Auth0 denies sign-in because you were signed out, used a different sign-in method or need to verify your email, the MCP server explains how to sign in again. For `access_denied`, the ledger device flow returns guidance in `message` and sets `detail` to `null`, and the OAuth callback returns guidance in `error_description`. Other denials keep the generic ledger message or an empty OAuth description, so clients should use the error code to detect a denial.
+- When Auth0 denies sign-in because you were signed out, signed out other devices, used a different sign-in method or need to verify your email, the MCP server explains how to sign in again. For `access_denied`, the ledger device flow returns guidance in `message` and sets `detail` to `null`, and the OAuth callback returns guidance in `error_description`. Other denials keep the generic ledger message or an empty OAuth description, so clients should use the error code to detect a denial.
 
 ### Removed
 

@@ -1,6 +1,9 @@
 """Sign-in guidance shared by device authorization and the OAuth callback."""
 
 _SIGNED_OUT = 'signed_out'
+_OTHER_DEVICES_SIGNED_OUT = (
+    'You signed out other devices. Sign in again to approve this one.'
+)
 
 
 def auth0_denial_message(description: object) -> str:
@@ -9,6 +12,11 @@ def auth0_denial_message(description: object) -> str:
         return (
             "You've been signed out. Sign in again in your browser, then sign in to "
             'Alpacon again from your MCP client.'
+        )
+    if description == _OTHER_DEVICES_SIGNED_OUT:
+        return (
+            'You signed out other devices. Sign in again in your browser, then sign in '
+            'to Alpacon again from your MCP client.'
         )
     if description == 'Sign in with your original sign-in method.':
         return (

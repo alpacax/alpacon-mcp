@@ -66,12 +66,24 @@ OAUTH_ENV = {
 
 REPORT_ONLY = {'ALPACON_MCP_REDIRECT_URI_REPORT_ONLY': 'true'}
 
+_OTHER_DEVICES = 'You signed out other devices. Sign in again to approve this one.'
 AUTH0_DENIALS = [
     pytest.param(
         {'error_description': 'signed_out'},
         "You've been signed out. Sign in again in your browser, then sign in to "
         'Alpacon again from your MCP client.',
         id='signed_out',
+    ),
+    pytest.param(
+        {'error_description': _OTHER_DEVICES},
+        'You signed out other devices. Sign in again in your browser, then sign in '
+        'to Alpacon again from your MCP client.',
+        id='other_devices',
+    ),
+    pytest.param(
+        {'error_description': _OTHER_DEVICES + ' More'},
+        '',
+        id='other_devices_suffix',
     ),
     pytest.param(
         {'error_description': 'Sign in with your original sign-in method.'},
