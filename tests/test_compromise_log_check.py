@@ -122,7 +122,7 @@ def test_file_line_shows_only_what_precedes_the_request(shell: str, log: Path) -
 
 
 @pytest.mark.parametrize(
-    'body', [b'junk', gzip.compress((RESET + '\n').encode())[:-12]]
+    'body', [b'junk', gzip.compress((RESET + '\n').encode(), mtime=0)[:-12]]
 )
 def test_broken_archive_is_not_read_as_no_match(
     shell: str, log: Path, body: bytes
