@@ -1222,6 +1222,10 @@ The `command` and `path` a rule matches on must not be empty or whitespace-only.
 - `bulk_server_acl`: `workspace`, `action` (add or remove), `server_ids` (array), token id, `region` (`ap1` or `us1`, optional)
 - `list_file_acls` / `create_file_acl` (`path`, `action`) / `update_file_acl` / `delete_file_acl`
 
+On servers that provide rule hints, a `list_command_acls` row can include a read-only `syntax_hint` explaining why the server would refuse to save that pattern today. The stored rule may still match commands. A missing hint never means a command is allowed. Older servers omit hints.
+
+When `create_command_acl` or `update_command_acl` returns HTTP 400, check the optional `field_errors.command` array for the server's explanation. Each hinted entry carries `code` (`acl_command_unsupported_syntax` or `acl_command_not_allowed`), `message` and `syntax_hint`. Indexed errors keep their original `items.N.command` key, counting from zero. If the server sends no command hints, the result omits `field_errors`.
+
 For command and file ACLs, an empty `username` on an API token's rule matches only the system account whose name equals the token user's Alpacon username; on a service token's rule, which has no user, it allows any system account. `*` also allows any system account; a specific username restricts the rule to that account. On update, omitting `username` keeps its current value, while sending `""` restores that token-specific matching. An empty `groupname` allows any group.
 
 When Alpacon queues a service token's ACL create, update, or bulk add for approval, the tool returns `status: "pending_approval"` and `category: "ACL_CHANGE_PENDING"`. The result includes `approval_request_id`, `region`, `workspace`, IDs supplied by the caller, and `action` for a bulk add. `requires_human_approval` is `true` and `approvable_by_agent` is `false`. If Alpacon sends an HTTPS `review_url` or an HTTP link to `localhost`, the tool includes it in the result and in `next_action`.
@@ -1261,6 +1265,8 @@ The list tools send the workspace ID to the ledger. The ledger resolves an `entr
 - `disable_ledger_entry`: `workspace`, `entry_id`. For a service token entry, a Command ACL admin can re-enable it under Pre-approved commands on the token's page in the web console. Refused unless the entry belongs to `workspace`
 - `list_ledger_admins`: `workspace`, `page`, `page_size`, `region` (`ap1` or `us1`, optional)
 - `revoke_ledger_admin`: `workspace`, `admin_id`. The last admin of a workspace cannot be removed. Refused unless the admin grant belongs to `workspace`
+
+On a `list_ledger_entries` row, `syntax_hint` explains why the ledger would refuse to save the pattern today. A missing hint never means a command is allowed. Older servers omit hints.
 
 ---
 
