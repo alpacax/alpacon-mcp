@@ -69,11 +69,13 @@ _NOTE_CONTENT_DESCRIPTION = f'At most {NOTE_CONTENT_MAX_LENGTH} characters.'
 
 @mcp_tool_handler(
     description=(
-        'List servers in a workspace. Returns names, UUIDs, status, OS, connection info and tags. '
+        'List servers in a workspace. Returns names, UUIDs, status, OS, connection info '
+        'and tags as a key-value map ({} if untagged). '
         'Pass tags=["env:prod", "cloud:region:us1"] to require both conditions. '
         'The tool sends one comma-separated parameter, tag=env:prod,cloud:region:us1. '
-        'Keys may contain colons. For the key cloud:region, write cloud:region:us1. '
-        'This also matches the key cloud with value region:us1, so verify the returned tags. '
+        'Matching the key cloud:region with value us1 requires a server that supports colons in filter keys. '
+        'It also matches the key cloud with value region:us1. Older servers split at the first colon '
+        'and match only the latter. Check the returned tags for the exact key. '
         'Use this to discover available servers and obtain server IDs required by other tools. '
         'Results are paginated: compare the response `count` against the number of `results` '
         'and follow the `next` page number with the same filters to see every match. '
@@ -138,7 +140,7 @@ async def list_servers(
     description=(
         'Get detailed information about a specific server by its UUID. Returns hostname, IP address, OS, agent version, and online status. '
         'Read tags as a key-value map ({} if untagged). Keys may contain colons. '
-        'Use list_servers with tags=["cloud:region:us1"] to filter by tag. '
+        'Use list_servers with tags=["env:prod"] to filter by tag. '
         "Carries `offline_alert_enabled`, the server's own offline-alert toggle (see update_server). "
         'Use this when you need full details about a single server rather than the summary list. '
         'Related: list_servers (find server UUID first), get_server_overview (includes hardware and OS details).'

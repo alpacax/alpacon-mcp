@@ -178,7 +178,10 @@ class TestListServers:
         parameter, description = await published_rule('list_servers', 'tags')
 
         assert 'key:value' in parameter
+        assert 'tags as a key-value map ({} if untagged)' in description
         assert 'tag=env:prod,cloud:region:us1' in description
+        assert 'requires a server that supports colons in filter keys' in description
+        assert 'Older servers split at the first colon' in description
         assert 'key cloud with value region:us1' in description
 
     @pytest.mark.asyncio
