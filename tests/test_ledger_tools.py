@@ -465,6 +465,23 @@ class TestCapability:
 
 class TestEntries:
     @pytest.mark.asyncio
+    async def test_list_preserves_optional_syntax_hint(self, ledger):
+        client, _ = ledger
+        client.request.side_effect = None
+        client.request.return_value = {
+            'results': [
+                {'command_pattern': 'date && id', 'syntax_hint': 'Use one command.'},
+                {'command_pattern': 'date'},
+            ]
+        }
+
+        result = await list_ledger_entries(workspace='testworkspace', region='ap1')
+
+        marked, unmarked = result['data']['results']
+        assert marked['syntax_hint'] == 'Use one command.'
+        assert 'syntax_hint' not in unmarked
+
+    @pytest.mark.asyncio
     async def test_list_names_the_workspace_and_filters(self, ledger):
         client, _ = ledger
 
@@ -907,6 +924,13 @@ def test_published_ledger_tool_surface(transport: str, tmp_path: Path) -> None:
     )
     tools = json.loads(listing.stdout)
     names = {tool['name'] for tool in tools}
+    for name in ('list_command_acls', 'list_ledger_entries'):
+        description = next(
+            tool['description'] for tool in tools if tool['name'] == name
+        )
+        assert 'syntax_hint' in description
+        assert 'refuse to save' in description
+        assert 'never means the command is allowed' in description
     disable_description = next(
         tool['description'] for tool in tools if tool['name'] == 'disable_ledger_entry'
     )
