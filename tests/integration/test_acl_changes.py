@@ -73,6 +73,75 @@ def acl_write(request):
     return tool, arguments, list_tool
 
 
+@pytest.mark.parametrize(
+    ('tool', 'arguments'),
+    [
+        (create_command_acl, {'service_token_id': _SERVICE_TOKEN_ID}),
+        (update_command_acl, {'acl_id': _ACL_ID}),
+    ],
+)
+@pytest.mark.parametrize('with_hint', [True, False])
+async def test_command_acl_save_preserves_optional_syntax_hints(
+    tool, arguments, with_hint, patched_http_client, mock_token_for_integration
+):
+    entry = {'code': 'acl_command_not_allowed', 'message': 'Use one command.'}
+    if with_hint:
+        entry['syntax_hint'] = entry['message']
+
+    def handler(request):
+        return httpx.Response(
+            HTTPStatus.BAD_REQUEST,
+            json={'code': entry['code'], 'field_errors': {'command': [entry]}},
+        )
+
+    async with patched_http_client.set_handler(handler):
+        result = await tool(
+            workspace='testworkspace', region='ap1', command='date && id', **arguments
+        )
+
+    assert result['status'] == 'error'
+    assert result['error_code'] == entry['code']
+    if with_hint:
+        assert result['field_errors'] == {'command': [entry]}
+    else:
+        assert 'field_errors' not in result
+
+
+async def test_command_acl_save_keeps_only_hinted_command_errors(
+    patched_http_client, mock_token_for_integration
+):
+    entry = {
+        'code': 'acl_command_unsupported_syntax',
+        'message': 'Use a single line.',
+        'syntax_hint': 'Use a single line.',
+    }
+    fields = {
+        'items.0.command': [{'code': 'invalid', 'message': 'Invalid input.'}],
+        'items.1.command': [{**entry, 'extra': 'unrelated'}],
+        'items.2.command': [entry],
+        'username': [entry],
+    }
+
+    def handler(request):
+        return httpx.Response(
+            HTTPStatus.BAD_REQUEST,
+            json={'code': 'invalid_input', 'field_errors': fields},
+        )
+
+    async with patched_http_client.set_handler(handler):
+        result = await create_command_acl(
+            workspace='testworkspace',
+            region='ap1',
+            command='date\nid',
+            service_token_id=_SERVICE_TOKEN_ID,
+        )
+
+    assert result['field_errors'] == {
+        'items.1.command': [entry],
+        'items.2.command': [entry],
+    }
+
+
 async def test_queued_acl_write_reports_pending(
     acl_write, patched_http_client, mock_token_for_integration
 ):
