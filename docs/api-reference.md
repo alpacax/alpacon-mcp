@@ -69,15 +69,20 @@ When the client declared it renders MCP Apps (the `io.modelcontextprotocol/ui` e
 ## 🖥️ Server management tools
 
 ### `list_servers`
-List all servers in a region and workspace.
+List servers in a region and workspace. Omit `tags` to list all visible servers.
 
 **Parameters:**
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
 - `page` (integer, optional): Page number
 - `page_size` (integer, optional): Servers per page, up to 100; the server defaults to 15
+- `tags` (array of strings, optional): One or more `key:value` conditions. Every condition must match. Keep the same filters on subsequent pages.
 
-**Returns:** Array of server objects with ID, name, status, and metadata.
+For example, `tags=["env:prod", "cloud:region:us1"]` sends one comma-separated query parameter, `tag=env:prod,cloud:region:us1`. Supply each condition as a separate list item. The tool rejects an empty list, a missing key or separator, and commas within an item before sending a request. Use `empty:` for an empty value on a plain key. A condition with multiple colons cannot end in a colon.
+
+Keys can contain colons. For the key `cloud:region` and value `us1`, write `cloud:region:us1`. This requires an Alpacon server release that supports colons in filter keys. It tries every valid split, so the same condition also matches `{"cloud": "region:us1"}`. Check the returned tags if the exact key matters.
+
+**Returns:** A page of servers in `data.results` with `data.count`, `data.next` and `data.previous`. Each server includes its ID, name, status and a `tags` map such as `{"env": "prod", "cloud:region": "us1"}`. An untagged server has `"tags": {}`.
 
 ### `get_server`
 Get detailed information about a specific server.
@@ -87,7 +92,7 @@ Get detailed information about a specific server.
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
 
-**Returns:** Complete server information including hardware specs, status, and configuration.
+**Returns:** Complete server information in `data`, including hardware specs, status, configuration and the `data.tags` map. Keys can contain colons. A server without tags returns `"tags": {}`.
 
 ### `list_server_notes`
 List notes for a specific server.

@@ -25,6 +25,10 @@ _FORCE_DESCRIPTION = (
     'that live work down.'
 )
 _PAGE_SIZE_DESCRIPTION = 'Servers per page, up to 100; the server defaults to 15.'
+_TAGS_DESCRIPTION = (
+    'Supply one or more key:value strings, one per list item. All must match. '
+    'Use a nonempty key and no commas. A condition with multiple colons cannot end in a colon.'
+)
 _NOTE_PINNED_DESCRIPTION = (
     'A server holds at most three pinned notes; only the server can enforce that limit.'
 )
@@ -65,10 +69,14 @@ _NOTE_CONTENT_DESCRIPTION = f'At most {NOTE_CONTENT_MAX_LENGTH} characters.'
 
 @mcp_tool_handler(
     description=(
-        'List all servers in a workspace. Returns server names, UUIDs, status, OS, and connection info. '
+        'List servers in a workspace. Returns names, UUIDs, status, OS, connection info and tags. '
+        'Pass tags=["env:prod", "cloud:region:us1"] to require both conditions. '
+        'The tool sends one comma-separated parameter, tag=env:prod,cloud:region:us1. '
+        'Keys may contain colons. For the key cloud:region, write cloud:region:us1. '
+        'This also matches the key cloud with value region:us1, so verify the returned tags. '
         'Use this to discover available servers and obtain server IDs required by other tools. '
         'Results are paginated: compare the response `count` against the number of `results` '
-        'and follow the `next` page number to see every server. '
+        'and follow the `next` page number with the same filters to see every match. '
         'Related: get_server (single server details), get_server_overview (full system info).'
     ),
     annotations=READ_ONLY,
@@ -82,6 +90,7 @@ async def list_servers(
     region: str = '',
     page: int | None = None,
     page_size: Annotated[int | None, Field(description=_PAGE_SIZE_DESCRIPTION)] = None,
+    tags: Annotated[list[str] | None, Field(description=_TAGS_DESCRIPTION)] = None,
     **kwargs: str,
 ) -> ToolResponse:
     """Get list of servers.
@@ -91,6 +100,7 @@ async def list_servers(
         region: Region (ap1, us1). Auto-detected if not provided
         page: Page number for pagination (optional)
         page_size: Number of results per page, up to 100 (optional)
+        tags: Require every key:value condition on each page (optional)
 
     Returns:
         Server list response
@@ -99,6 +109,19 @@ async def list_servers(
     token = kwargs.get('token')
 
     params = build_list_params(page=page, page_size=page_size)
+    if tags is not None:
+        if not tags:
+            return format_validation_error('tags', tags, _TAGS_DESCRIPTION)
+        for condition in tags:
+            key, separator, value = condition.partition(':')
+            if (
+                not key.strip()
+                or not separator
+                or ',' in condition
+                or value.endswith(':')
+            ):
+                return format_validation_error('tags', condition, _TAGS_DESCRIPTION)
+        params['tag'] = ','.join(tags)
 
     return await http_call_response(
         http_client.get,
@@ -114,6 +137,8 @@ async def list_servers(
 @mcp_tool_handler(
     description=(
         'Get detailed information about a specific server by its UUID. Returns hostname, IP address, OS, agent version, and online status. '
+        'Read tags as a key-value map ({} if untagged). Keys may contain colons. '
+        'Use list_servers with tags=["cloud:region:us1"] to filter by tag. '
         "Carries `offline_alert_enabled`, the server's own offline-alert toggle (see update_server). "
         'Use this when you need full details about a single server rather than the summary list. '
         'Related: list_servers (find server UUID first), get_server_overview (includes hardware and OS details).'

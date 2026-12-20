@@ -53,7 +53,7 @@ def sample_server():
         'memory': 4096,
         'storage': 50,
         'created_at': '2024-01-01T00:00:00Z',
-        'tags': ['web', 'production'],
+        'tags': {'env': 'production', 'cloud:region': 'us-east-1'},
     }
 
 
@@ -71,7 +71,7 @@ def sample_servers_list():
                 'ip': '192.168.1.10',
                 'status': 'running',
                 'os': 'Ubuntu 20.04',
-                'tags': ['web', 'production'],
+                'tags': {'env': 'production', 'cloud:region': 'us-east-1'},
             },
             {
                 'id': SECOND_SERVER_ID,
@@ -79,7 +79,7 @@ def sample_servers_list():
                 'ip': '192.168.1.11',
                 'status': 'running',
                 'os': 'Ubuntu 20.04',
-                'tags': ['database', 'production'],
+                'tags': {},
             },
         ],
     }
@@ -121,6 +121,8 @@ class TestListServers:
         assert result['status'] == 'success'
         assert result['data'] == sample_servers_list
         assert len(result['data']['results']) == 2
+        assert result['data']['results'][0]['tags']['cloud:region'] == 'us-east-1'
+        assert result['data']['results'][1]['tags'] == {}
 
         mock_http_client.get.assert_called_once_with(
             region='ap1',
@@ -129,6 +131,55 @@ class TestListServers:
             token='test-token',
             params={},
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('tags', 'query'),
+        [
+            (['env:production'], 'env:production'),
+            (['empty:'], 'empty:'),
+            (
+                ['env:production', 'cloud:region:us-east-1'],
+                'env:production,cloud:region:us-east-1',
+            ),
+        ],
+    )
+    async def test_list_servers_sends_one_tag_parameter(
+        self, mock_http_client, mock_token_manager, tags, query
+    ):
+        mock_http_client.get.return_value = {'count': 0, 'results': []}
+
+        result = await list_servers(
+            workspace='testworkspace', tags=tags, page=2, page_size=10
+        )
+
+        assert result['status'] == 'success'
+        assert mock_http_client.get.call_args.kwargs['params'] == {
+            'tag': query,
+            'page': 2,
+            'page_size': 10,
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'tags', [[], ['env'], [':prod'], ['cloud:region:'], ['env:prod', 'team:a,b']]
+    )
+    async def test_list_servers_rejects_invalid_tags(
+        self, mock_http_client, mock_token_manager, tags
+    ):
+        result = await list_servers(workspace='testworkspace', tags=tags)
+
+        assert result['error_code'] == 'validation'
+        assert result['field'] == 'tags'
+        mock_http_client.get.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_list_servers_describes_tag_filter(self):
+        parameter, description = await published_rule('list_servers', 'tags')
+
+        assert 'key:value' in parameter
+        assert 'tag=env:prod,cloud:region:us1' in description
+        assert 'key cloud with value region:us1' in description
 
     @pytest.mark.asyncio
     async def test_list_servers_pagination(
@@ -307,6 +358,10 @@ class TestGetServer:
 
         assert result['status'] == 'success'
         assert result['data'] == sample_server
+        assert result['data']['tags'] == {
+            'env': 'production',
+            'cloud:region': 'us-east-1',
+        }
         assert result['server_id'] == SERVER_ID
 
         # Must address the server directly: the list endpoint ignores an 'id'
