@@ -664,9 +664,9 @@ async def _command_status_response(
     status = result.get('status')
     if status == 'stuck':
         message = (
-            'The agent has not reported this command for over 10 minutes; it may '
-            f'still finish. Check again later. {DO_NOT_RESUBMIT}: a resubmission '
-            'runs it again.'
+            'The agent has not reported a result in time; the command may still '
+            f'finish. Check again later. {DO_NOT_RESUBMIT}: a resubmission runs it '
+            'again.'
         )
     elif isinstance(status, str) and status in _COMMAND_IN_PROGRESS:
         message = f'Command still {status}; check again shortly.'

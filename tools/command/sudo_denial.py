@@ -67,6 +67,23 @@ _SUDO_DENIAL_HINTS: dict[str, str] = {
         'it with work_session_update(scopes=[...]), or open a session that has '
         'it. ' + WORK_SESSION_PURPOSE_APPROVAL_HINT
     ),
+    'WORK_SESSION_SERVER_NOT_ALLOWED': (
+        'sudo was denied: the Work Session does not include this server. Add it '
+        'with work_session_update(servers=[...]), listing every server the session '
+        'keeps, or open a session that has it. On an approved or active session the '
+        'change may need approval; re-run once it applies.'
+    ),
+    'WORK_SESSION_EXPIRED': (
+        'sudo was denied: the Work Session has expired, and an expired session '
+        'cannot be extended. Create a new one with work_session_create, get it '
+        'approved, then re-run there.'
+    ),
+    'WORK_SESSION_NOT_ACTIVE': (
+        'sudo was denied: the Work Session is not active. Check work_session_get: '
+        'if it has not started yet, wait until data.status is active, then re-run; '
+        'if it has ended, create a new one with work_session_create and get it '
+        'approved.'
+    ),
     'SUDO_SESSION_MISSING': (
         'sudo was denied: the server could not tie this sudo request back to '
         'the command that issued it, so no policy can be evaluated. This is an '

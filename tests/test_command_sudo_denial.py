@@ -15,6 +15,7 @@ from tools.command.sudo_denial import (
     _SETTLED_GRANT_HINTS,
     _SUDO_DENIAL_HINTS,
     _UNBOUND_GRANT_HINT,
+    _attach_sudo_denial,
     _sudo_denial_codes,
 )
 from tools.command_tools import (
@@ -114,6 +115,32 @@ class TestSudoDenialHint:
         assert 'even for an admin' in hint
         assert 'advisory' in hint
         assert 'title' in hint
+
+    @pytest.mark.parametrize(
+        ('code', 'tool'),
+        [
+            ('WORK_SESSION_SERVER_NOT_ALLOWED', 'work_session_update(servers='),
+            ('WORK_SESSION_EXPIRED', 'work_session_create'),
+            ('WORK_SESSION_NOT_ACTIVE', 'work_session_get'),
+        ],
+    )
+    def test_session_refusal_names_the_tool_and_files_no_approval(self, code, tool):
+        out: dict[str, JsonValue] = {
+            'result': f'Alpacon denied this sudo command ({code}).\n'
+        }
+        _attach_sudo_denial(out)
+        assert tool in str(out['sudo_hint'])
+        # No request exists for these, so a sudo_denial would have the agent wait.
+        assert 'sudo_denial' not in out
+
+    def test_server_hint_warns_that_the_list_is_replaced(self):
+        out = {
+            'result': 'Alpacon denied this sudo command '
+            '(WORK_SESSION_SERVER_NOT_ALLOWED).\n'
+        }
+        hint = self._hint(out)
+        assert hint is not None
+        assert 'every server the session keeps' in hint
 
     def test_workspace_sudo_with_mfa_disabled(self):
         out = {
