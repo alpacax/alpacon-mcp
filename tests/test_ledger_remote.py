@@ -568,19 +568,25 @@ class TestCallback:
             )
         self._assert_failure_staged(response)
 
-    def test_an_auth0_error_on_the_ledger_stage_still_signs_the_person_in(self, oauth):
+    @pytest.mark.parametrize(
+        'description', ['not a member of the organization', 'signed_out']
+    )
+    def test_an_auth0_error_on_the_ledger_stage_still_signs_the_person_in(
+        self, oauth, description
+    ):
         auth0 = _mock_auth0_response()
         with patch('utils.oauth._ledger.httpx.AsyncClient', return_value=auth0):
             response = oauth.get(
                 '/oauth/callback',
                 params={
                     'error': 'access_denied',
-                    'error_description': 'not a member of the organization',
+                    'error_description': description,
                     'state': _state(stage='ledger', ledger_org=WORKSPACE),
                 },
                 follow_redirects=False,
             )
         self._assert_failure_staged(response)
+        assert 'error_description' not in _query(response)
         auth0.post.assert_not_called()
 
     def test_mfa_stage_hands_over_to_the_ledger_stage(self, oauth):

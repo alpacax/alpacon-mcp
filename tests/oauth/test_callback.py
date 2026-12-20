@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from tests.oauth._support import (
+    AUTH0_DENIALS,
     DEVICE_ID,
     EVIL_REDIRECT_URI,
     LISTED_REDIRECT_URI,
@@ -251,22 +252,25 @@ class TestOAuthCallback:
         assert response.status_code == HTTPStatus.BAD_REQUEST
         assert response.json()['error'] == 'invalid_request'
 
-    def test_callback_error_redirects_to_client(self, oauth_app):
-        """Auth0 errors should be forwarded to the client's redirect_uri."""
+    @pytest.mark.parametrize(('query', 'guidance'), AUTH0_DENIALS)
+    def test_callback_error_redirects_to_client(
+        self, oauth_app, query, guidance, caplog
+    ):
         composite = _make_composite_state('http://localhost:52048/callback', 'xyz')
         response = oauth_app.get(
             _CALLBACK_PATH,
-            params={
-                'error': 'access_denied',
-                'error_description': 'User denied',
-                'state': composite,
-            },
+            params={'error': 'access_denied', 'state': composite, **query},
             follow_redirects=False,
         )
         assert response.status_code == HTTPStatus.FOUND
         location = response.headers['location']
-        assert 'error=access_denied' in location
-        assert 'state=xyz' in location
+        assert parse_qs(urlparse(location).query, keep_blank_values=True) == {
+            'error': ['access_denied'],
+            'error_description': [guidance or query.get('error_description', '')],
+            'state': ['xyz'],
+        }
+        if guidance:
+            assert query['error_description'] not in caplog.text
 
     def test_callback_error_without_description_redirects_an_empty_description(
         self, oauth_app
@@ -285,13 +289,9 @@ class TestOAuthCallback:
         )
         assert query['error_description'] == ['']
 
-    @pytest.mark.parametrize(
-        ('query', 'expected_description'),
-        [({'error_description': 'User denied'}, 'User denied'), ({}, '')],
-        ids=['with_description', 'without_description'],
-    )
+    @pytest.mark.parametrize(('query', 'guidance'), AUTH0_DENIALS)
     def test_callback_error_returns_json_without_redirect_uri(
-        self, oauth_app, query, expected_description
+        self, oauth_app, query, guidance
     ):
         """Auth0 errors without client redirect_uri fall back to JSON."""
         response = oauth_app.get(
@@ -301,8 +301,13 @@ class TestOAuthCallback:
         assert response.status_code == HTTPStatus.BAD_REQUEST
         assert response.json() == {
             'error': 'access_denied',
-            'error_description': expected_description,
+            'error_description': guidance or query.get('error_description', ''),
         }
+
+    def test_callback_keeps_other_oauth_errors(self, oauth_app):
+        query = {'error': 'invalid_request', 'error_description': 'signed_out'}
+        response = oauth_app.get(_CALLBACK_PATH, params=query)
+        assert response.json() == query
 
     def test_callback_rejects_opaque_state(self, oauth_app):
         """A state that is not one of ours is rejected, not echoed back."""
