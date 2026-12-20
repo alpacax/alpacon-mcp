@@ -133,6 +133,25 @@ class TestSudoDenialHint:
         # No request exists for these, so a sudo_denial would have the agent wait.
         assert 'sudo_denial' not in out
 
+    @pytest.mark.parametrize(
+        'code',
+        [
+            'WORK_SESSION_SERVER_NOT_ALLOWED',
+            'WORK_SESSION_EXPIRED',
+            'WORK_SESSION_NOT_ACTIVE',
+        ],
+    )
+    def test_session_refusal_beside_a_rejected_approval_advises_no_rerun(self, code):
+        out: dict[str, JsonValue] = {
+            'result': 'Alpacon denied this sudo command (SUDO_APPROVAL_REQUIRED).\n'
+            f'Alpacon denied this sudo command ({code}).\n',
+            'sudo_grant_status': 'rejected',
+        }
+        _attach_sudo_denial(out, command_id=VALID_SERVER_ID)
+        hint = str(out['sudo_hint']).lower()
+        assert 're-run' not in hint
+        assert 're-submit' not in hint
+
     def test_server_hint_warns_that_the_list_is_replaced(self):
         out = {
             'result': 'Alpacon denied this sudo command '
