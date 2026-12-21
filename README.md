@@ -81,6 +81,22 @@ Before running the setup, get your API token:
 5. **Configure ACL permissions** (important for command execution)
 6. Copy the token (starts with `alpat-...`)
 
+#### Personal API token or service token?
+
+- **Personal API token** (`alpat-`): acts as you, for work you do yourself through an MCP client. Command execution and REST file-transfer creation need an active, approved Work Session.
+- **Service token** (`alpst-`): acts as an application, for unattended automation such as an agent or a scheduled job that runs commands with no person present. Service tokens are issued for an application in the Alpacon web console; see [Service tokens](https://docs.alpacax.com/use/iam/applications/service-tokens/). The key goes in `token.json` or `ALPACON_MCP_<REGION>_<WORKSPACE>_TOKEN` the same way as a personal token, and its access rules are set on the service token's page.
+
+A service token works with these tools, within its scopes and access rules:
+
+- **Servers, system info, metrics, and events**: the read tools, such as `list_servers`, `get_system_info`, `get_cpu_usage`, and `list_events`
+- **Commands**: `execute_command`, `execute_file`, `execute_command_multi_server`, `state_command_purpose`, `check_command_status`, and `list_commands`. Commands run only as an account the application owns (its default account, or one assigned to it), never as another account or `root`. Leave `username` unset to use the default account, or name an assigned one
+- **File transfers**: `webftp_upload_file`, `webftp_upload_content`, `webftp_download_file`, `webftp_bulk_upload`, `webftp_bulk_download`, `webftp_uploads_list`, `webftp_downloads_list`, `webftp_sessions_list`, and `webftp_check_status`, as the same accounts
+- **Certificates**: the list and get tools
+- **IAM groups**: the list and get tools (`list_iam_groups`, `get_iam_group`, `list_iam_memberships`) and `create_iam_group`, `update_iam_group`, and `delete_iam_group`
+- **Alert rules**: `get_alert_rules`, `get_alert_rule_recipients`, `preview_alert_rule`, `create_alert_rule`, and the rule override tools, except on the core rule, without email or Slack destinations, and not as a default rule. `update_alert_rule` and `delete_alert_rule` work only on a rule that an admin made the application a maintainer of
+
+The rest is work for a person with their own credentials. Whatever its scopes, a service token cannot use Work Sessions or open a WebFTP session with `webftp_session_create`; manage approvals, sudo policies, command, server, or file ACLs, IAM users, applications, or members, API tokens, MFA, workspace security and access control settings, webhooks, or event subscriptions; change servers, their notes, registration tokens, or certificates; or read alerts, activity and server logs, or session analyses. The server refuses those calls or returns nothing.
+
 ### Connect to your MCP client
 
 After setup completes, add the configuration to your MCP client:
@@ -205,7 +221,7 @@ Do not add a root `plugin.json` (the Agent Plugins manifest) to the plugin: Code
 | | Hosted (remote MCP) | Local (`uvx alpacon-mcp`) |
 |---|---|---|
 | Setup | Add a URL, sign in via browser | Install + configure token |
-| Authentication | Browser OAuth (Auth0) | API token in `token.json`/env |
+| Authentication | Browser OAuth (Auth0) | Personal API token or service token in `token.json`/env |
 | Region/workspace | Resolved from login; named in prompt | Configured per token |
 | Maintenance | None (managed) | Self-managed upgrades |
 | Best for | Quick start, most users | Air-gapped/custom deployments, self-hosting |
@@ -303,6 +319,12 @@ echo '{
 **Environment Variables**:
 ```bash
 export ALPACON_MCP_AP1_PRODUCTION_TOKEN="alpat-ABC123xyz789..."
+uvx alpacon-mcp
+```
+
+For unattended automation, set the same variable to a service token key:
+```bash
+export ALPACON_MCP_AP1_PRODUCTION_TOKEN="alpst-ABC123xyz789..."
 uvx alpacon-mcp
 ```
 
