@@ -91,7 +91,7 @@ For unattended automation, use a service token instead:
 
 #### Personal API token or service token?
 
-- **Personal API token** (`alpat-`): acts as you, for work you do yourself through an MCP client. Command execution and REST file-transfer creation need an active, approved Work Session.
+- **Personal API token** (`alpat-`): acts as you, for work you do yourself through an MCP client. A new personal API token cannot hold command-execution or file-transfer scopes; an older one that holds them needs an active, approved Work Session for command execution and REST file-transfer creation.
 - **Service token** (`alpst-`): acts as an application, for unattended automation such as an agent or a scheduled job that runs commands with no person present. The key goes in `token.json` or `ALPACON_MCP_<REGION>_<WORKSPACE>_TOKEN` the same way as a personal token.
 
 A service token works with these tools, within its scopes and access rules:
