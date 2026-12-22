@@ -1000,7 +1000,7 @@ Update an existing user profile.
 - `email` (string, optional): New email address
 - `first_name` (string, optional): New first name
 - `last_name` (string, optional): New last name
-- `is_active` (boolean, optional): New active status
+- `is_active` (boolean, optional): New active status. Alpacon 2.48.0 or later needs the web console to reactivate a user: setting `true` on an inactive user returns HTTP 403 (`auth_session_principal_required`) for MCP credentials and personal API tokens.
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 
 **Note:** Only provided fields will be updated. Omitted fields remain unchanged. Group membership is changed through `add_iam_member`/`remove_iam_member`, not here.
