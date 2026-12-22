@@ -23,6 +23,8 @@ from utils.types import JsonValue, QueryParams, RequestBody
 
 SNAPSHOT = Path(__file__).with_name('contract') / 'alpacon_openapi_snapshot.json'
 TRANSFER_URL = 'https://presigned.example.test/file'
+DOWNLOAD_PATH = f'/api/webftp/downloads/{VALID_SERVER_ID}/'
+DOWNLOAD_LINK_PATH = f'{DOWNLOAD_PATH}download-link/'
 LEDGER_HOST = 'ledger.example.test'
 # '-' names the caller's own workspace or user, 'token-install' the registration guide.
 PATH_VALUES = {VALID_SERVER_ID, '-', 'token-install'}
@@ -552,11 +554,18 @@ def canned_response(tool, method, path, params) -> JsonValue:
             },
         }
     if path.startswith('/api/webftp/'):
-        if method == 'POST':
+        if path == DOWNLOAD_LINK_PATH:
+            return {
+                'url': TRANSFER_URL,
+                'link_expires_at': '2026-09-01T00:05:00Z',
+                'available_until': '2026-09-01T01:00:00Z',
+            }
+        if method == 'POST' or path == DOWNLOAD_PATH:
             transfer: dict[str, JsonValue] = {
                 'id': VALID_SERVER_ID,
                 'upload_url': TRANSFER_URL,
                 'download_url': TRANSFER_URL,
+                'download_link_path': DOWNLOAD_LINK_PATH,
                 'command': VALID_SERVER_ID,
             }
             return [transfer] if tool == 'webftp_bulk_upload' else transfer
@@ -609,14 +618,23 @@ async def test_registered_tools_conform_to_the_tenant_request_contract(
     mismatches: set[tuple[Mismatch, str]] = set()
     execution_errors = []
 
-    async def presigned_request(self, request):
+    def presigned_response(request):
         assert str(request.url) == TRANSFER_URL, (
             f'Unexpected direct HTTP request: {request.url}'
         )
         return httpx.Response(200, content=b'sample')
 
+    async def presigned_request(self, request):
+        return presigned_response(request)
+
     monkeypatch.setattr(
         httpx.AsyncHTTPTransport, 'handle_async_request', presigned_request
+    )
+    # Bulk uploads stream each file through a synchronous client.
+    monkeypatch.setattr(
+        httpx.HTTPTransport,
+        'handle_request',
+        lambda self, request: presigned_response(request),
     )
     covered = set()
     requests: list[Request] = []
