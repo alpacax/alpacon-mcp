@@ -887,9 +887,9 @@ DEFAULT_REFUSAL_RENDERING = RefusalRendering()
 LEGACY_REFUSAL_RENDERING = RefusalRendering(read_outcome=False)
 
 
-def _command_rule_errors(fields: JsonValue) -> dict[str, list[dict[str, str]]]:
+def _command_rule_errors(fields: JsonValue) -> dict[str, JsonValue]:
     """Other validation errors may echo submitted values."""
-    errors: dict[str, list[dict[str, str]]] = {}
+    errors: dict[str, JsonValue] = {}
     if not isinstance(fields, dict):
         return errors
     for path, entries in fields.items():
@@ -897,6 +897,7 @@ def _command_rule_errors(fields: JsonValue) -> dict[str, list[dict[str, str]]]:
             r'(?:items\.[0-9]+\.)?command', path
         ):
             continue
+        hinted: list[JsonValue] = []
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
@@ -909,9 +910,9 @@ def _command_rule_errors(fields: JsonValue) -> dict[str, list[dict[str, str]]]:
                 and hint
                 and isinstance(message, str)
             ):
-                errors.setdefault(path, []).append(
-                    {'code': code, 'message': message, 'syntax_hint': hint}
-                )
+                hinted.append({'code': code, 'message': message, 'syntax_hint': hint})
+        if hinted:
+            errors[path] = hinted
     return errors
 
 

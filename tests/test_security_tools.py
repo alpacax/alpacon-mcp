@@ -6,7 +6,7 @@ import pytest
 
 from server import mcp
 from tests.conftest import HTTP_ERROR_ENVELOPE, http_client_fixture
-from tests.json_assertions import json_string
+from tests.json_assertions import json_array, json_object, json_string
 from tools.security_tools import (
     bulk_server_acl,
     create_command_acl,
@@ -61,7 +61,8 @@ class TestListCommandAcls:
 
         result = await list_command_acls(workspace='testworkspace', region='ap1')
 
-        marked, unmarked = result['data']['results']
+        rows = json_array(json_object(result['data'])['results'])
+        marked, unmarked = map(json_object, rows)
         assert marked['syntax_hint'] == 'Use one command.'
         assert 'syntax_hint' not in unmarked
 

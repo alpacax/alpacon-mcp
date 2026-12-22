@@ -76,7 +76,7 @@ async def _current_work_session(
 
 
 def _lead_next_action(
-    response: MutableMapping[str, JsonValue], unread: str | None
+    response: ToolResponse | dict[str, JsonValue], unread: str | None
 ) -> None:
     """Open next_action with why the session could not be read, when it could not."""
     if unread:

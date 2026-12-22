@@ -976,19 +976,22 @@ class TestRealStack:
 
         assert [i for i in created if i not in json.dumps(result)] == []
         assert result['status'] == 'mfa_required'
-        assert 'never the whole call' in result['message']
-        entries = result['partial_result']['deploy_shell_results']
-        assert entries[SERVER_B]['status'] == 'success'
-        assert entries[SERVER_B]['command_id'] == f'cmd-{SERVER_B}'
-        assert entries[SERVER_B]['work_session_status'] is None
-        assert 'fresh MFA' in entries[SERVER_B]['next_action']
+        assert 'never the whole call' in json_string(result['message'])
+        partial = json_object(result['partial_result'])
+        entries = json_object(partial['deploy_shell_results'])
+        paused = json_object(entries[SERVER_B])
+        last = json_object(entries[SERVER_C])
+        assert paused['status'] == 'success'
+        assert paused['command_id'] == f'cmd-{SERVER_B}'
+        assert paused['work_session_status'] is None
+        assert 'fresh MFA' in json_string(paused['next_action'])
         if parallel:
-            assert entries[SERVER_C]['command_id'] == f'cmd-{SERVER_C}'
+            assert last['command_id'] == f'cmd-{SERVER_C}'
         else:
             # Refused before it was sent: the one part a retry may send.
             assert f'cmd-{SERVER_C}' not in created
-            assert entries[SERVER_C]['status'] == 'mfa_required'
-            assert 'command_id' not in entries[SERVER_C]
+            assert last['status'] == 'mfa_required'
+            assert 'command_id' not in last
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('parallel', [False, True], ids=['sequential', 'parallel'])
@@ -1007,16 +1010,18 @@ class TestRealStack:
                 work_session_id=SESSION,
             )
 
-        entries = result['deploy_shell_results']
+        entries = json_object(result['deploy_shell_results'])
+        paused = json_object(entries[SERVER_B])
         assert [
-            entries[s].get('command_id') for s in (SERVER_A, SERVER_B, SERVER_C)
+            json_object(entries[s]).get('command_id')
+            for s in (SERVER_A, SERVER_B, SERVER_C)
         ] == [
             f'cmd-{SERVER_A}',
             f'cmd-{SERVER_B}',
             f'cmd-{SERVER_C}',
         ]
-        assert entries[SERVER_B]['work_session_status'] is None
-        assert due in entries[SERVER_B]['next_action']
+        assert paused['work_session_status'] is None
+        assert due in json_string(paused['next_action'])
         # Any entry here would replace the response with a re-auth challenge.
         assert remote == {}
 

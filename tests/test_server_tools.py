@@ -10,7 +10,7 @@ from tests.conftest import (
     http_client_fixture,
     published_rule,
 )
-from tests.json_assertions import json_container, json_object, json_string
+from tests.json_assertions import json_array, json_container, json_object, json_string
 from tools.server_tools import (
     create_registration_token,
     create_server_note,
@@ -121,7 +121,7 @@ class TestListServers:
 
         assert result['status'] == 'success'
         assert result['data'] == sample_servers_list
-        servers = json_container(json_object(result['data'])['results'])
+        servers = json_array(json_object(result['data'])['results'])
         assert len(servers) == 2
         assert (
             json_object(json_object(servers[0])['tags'])['cloud:region'] == 'us-east-1'
@@ -367,7 +367,7 @@ class TestGetServer:
 
         assert result['status'] == 'success'
         assert result['data'] == sample_server
-        assert result['data']['tags'] == {
+        assert json_object(result['data'])['tags'] == {
             'env': 'production',
             'cloud:region': 'us-east-1',
         }

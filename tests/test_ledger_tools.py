@@ -14,7 +14,7 @@ import pytest
 
 import server
 from tests.conftest import http_client_fixture
-from tests.json_assertions import json_string
+from tests.json_assertions import json_array, json_object, json_string
 from tools import resources as res
 from tools.ledger_tools import (
     disable_ledger_entry,
@@ -490,7 +490,8 @@ class TestEntries:
 
         result = await list_ledger_entries(workspace='testworkspace', region='ap1')
 
-        marked, unmarked = result['data']['results']
+        rows = json_array(json_object(result['data'])['results'])
+        marked, unmarked = map(json_object, rows)
         assert marked['syntax_hint'] == 'Use one command.'
         assert 'syntax_hint' not in unmarked
 
