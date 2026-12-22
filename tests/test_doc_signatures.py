@@ -2,7 +2,7 @@ import ast
 import json
 import re
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
@@ -15,6 +15,8 @@ from server import ALL_TOOL_MODULES, ALWAYS_ON_MODULES, TOOLS_PACKAGE, mcp
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = 'docs/api-reference.md'
 EXAMPLES = 'docs/examples.md'
+# Inline calls here name tools or prompts; contributor docs also name helpers.
+USER_DOCS = ('README.md', 'docs/', 'plugins/')
 NAME = r'[a-z_][a-z_0-9]*'
 CODE_NAME = rf'`({NAME})`'
 HEADING = re.compile(r'^(#{1,6})\s+(.+)')
@@ -212,7 +214,10 @@ def reference_findings(markdown: str, signatures: dict[str, Signature]) -> list[
 
 
 def call_findings(
-    path: str, markdown: str, signatures: dict[str, Signature]
+    path: str,
+    markdown: str,
+    signatures: dict[str, Signature],
+    prompts: Collection[str] = (),
 ) -> list[str]:
     findings: list[str] = []
     tool_heading = ''
@@ -234,13 +239,19 @@ def call_findings(
                     f'{prefix}.{parameter}: required parameter missing from example'
                 )
 
-    def check_python(text: str, line: int, *, standalone: bool = False) -> None:
+    def check_python(
+        text: str, line: int, *, standalone: bool = False, tools_only: bool = False
+    ) -> None:
         try:
             tree = ast.parse(text)
         except SyntaxError as error:
             for match in CALL_START.finditer(text):
                 name = MCP_TOOL_PREFIX.sub('', match[1])
-                if name in signatures or name != match[1]:
+                if (
+                    name in signatures
+                    or name != match[1]
+                    or (tools_only and name not in prompts)
+                ):
                     number = line + text.count('\n', 0, match.start())
                     findings.append(
                         f'{path}:{number}: {name}: cannot parse tool call ({error.msg})'
@@ -268,6 +279,7 @@ def call_findings(
                 name in signatures
                 or name != raw_name
                 or (call_only_block and node in bare_calls and '_' in name)
+                or (tools_only and node in bare_calls and name not in prompts)
             ):
                 continue
             number = line + node.lineno - 1
@@ -293,7 +305,7 @@ def call_findings(
                 parameter_example = True
             for inline in INLINE_CODE.findall(content):
                 if CALL_START.match(inline):
-                    check_python(inline, number)
+                    check_python(inline, number, tools_only=path.startswith(USER_DOCS))
         elif language == 'json' or RPC_CALL.search(content):
             context = tool_heading if parameter_example else ''
             looks_like_rpc = bool(RPC_CALL.search(content))
@@ -370,12 +382,13 @@ async def test_markdown_tool_calls_match_published_parameters(signatures):
         text=True,
     ).split('\0')
 
+    prompts = {prompt.name for prompt in await mcp.list_prompts()}
     findings = [
         finding
         for path in sorted(set(paths) - {''})
         if (ROOT / path).is_file()
         for finding in call_findings(
-            path, (ROOT / path).read_text(encoding='utf-8'), signatures
+            path, (ROOT / path).read_text(encoding='utf-8'), signatures, prompts
         )
     ]
 
@@ -481,7 +494,7 @@ def test_brace_alternation_in_resource_uris_is_outside_the_tool_contract():
         """)
     schema = {'inspect_host': {'server_id': True}}
 
-    findings = call_findings(REFERENCE, markdown, schema)
+    findings = call_findings(REFERENCE, markdown, schema, {'incident_response'})
 
     assert findings == []
 
@@ -507,6 +520,32 @@ def test_inline_and_fenced_calls_in_numbered_workflow_steps_are_checked():
         'docs/examples.md:5: inspect_host.retired: example names a parameter outside the schema',
         'docs/examples.md:5: inspect_host.workspace: required parameter missing from example',
     ]
+
+
+@pytest.mark.parametrize(
+    'call, problem',
+    [
+        ('inspect_hots(workspace)', 'example tool is not registered'),
+        (
+            'inspect_hots(name="ci", workspace)',
+            'cannot parse tool call (positional argument follows keyword argument)',
+        ),
+    ],
+)
+def test_inline_call_to_an_unregistered_name_fails_in_user_docs(call, problem):
+    schema = {'inspect_host': {'workspace': True}}
+
+    findings = call_findings(EXAMPLES, f'1. `{call}`', schema)
+
+    assert findings == [f'docs/examples.md:1: inspect_hots: {problem}']
+
+
+def test_inline_call_to_a_helper_in_contributor_docs_is_not_a_tool_example():
+    schema = {'inspect_host': {'workspace': True}}
+
+    findings = call_findings('AGENTS.md', 'Call `validate_file_path()`.', schema)
+
+    assert findings == []
 
 
 def test_inline_tool_call_in_numbered_plugin_instructions_is_checked():

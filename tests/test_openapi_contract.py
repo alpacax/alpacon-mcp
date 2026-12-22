@@ -12,6 +12,7 @@ import httpx
 import pytest
 from mcp.types import CallToolResult, Tool
 
+from scripts import refresh_openapi_snapshot
 from scripts.refresh_openapi_snapshot import body_options, reduce_paths
 from server import TOOLS_PACKAGE, _modules_to_load, mcp
 from tests.conftest import VALID_SERVER_ID, work_session_body
@@ -852,3 +853,38 @@ def test_snapshot_keeps_only_selected_operations_with_json_bodies_and_required_q
             }
         }
     }
+
+
+def test_contract_reports_an_empty_json_body_for_an_operation_without_json():
+    contract = Contract({'/api/items/': {'POST': {'body': []}}}, {'item'})
+
+    findings = list(
+        contract.compare('sample', Request('POST', '/api/items/', None, {}))
+    )
+
+    assert findings == [
+        ('sample', 'POST', '/api/items/', 'media_type', 'application/json')
+    ]
+
+
+def test_refresh_keeps_the_snapshot_when_the_server_schema_is_empty(
+    monkeypatch, tmp_path, capsys
+):
+    snapshot = tmp_path / 'snapshot.json'
+    original = '{"paths": {"/api/items/": {"GET": {}}}}'
+    snapshot.write_text(original, encoding='utf-8')
+    (tmp_path / 'manage.py').touch()
+
+    def write_empty_schema(command, **kwargs):
+        Path(command[-1]).write_text('paths: {}', encoding='utf-8')
+
+    monkeypatch.setattr(refresh_openapi_snapshot, 'SNAPSHOT', snapshot)
+    monkeypatch.setattr('subprocess.run', write_empty_schema)
+    monkeypatch.setattr('sys.argv', ['refresh', str(tmp_path), '--commit', 'a' * 40])
+
+    with pytest.raises(SystemExit) as exit_info:
+        refresh_openapi_snapshot.main()
+
+    assert exit_info.value.code == 2
+    assert 'none of the snapshot operations' in capsys.readouterr().err
+    assert snapshot.read_text(encoding='utf-8') == original

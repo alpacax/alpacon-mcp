@@ -64,6 +64,8 @@ class Contract:
 
         options = operation.get('body', [])
         data = request.json_data
+        if data is not None and 'body' in operation and not options:
+            yield tool, request.method, path, 'media_type', 'application/json'
         if data is not None and not isinstance(data, dict):
             yield tool, request.method, path, 'body_shape', type(data).__name__
         keys = set(data) if isinstance(data, dict) else set()

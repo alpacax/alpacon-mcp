@@ -228,6 +228,9 @@ def main() -> None:
     selection = snapshot_operations(json.loads(SNAPSHOT.read_text(encoding='utf-8')))
     selection.update(args.add)
     paths = reduce_paths(document, selection)
+    if not paths:
+        # Writing it would also erase the operation list the next refresh starts from.
+        parser.error('The server schema has none of the snapshot operations')
     missing = selection - snapshot_operations({'paths': paths})
     if unknown := missing & set(args.add):
         parser.error(f'Operations not in the server schema: {sorted(unknown)}')
