@@ -9,6 +9,7 @@ from pydantic import Field, HttpUrl
 from utils.api_call import http_call_response
 from utils.common import (
     COMMAND_PREAPPROVAL_HANDOFF,
+    COMMAND_RULE_SYNTAX_NOTE,
     LEGACY_COMMAND_ACL_REVOKE,
     RefusalRendering,
     build_list_params,
@@ -116,6 +117,7 @@ async def _acl_change_response(
     id_context = exclude_none(acl_id=acl_id, action=action)
     response = await http_call_response(
         method,
+        RefusalRendering(command_acl_save=endpoint.startswith(_API_COMMAND_ACL)),
         region=region,
         workspace=workspace,
         endpoint=endpoint,
@@ -218,6 +220,7 @@ _COMMAND_ACL_LIST_NOTE = _command_acl_list_note(serves_ledger_tools())
 
 @mcp_tool_handler(
     description='List command ACL rules that control which commands can be executed. When to use: checking command execution permissions or debugging 403 errors from execute_command. Related: create_command_acl (add rules on the workspace server), list_server_acls (server access rules), list_file_acls (file access rules).'
+    + COMMAND_RULE_SYNTAX_NOTE
     + _COMMAND_ACL_LIST_NOTE,
     annotations=READ_ONLY,
     meta={'anthropic/searchHint': 'command acl permission rules security'},
