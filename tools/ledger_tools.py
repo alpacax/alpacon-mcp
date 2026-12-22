@@ -10,6 +10,7 @@ from mcp.server.auth.middleware.auth_context import get_access_token
 
 from utils import request_signal
 from utils.common import (
+    COMMAND_RULE_SYNTAX_NOTE,
     LEGACY_REFUSAL_RENDERING,
     build_list_params,
     error_response,
@@ -453,7 +454,7 @@ async def get_ledger_capability(
         "List the workspace's active command pre-approvals (Pre-approved "
         'commands) on the command pre-approval ledger. Requires a Command ACL '
         'admin. Related: get_ledger_capability, '
-        'revoke_ledger_entry, disable_ledger_entry.'
+        'revoke_ledger_entry, disable_ledger_entry.' + COMMAND_RULE_SYNTAX_NOTE
     ),
     annotations=READ_ONLY,
     meta={'anthropic/searchHint': 'pre-approved commands ledger list entries acl'},

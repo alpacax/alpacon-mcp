@@ -48,6 +48,23 @@ async def test_username_schema_distinguishes_api_and_service_tokens(tool_name):
 
 class TestListCommandAcls:
     @pytest.mark.asyncio
+    async def test_list_preserves_optional_syntax_hint(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.get.return_value = {
+            'results': [
+                {'command': 'date && id', 'syntax_hint': 'Use one command.'},
+                {'command': 'date'},
+            ]
+        }
+
+        result = await list_command_acls(workspace='testworkspace', region='ap1')
+
+        marked, unmarked = result['data']['results']
+        assert marked['syntax_hint'] == 'Use one command.'
+        assert 'syntax_hint' not in unmarked
+
+    @pytest.mark.asyncio
     async def test_list_no_filter(self, mock_http_client, mock_token_manager):
         mock_http_client.get.return_value = {'results': [], 'count': 0}
 

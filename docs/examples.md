@@ -71,22 +71,27 @@ Personal API tokens, MCP OAuth and browser callers use an active, approved Work 
 > *"I need to restart nginx on web-01."*
 
 ```
-1. work_session_create(
-       workspace="production",
-       scopes=["command"],
-       servers=["7e3984de-49ab-4cc6-bcdf-21fbd35858b8"],
-       expires_at="2026-08-06T05:00:00Z",
-       title="Restart nginx on web-01",
-       description="Service unresponsive since 03:10 UTC",
-   )
-2. → status="pending_approval"  → a human approves in the web console or Slack
-3. work_session_get(session_id, workspace)  → status="active"
-4. execute_command(server_id, command="systemctl restart nginx",
-                   workspace="production", work_session_id=session_id)
-5. work_session_close(session_id, workspace)
+work_session_create(
+    workspace="production",
+    scopes=["command"],
+    servers=["7e3984de-49ab-4cc6-bcdf-21fbd35858b8"],
+    expires_at="2026-08-06T05:00:00Z",
+    title="Restart nginx on web-01",
+    description="Service unresponsive since 03:10 UTC",
+)
+# While pending, a person or a workspace rule admits the session.
+work_session_get(session_id=session_id, workspace="production")
+# Proceed once the session is active.
+execute_command(
+    server_id=server_id,
+    command="systemctl restart nginx",
+    workspace="production",
+    work_session_id=session_id,
+)
+work_session_close(session_id=session_id, workspace="production")
 ```
 
-The create result's `next_action` names `work_session_update` and this session's ID: if more servers are needed mid-task, widen this session with the full server list instead of creating another one. No command or file transfer runs while the session is pending: a person approves it, or a workspace rule opens it after its risk rating, and `admission_state` says which one it waits for.
+The create result's `next_action` names `work_session_update` and this session's ID: if more servers are needed mid-task, widen this session with the full server list instead of creating another one. Carry `session_id` forward from the create result and use the same `server_id` you scoped the session to. No command or file transfer runs while the session is pending: a person approves it, or a workspace rule opens it after its risk rating, and `admission_state` says which one it waits for.
 
 Ask for the narrowest scope that does the job: `command`, `webftp`, `tunnel`, and `sudo` are the scopes an agent may request. A session scoped to one server and one purpose is approved faster and audits cleanly.
 
@@ -297,7 +302,7 @@ Restrict who hears about it: `update_alert_rule(rule_id="<uuid>", workspace="pro
 
 Tune a threshold before saving it: `preview_alert_rule(workspace="production", servers=["<uuid>"], target="cpu-usage", threshold=80, duration_s=300)` replays that rule over the last 24 hours and reports each episode it would have raised, `summary.would_interrupt` (how many would have reached someone by email or Slack), and the recipient counts. For a saved rule, `preview_alert_rule(workspace="production", rule_id="<uuid>", threshold=90, window_s=604800)` tries a new threshold over its own servers and overrides for the full seven days. Nothing is stored either way.
 
-One host runs hotter than the fleet: `create_rule_override(server_id="<uuid>", rule_id="<uuid>", workspace="production", threshold=95)` replaces the threshold for that server alone, leaving `recovery_threshold` and `duration_s` at the rule's own value; `create_rule_override(..., enabled=False)` exempts the server from the rule entirely. `list_rule_overrides(workspace, server_id="<uuid>")` shows what a host currently departs from.
+One host runs hotter than the fleet: `create_rule_override(server_id="<uuid>", rule_id="<uuid>", workspace="production", threshold=95)` replaces the threshold for that server alone, leaving `recovery_threshold` and `duration_s` at the rule's own value; `create_rule_override(server_id="<uuid>", rule_id="<uuid>", workspace="production", enabled=False)` exempts the server from the rule entirely. `list_rule_overrides(workspace, server_id="<uuid>")` shows what a host currently departs from.
 
 ---
 
@@ -313,8 +318,8 @@ There is no writable `groups` field on a user—membership is its own record, wh
 
 ### A service account for CI
 
-1. `create_iam_application(name="ci-deploy", workspace, service_type=...)`
-2. `assign_application_system_users(app_id, system_user_ids=[...], workspace)` to bind the OS-level accounts it runs as
+1. `create_iam_application(workspace, name="ci-deploy", service_type=...)`
+2. `assign_application_system_users(app_id, workspace, system_user_ids=[...])` to bind the OS-level accounts it runs as
 
 ### Scope a token to exactly what it needs
 

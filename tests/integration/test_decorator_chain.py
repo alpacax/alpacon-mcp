@@ -1085,6 +1085,7 @@ class TestPublishedSchema:
             'region',
             'page',
             'page_size',
+            'tags',
         }
         assert schemas['list_servers']['required'] == ['workspace']
         # kwargs was the only required field list_workspaces had, so the whole
