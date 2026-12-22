@@ -1,0 +1,433 @@
+{
+  "document": "tenant (alpacon.urls)",
+  "environment": {
+    "ACCOUNT_CONNECTED": "true",
+    "ALPACON_ENV": "local",
+    "ALPACON_SECRET_KEY": "schema-gen",
+    "ALPACON_SKIP_INDEX_INIT": "true",
+    "AUTH0_ENABLED": "true",
+    "DEPLOYMENT": "cloud",
+    "EGRESS": "open",
+    "IDP": "auth0"
+  },
+  "server_commit": "8e86a4ebe7f806cd0db83efdb64bdd95b4b87767",
+  "paths": {
+    "/api/alerts/": {
+      "GET": {"query": {"properties": ["acknowledged", "added_at__gte", "added_at__lte", "alert_type", "dismissed", "ordering", "page", "page_size", "resolved", "rule", "search", "server", "server_name", "severity"], "required": []}}
+    },
+    "/api/alerts/{id}/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/alerts/{id}/acknowledge/": {
+      "POST": {"body": [{"properties": ["action_type"], "required": ["action_type"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/approvals/approvals/": {
+      "GET": {"query": {"properties": ["decidable_by", "end", "include", "ordering", "origin", "page", "page_size", "request_channel", "request_type", "requester_kind", "requester_type", "risk_level", "search", "start", "status", "status_exclude", "work_session"], "required": []}}
+    },
+    "/api/approvals/approvals/{id}/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/audit/activity/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/audit/activity/{id}/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/auth/env/": {
+      "GET": {"query": {"properties": ["client"], "required": ["client"]}}
+    },
+    "/api/auth/tokens/": {
+      "GET": {"query": {"properties": ["enabled", "name", "ordering", "page", "page_size", "search"], "required": []}},
+      "POST": {"body": [{"properties": ["enabled", "expires_at", "name", "presets", "scopes"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/auth/tokens/presets/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/auth/tokens/scopes/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/auth/tokens/{id}/": {
+      "DELETE": {"query": {"properties": [], "required": []}},
+      "GET": {"query": {"properties": [], "required": []}},
+      "PATCH": {"body": [{"properties": ["enabled", "expires_at", "name", "scopes"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/auth/tokens/{id}/duplicate/": {
+      "POST": {"body": [{"properties": ["enabled", "expires_at", "name", "scopes"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/auth/tokens/{id}/rotate/": {
+      "POST": {"body": [{"properties": ["enabled", "expires_at", "name", "scopes"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/auth0/mfa/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/auth0/mfa/completion/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/cert/authorities/": {
+      "GET": {"query": {"properties": ["ordering", "page", "page_size", "search", "status"], "required": []}},
+      "POST": {"body": [{"properties": ["agent", "default_valid_days", "domain", "install", "key_algorithm", "key_size", "max_valid_days", "name", "organization", "root_valid_days"], "required": ["agent", "domain", "name", "organization"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/cert/authorities/{id}/": {
+      "DELETE": {"query": {"properties": [], "required": []}},
+      "GET": {"query": {"properties": [], "required": []}},
+      "PATCH": {"body": [{"properties": ["default_valid_days", "expires_at", "max_valid_days"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/cert/certificates/": {
+      "GET": {"query": {"properties": ["csr__authority__id", "ordering", "page", "page_size", "search", "status"], "required": []}}
+    },
+    "/api/cert/certificates/{id}/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/cert/revoke-requests/": {
+      "GET": {"query": {"properties": ["certificate", "ordering", "page", "page_size", "reason", "requested_by", "search", "status"], "required": []}},
+      "POST": {"body": [{"properties": ["certificate", "reason", "requested_reason"], "required": ["certificate"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/cert/revoke-requests/{id}/": {
+      "DELETE": {"query": {"properties": [], "required": []}},
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/cert/revoke-requests/{id}/approve/": {
+      "POST": {"query": {"properties": [], "required": []}}
+    },
+    "/api/cert/revoke-requests/{id}/deny/": {
+      "POST": {"query": {"properties": [], "required": []}}
+    },
+    "/api/cert/revoke-requests/{id}/retry/": {
+      "POST": {"body": [{"properties": ["reason", "requested_reason"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/cert/sign-requests/": {
+      "GET": {"query": {"properties": ["authority", "ordering", "page", "page_size", "requested_by", "search", "status"], "required": []}},
+      "POST": {"body": [{"properties": ["domain_list", "ip_list", "valid_days"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/cert/sign-requests/{id}/": {
+      "DELETE": {"query": {"properties": [], "required": []}},
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/cert/sign-requests/{id}/approve/": {
+      "POST": {"query": {"properties": [], "required": []}}
+    },
+    "/api/cert/sign-requests/{id}/deny/": {
+      "POST": {"query": {"properties": [], "required": []}}
+    },
+    "/api/cert/sign-requests/{id}/retry/": {
+      "POST": {"body": [{"properties": ["valid_days"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/events/commands/": {
+      "GET": {"query": {"properties": ["added_at__gte", "added_at__lt", "agent_command", "api_token", "application", "credential_deleted", "credential_exposure_acknowledged", "declared_agent", "denial_cause", "id__in", "is_scheduled", "ordering", "override_reason", "page", "page_size", "refused", "request_channel", "requested_by", "requested_by_isnull", "risk_level", "search", "server", "service_token", "shell", "status", "verification_status", "work_session"], "required": []}},
+      "POST": {"body": [{"properties": ["credential_exposure_acknowledged", "data", "env", "file", "groupname", "line", "purpose", "purpose_demand_supported", "run_after", "scheduled_at", "server", "servers", "username", "work_session"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/events/commands/{id}/": {
+      "GET": {"query": {"properties": ["decision_timeline", "receipt_before"], "required": []}}
+    },
+    "/api/events/commands/{id}/purpose/": {
+      "POST": {"body": [{"properties": ["purpose"], "required": ["purpose"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/events/events/": {
+      "GET": {"query": {"properties": ["ordering", "page", "page_size", "reporter", "search", "server"], "required": []}}
+    },
+    "/api/events/events/{id}/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/events/subscriptions/": {
+      "GET": {"query": {"properties": ["channel", "event_type", "ordering", "page", "page_size", "search", "target_id"], "required": []}},
+      "POST": {"body": [{"properties": ["channel", "event_type", "target_id"], "required": ["channel", "event_type"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/events/subscriptions/{id}/": {
+      "DELETE": {"query": {"properties": [], "required": []}}
+    },
+    "/api/history/logs/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/history/session-analyses/": {
+      "GET": {"query": {"properties": ["end", "ended_at__gte", "ended_at__lt", "ordering", "page", "page_size", "parent_work_session", "requester_type", "risk_score", "search", "server", "start", "status", "technique_id", "user", "work_session"], "required": []}}
+    },
+    "/api/history/session-analyses/{id}/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/history/webftp-logs/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/iam/applications/": {
+      "GET": {"query": {"properties": ["name", "ordering", "page", "page_size", "search", "service_type"], "required": []}},
+      "POST": {"body": [{"properties": ["auto_provisioning", "description", "home_directory", "name", "provisioning_enabled", "service_type", "shell", "uid", "username"], "required": ["name"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/iam/applications/{id}/": {
+      "DELETE": {"query": {"properties": [], "required": []}},
+      "GET": {"query": {"properties": [], "required": []}},
+      "PATCH": {"body": [{"properties": ["auto_provisioning", "description", "home_directory", "name", "provisioning_enabled", "service_type", "shell", "uid", "username"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/iam/applications/{id}/system-users/": {
+      "POST": {"body": [{"properties": ["system_user_ids"], "required": ["system_user_ids"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/iam/applications/{id}/system-users/unassign/": {
+      "POST": {"body": [{"properties": ["system_user_ids"], "required": ["system_user_ids"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/iam/groups/": {
+      "GET": {"query": {"properties": ["exclude_member", "has_members", "is_ldap_group", "local_access_entry_scope", "member", "name", "ordering", "page", "page_size", "search"], "required": []}},
+      "POST": {"body": [{"properties": ["description", "display_name", "is_ldap_group", "name", "servers", "tags"], "required": ["display_name", "name"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/iam/groups/{id}/": {
+      "DELETE": {"query": {"properties": [], "required": []}},
+      "GET": {"query": {"properties": [], "required": []}},
+      "PATCH": {"body": [{"properties": ["description", "display_name", "is_ldap_group", "servers", "tags"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/iam/memberships/": {
+      "GET": {"query": {"properties": ["group", "ordering", "page", "page_size", "role", "search", "user"], "required": []}},
+      "POST": {"body": [{"properties": ["group", "role", "user"], "required": ["group", "user"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/iam/memberships/{id}/": {
+      "DELETE": {"query": {"properties": [], "required": []}}
+    },
+    "/api/iam/users/": {
+      "GET": {"query": {"properties": ["added_at", "added_at__gt", "added_at__gte", "added_at__lt", "added_at__lte", "exclude_group", "inactive", "is_active", "is_ldap_user", "is_staff", "is_superuser", "ordering", "page", "page_size", "search", "shell", "superuser_role", "username", "username__icontains"], "required": []}},
+      "POST": {"body": [{"properties": ["description", "email", "first_name", "is_active", "is_ldap_user", "is_staff", "is_superuser", "last_name", "phone", "shell", "tags", "username"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/iam/users/{id}/": {
+      "DELETE": {"query": {"properties": ["archive_home"], "required": []}},
+      "GET": {"query": {"properties": [], "required": []}},
+      "PATCH": {"body": [{"properties": ["description", "first_name", "is_active", "is_ldap_user", "last_name", "phone", "shell", "tags"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/metrics/alert-rules/": {
+      "GET": {"query": {"properties": ["device", "exclude_server", "is_default", "name", "operator", "ordering", "page", "page_size", "search", "server", "severity", "target", "threshold"], "required": []}},
+      "POST": {"body": [{"properties": ["device", "duration_s", "is_default", "name", "no_data_after_s", "notify_email", "notify_slack_channel", "operator", "recovery_threshold", "severity", "target", "threshold"], "required": ["name", "target", "threshold"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/metrics/alert-rules/preview/": {
+      "POST": {"body": [{"properties": ["rule", "rule_id", "servers", "window_s"], "required": ["rule"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/metrics/alert-rules/{id}/": {
+      "DELETE": {"query": {"properties": [], "required": []}},
+      "PATCH": {"body": [{"properties": ["device", "duration_s", "is_default", "name", "no_data_after_s", "notify_email", "notify_slack_channel", "operator", "recovery_threshold", "severity", "target", "threshold"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/metrics/alert-rules/{id}/recipients/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/metrics/latest/": {
+      "GET": {"query": {"properties": ["agent_upgrade_available", "alert_grade", "commissioned", "coverage", "coverage_reason", "editor_enabled", "enabled", "exclude_group", "exclude_service_token", "exclude_token", "firewall_managed_by_alpacon", "groups", "has_rules", "is_connected", "maintained_by_me", "manageable", "name", "ordering", "os", "page", "page_size", "recently_accessed", "rules", "search", "severity", "starred", "state", "status_code", "sudo_policy_unenforced", "tag", "tunnel_enabled", "version", "work_session"], "required": []}}
+    },
+    "/api/metrics/realtime/cpu/": {
+      "GET": {"query": {"properties": ["end", "ordering", "search", "server", "start"], "required": []}}
+    },
+    "/api/metrics/realtime/cpu/top/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/metrics/realtime/disk-io/": {
+      "GET": {"query": {"properties": ["device", "disk", "end", "ordering", "search", "server", "start"], "required": []}}
+    },
+    "/api/metrics/realtime/disk-io/device/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/metrics/realtime/disk-io/top/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/metrics/realtime/disk-usage/": {
+      "GET": {"query": {"properties": ["device", "end", "ordering", "partition", "search", "server", "start"], "required": []}}
+    },
+    "/api/metrics/realtime/disk-usage/device/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/metrics/realtime/memory/": {
+      "GET": {"query": {"properties": ["end", "ordering", "search", "server", "start"], "required": []}}
+    },
+    "/api/metrics/realtime/memory/top/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/metrics/realtime/traffic/": {
+      "GET": {"query": {"properties": ["end", "interface", "ordering", "search", "server", "start"], "required": []}}
+    },
+    "/api/metrics/realtime/traffic/top/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/metrics/rule-overrides/": {
+      "GET": {"query": {"properties": ["enabled", "ordering", "page", "page_size", "rule", "search", "server"], "required": []}},
+      "POST": {"body": [{"properties": ["duration_s", "enabled", "recovery_threshold", "rule", "server", "threshold"], "required": ["rule", "server"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/metrics/rule-overrides/{id}/": {
+      "DELETE": {"query": {"properties": [], "required": []}},
+      "GET": {"query": {"properties": [], "required": []}},
+      "PATCH": {"body": [{"properties": ["duration_s", "enabled", "recovery_threshold", "rule", "server", "threshold"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/notifications/webhooks/": {
+      "GET": {"query": {"properties": ["enabled", "name", "ordering", "page", "page_size", "provider", "search", "ssl_verify"], "required": []}},
+      "POST": {"body": [{"properties": ["enabled", "name", "provider", "ssl_verify", "url"], "required": ["name", "url"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/notifications/webhooks/{id}/": {
+      "DELETE": {"query": {"properties": [], "required": []}},
+      "GET": {"query": {"properties": [], "required": []}},
+      "PATCH": {"body": [{"properties": ["enabled", "name", "provider", "ssl_verify", "url"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/proc/disks/": {
+      "GET": {"query": {"properties": ["name", "ordering", "search", "server"], "required": []}}
+    },
+    "/api/proc/groups/": {
+      "GET": {"query": {"properties": ["iam_group", "is_iam_group", "is_system_group", "ordering", "page", "page_size", "search", "server"], "required": []}}
+    },
+    "/api/proc/info/": {
+      "GET": {"query": {"properties": ["cpu_brand", "cpu_type", "ordering", "page", "page_size", "search", "server"], "required": []}}
+    },
+    "/api/proc/interfaces/": {
+      "GET": {"query": {"properties": ["deleted", "ordering", "page", "page_size", "search", "server", "type"], "required": []}}
+    },
+    "/api/proc/os/": {
+      "GET": {"query": {"properties": ["name", "ordering", "page", "page_size", "platform", "platform_like", "search", "server", "version"], "required": []}}
+    },
+    "/api/proc/packages/": {
+      "GET": {"query": {"properties": ["arch", "name", "ordering", "page", "page_size", "search", "server"], "required": []}}
+    },
+    "/api/proc/partitions/": {
+      "GET": {"query": {"properties": ["disk", "fs_type", "is_virtual", "name", "ordering", "search", "server"], "required": []}}
+    },
+    "/api/proc/time/": {
+      "GET": {"query": {"properties": ["ordering", "page", "page_size", "search", "server", "timezone"], "required": []}}
+    },
+    "/api/proc/users/": {
+      "GET": {"query": {"properties": ["account_nature", "application", "binding_status", "classification", "conflict_kind", "group", "group__iam_group", "has_conflict", "iam_user", "is_alpacon_managed", "is_disabled", "is_iam_user", "is_orphaned", "is_system_user", "login_enabled", "ordering", "page", "page_size", "provenance", "provenance_unverified", "search", "server", "username"], "required": []}}
+    },
+    "/api/security/command-acl/": {
+      "GET": {"query": {"properties": ["api_token", "ordering", "page", "page_size", "search", "service_token", "token"], "required": []}},
+      "POST": {"body": [{"properties": ["command", "groupname", "service_token", "token", "username"], "required": ["command"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/security/command-acl/{id}/": {
+      "DELETE": {"query": {"properties": [], "required": []}},
+      "PATCH": {"body": [{"properties": ["command", "groupname", "service_token", "token", "username"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/security/file-acl/": {
+      "GET": {"query": {"properties": ["api_token", "ordering", "page", "page_size", "search", "service_token", "token"], "required": []}},
+      "POST": {"body": [{"properties": ["action", "groupname", "path", "service_token", "token", "username"], "required": ["action", "path"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/security/file-acl/{id}/": {
+      "DELETE": {"query": {"properties": [], "required": []}},
+      "PATCH": {"body": [{"properties": ["action", "groupname", "path", "service_token", "token", "username"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/security/server-acl/": {
+      "GET": {"query": {"properties": ["api_token", "ordering", "page", "page_size", "search", "service_token", "token"], "required": []}},
+      "POST": {"body": [{"properties": ["server", "service_token", "token"], "required": ["server"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/security/server-acl/bulk/": {
+      "POST": {"body": [{"properties": ["servers", "service_token", "token"], "required": ["servers"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/security/server-acl/bulk/delete/": {
+      "POST": {"body": [{"properties": ["servers", "service_token", "token"], "required": ["servers"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/security/server-acl/{id}/": {
+      "DELETE": {"query": {"properties": [], "required": []}},
+      "PATCH": {"body": [{"properties": ["server", "service_token", "token"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/servers/notes/": {
+      "GET": {"query": {"properties": ["author", "ordering", "page", "page_size", "pinned", "private", "search", "server"], "required": []}},
+      "POST": {"body": [{"properties": ["content", "mentioned_users", "pinned", "private", "server"], "required": ["content", "server"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/servers/notes/{id}/": {
+      "DELETE": {"query": {"properties": [], "required": []}},
+      "GET": {"query": {"properties": [], "required": []}},
+      "PATCH": {"body": [{"properties": ["content", "pinned", "private"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/servers/registration-methods/{id}/guide/": {
+      "POST": {"query": {"properties": [], "required": []}}
+    },
+    "/api/servers/registration-tokens/": {
+      "GET": {"query": {"properties": ["ordering", "page", "page_size", "search"], "required": []}},
+      "POST": {"body": [{"properties": ["allowed_groups", "expires_at", "name", "service_token", "tags"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/servers/registration-tokens/{id}/": {
+      "DELETE": {"query": {"properties": [], "required": []}}
+    },
+    "/api/servers/servers/": {
+      "GET": {"query": {"properties": ["agent_upgrade_available", "alert_grade", "commissioned", "coverage", "coverage_reason", "editor_enabled", "enabled", "exclude_group", "exclude_service_token", "exclude_token", "firewall_managed_by_alpacon", "groups", "has_rules", "is_connected", "maintained_by_me", "manageable", "name", "ordering", "os", "page", "page_size", "recently_accessed", "rules", "search", "starred", "status_code", "sudo_policy_unenforced", "tag", "tunnel_enabled", "version", "work_session"], "required": []}}
+    },
+    "/api/servers/servers/{id}/": {
+      "DELETE": {"query": {"properties": [], "required": []}},
+      "GET": {"query": {"properties": [], "required": []}},
+      "PATCH": {"body": [{"properties": ["editor_enabled", "groups", "name", "offline_alert_enabled", "rules", "tags", "tunnel_enabled"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/servers/servers/{id}/actions/": {
+      "POST": {"body": [{"properties": ["action", "force", "reinstall"], "required": ["action"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/servers/servers/{id}/attach-rule/": {
+      "POST": {"body": [{"properties": ["rule"], "required": ["rule"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/servers/servers/{id}/collection-profile/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/servers/servers/{id}/detach-rule/": {
+      "POST": {"body": [{"properties": ["rule"], "required": ["rule"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/servers/servers/{id}/star/": {
+      "POST": {"body": [{"properties": ["status"], "required": ["status"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/sudo/policies/": {
+      "GET": {"query": {"properties": ["ordering", "page", "page_size", "scope", "search", "server", "server_group", "user"], "required": []}}
+    },
+    "/api/sudo/policy-requests/": {
+      "POST": {"body": [{"properties": ["allow_bypass_mfa", "commands", "reason", "servers", "session_authorized", "users", "valid_from", "valid_until"], "required": ["commands", "reason", "servers"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/webftp/downloads/": {
+      "GET": {"query": {"properties": ["groupname", "ordering", "page", "page_size", "search", "server", "user", "username"], "required": []}},
+      "POST": {"body": [{"properties": ["channel", "groupname", "name", "path", "resource_type", "server", "username", "work_session"], "required": ["path", "server"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/webftp/downloads/bulk/": {
+      "POST": {"body": [{"properties": ["channel", "groupname", "path", "server", "username", "work_session"], "required": ["path", "server"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/webftp/downloads/{id}/status/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/webftp/sessions/": {
+      "GET": {"query": {"properties": ["groupname", "ordering", "page", "page_size", "search", "server", "user", "username"], "required": []}},
+      "POST": {"body": [{"properties": ["groupname", "server", "username", "work_session"], "required": ["server"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/webftp/uploads/": {
+      "GET": {"query": {"properties": ["groupname", "ordering", "page", "page_size", "search", "server", "user", "username"], "required": []}},
+      "POST": {"body": [{"properties": ["allow_overwrite", "allow_unzip", "channel", "content", "groupname", "id", "name", "path", "server", "username", "work_session"], "required": ["server"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/webftp/uploads/bulk-upload/": {
+      "POST": {"body": [{"properties": ["ids"], "required": ["ids"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/webftp/uploads/bulk/": {
+      "POST": {"body": [{"properties": ["allow_overwrite", "allow_unzip", "channel", "files", "groupname", "names", "path", "server", "username", "work_session"], "required": ["server"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/webftp/uploads/{id}/status/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/webftp/uploads/{id}/upload/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/work-sessions/sessions/": {
+      "GET": {"query": {"properties": ["analysis_ended_at__gte", "analysis_ended_at__lt", "analysis_status", "assigned_user", "cluster", "end", "has_attention", "ordering", "page", "page_size", "request_channel", "requester_type", "scopes", "search", "server", "start", "status"], "required": []}},
+      "POST": {"body": [{"properties": ["assigned_service_token", "assigned_token", "assigned_user", "clusters", "description", "duration", "expires_at", "requester_type", "scopes", "servers", "starts_at", "sudo_policies", "target_account_username", "title"], "required": ["description", "requester_type", "scopes"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/work-sessions/sessions/{id}/": {
+      "GET": {"query": {"properties": [], "required": []}},
+      "PATCH": {"body": [{"properties": ["clusters", "description", "expires_at", "scopes", "servers", "starts_at", "target_account_username", "title"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/work-sessions/sessions/{id}/analyze/": {
+      "POST": {"body": [{"properties": ["description", "expires_at", "requester_type", "scopes", "starts_at", "sudo_auto_approve", "sudo_risk_ceiling", "target_account_username", "title"], "required": ["description", "requester_type", "scopes"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/work-sessions/sessions/{id}/complete/": {
+      "POST": {"body": [{"properties": ["description", "expires_at", "requester_type", "scopes", "starts_at", "sudo_auto_approve", "sudo_risk_ceiling", "target_account_username", "title"], "required": ["description", "requester_type", "scopes"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/work-sessions/sessions/{id}/extend/": {
+      "POST": {"body": [{"properties": ["expires_at", "reason"], "required": ["expires_at", "reason"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/work-sessions/sessions/{id}/records/": {
+      "GET": {"query": {"properties": ["cursor", "page_size", "session"], "required": ["session"]}}
+    },
+    "/api/work-sessions/sessions/{id}/timeline/": {
+      "GET": {"query": {"properties": ["cursor", "page_size"], "required": []}}
+    },
+    "/api/workspaces/access-control/{workspace}/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/workspaces/preferences/{workspace}/": {
+      "GET": {"query": {"properties": [], "required": []}},
+      "PATCH": {"body": [{"properties": ["activity_report_cadence", "agent_rollout_policy", "ai_corpus_contribution", "auto_agent_upgrade", "country", "enabled_extensions", "front_url", "invite_ttl", "language", "package_proxy", "timezone", "websh_session_timeout"], "required": []}], "query": {"properties": [], "required": []}}
+    },
+    "/api/workspaces/security/{workspace}/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/workspaces/security/{workspace}/mfa-methods/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/workspaces/users/invite/": {
+      "POST": {"body": [{"properties": ["email"], "required": []}], "query": {"properties": [], "required": []}}
+    }
+  }
+}

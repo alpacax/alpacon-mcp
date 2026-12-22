@@ -197,6 +197,21 @@ async def test_list_servers_success():
 3. **MCP Protocol Tests**: Test MCP tool functionality
 4. **End-to-End Tests**: Test complete workflows
 
+### Refreshing the Alpacon OpenAPI snapshot
+
+The request contract test uses the tenant OpenAPI document (`alpacon.urls`) with Auth0 enabled. Refresh the snapshot when targeting a new Alpacon server revision. Use a clean, trusted checkout of that revision with its dependencies synced, then run this command from the MCP repository root.
+
+```bash
+uv run python scripts/refresh_openapi_snapshot.py /path/to/alpacon-server
+uv run pytest -q tests/test_openapi_contract.py
+```
+
+For a source export, pass `--commit <full-server-sha>`. The script runs `manage.py spectacular` in the server checkout with the generation environment recorded in `tests/contract/alpacon_openapi_snapshot.json`. The snapshot holds only the operations the tools call. Each keeps its path template, HTTP method, and the declared and required names of its query parameters and JSON body. A refresh updates the operations already in the file. When a tool calls a new endpoint, name it with `--add 'POST /api/your-endpoint/{id}/'`; when no tool calls an operation any more, the test asks you to delete its entry.
+
+The server repository is private, so a maintainer runs the refresh. An outside contributor whose tool needs a new endpoint names the method and path in the PR.
+
+Review the snapshot diff with the server changes. The test invokes registered tools with synthetic arguments and intercepts their requests. If an argument combination needs specific values or a multi-step tool needs an upstream response, update the test cases. Document a known schema mismatch with a reason only after checking it against the server contract. Remove the entry once it stops occurring.
+
 ### Plugin skill evals
 
 Skill evals are kept locally under `plugins/alpacon/evals/`, which `.gitignore` excludes. A skill's behavior that must hold is pinned by an ordinary pytest test instead, such as the tests that run a skill's scripts directly (`tests/test_exposure_check.py`).
@@ -275,8 +290,10 @@ Skill evals are kept locally under `plugins/alpacon/evals/`, which `.gitignore` 
        pass
    ```
 
+   `tests/test_openapi_contract.py` also calls every registered tool with sample arguments. A new endpoint needs a [snapshot refresh](#refreshing-the-alpacon-openapi-snapshot), and a tool that rejects the generic samples needs its own in `TOOL_VALUES`.
+
 4. **Update Documentation**
-   - Add to `docs/api-reference.md`
+   - Add to `docs/api-reference.md` with every parameter; `tests/test_doc_signatures.py` fails when the entry and the tool signature differ
    - Add examples to `docs/examples.md`
    - Update README if necessary
 
