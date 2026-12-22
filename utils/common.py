@@ -374,6 +374,11 @@ ENABLED_EXTENSIONS_REFUSAL_HINTS: dict[str, str] = {
     ),
 }
 
+COMMAND_RULE_SYNTAX_NOTE = (
+    ' A row with syntax_hint shows why the server would refuse to save that '
+    'pattern today. A missing hint never means the command is allowed. Older '
+    'servers omit hints.'
+)
 COMMAND_PREAPPROVAL_HANDOFF = (
     'For a service token, ask a Command ACL admin to add or re-enable the command under Pre-approved '
     "commands on the service token's page in the web console. Give them the "
@@ -882,10 +887,39 @@ class RefusalRendering(NamedTuple):
     read_outcome: bool = True
     typed_message: str | None = None
     command_acl_delete: bool = False
+    command_acl_save: bool = False
 
 
 DEFAULT_REFUSAL_RENDERING = RefusalRendering()
 LEGACY_REFUSAL_RENDERING = RefusalRendering(read_outcome=False)
+
+
+def _command_rule_errors(fields: JsonValue) -> dict[str, list[dict[str, str]]]:
+    """Other validation errors may echo submitted values."""
+    errors: dict[str, list[dict[str, str]]] = {}
+    if not isinstance(fields, dict):
+        return errors
+    for path, entries in fields.items():
+        if not isinstance(entries, list) or not re.fullmatch(
+            r'(?:items\.[0-9]+\.)?command', path
+        ):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            code = entry.get('code')
+            hint = entry.get('syntax_hint')
+            message = entry.get('message')
+            if (
+                code in ('acl_command_unsupported_syntax', 'acl_command_not_allowed')
+                and isinstance(hint, str)
+                and hint
+                and isinstance(message, str)
+            ):
+                errors.setdefault(path, []).append(
+                    {'code': code, 'message': message, 'syntax_hint': hint}
+                )
+    return errors
 
 
 def unwrap_http_result(
@@ -910,6 +944,9 @@ def unwrap_http_result(
     if result.get('outcome_unknown') is True:  # a POST or PATCH that may have acted
         error_kwargs['outcome_unknown'] = True
     body = _parse_error_body(result)
+    if rendering.command_acl_save and status_code == HTTPStatus.BAD_REQUEST and body:
+        if errors := _command_rule_errors(body.get('field_errors')):
+            error_kwargs['field_errors'] = errors
     refusal = _refusal_fields(body)
     code = http_error_code(result)
     outcome = (
