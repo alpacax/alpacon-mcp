@@ -23,6 +23,16 @@ def _reuse(path: str, use_existing: str) -> str:
     )
 
 
+def _failed(response: ToolResponse) -> bool:
+    """Whether a finished command's row says that it failed."""
+    data = response.get('data')
+    if not isinstance(data, dict):
+        return False
+    if (success := data.get('success')) is None:
+        return data.get('status') == 'failed'
+    return not success
+
+
 def _add(response: ToolResponse, advice: str) -> ToolResponse:
     next_action = response.get('next_action')
     response['next_action'] = f'{next_action} {advice}' if next_action else advice
@@ -53,13 +63,20 @@ def note_written(path: str, use_existing: str) -> None:
 
 
 def add_written_file_advice(
-    response: ToolResponse, *, path: str, use_existing: str
+    response: ToolResponse, *, path: str, use_existing: str, installs: bool = False
 ) -> ToolResponse:
     """End next_action with what a further call does about the file this one wrote.
-    `use_existing` says how the calling tool takes the file already there."""
+    `use_existing` says how the calling tool takes the file already there. A script that
+    ran and failed gets none; `installs` is a command that only copies the file."""
     if response.get('status') == 'success' and not (
         {'sudo_hint', 'error_phase_hint'} & response.keys()
     ):
+        if installs and _failed(response):
+            return _add(
+                response,
+                f'{_reuse(path, use_existing)} If the command refused SOURCE, pass '
+                'content again with overwrite=true instead.',
+            )
         return response  # the command ran
     data = response.get('data')
     phase = data.get('error_phase') if isinstance(data, dict) else None

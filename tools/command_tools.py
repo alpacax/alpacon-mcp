@@ -652,7 +652,7 @@ async def install_file(
     _name_install_scopes(response)
     if content is not None:
         add_written_file_advice(
-            response, path=source, use_existing=_USE_EXISTING_SOURCE
+            response, path=source, use_existing=_USE_EXISTING_SOURCE, installs=True
         )
     return response
 

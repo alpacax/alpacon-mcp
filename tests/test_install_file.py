@@ -492,11 +492,27 @@ class TestRefusedAfterTheWrite:
         assert 'next_action' not in result
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('tool', ['install_file', 'execute_file'])
-    async def test_is_silent_once_the_command_ran(self, host, tool):
-        host.row.update({'status': 'failed', 'exit_code': 1, 'result': 'disk full'})
+    @pytest.mark.parametrize(
+        ('tool', 'row', 'advised'),
+        [
+            ('install_file', {'status': 'failed', 'exit_code': 1}, True),
+            ('install_file', {'success': False}, True),
+            ('install_file', {'success': True, 'exit_code': 0}, False),
+            ('execute_file', {'status': 'failed', 'exit_code': 1}, False),
+        ],
+    )
+    async def test_after_the_command_ran_speaks_only_of_a_failed_install(
+        self, host, tool, row, advised
+    ):
+        host.row.update(row)
 
-        assert 'next_action' not in await self._call(tool, write=True)
+        text = str((await self._call(tool, write=True)).get('next_action'))
+
+        assert (_REUSE + 'omit content' in text) is advised
+        assert (
+            'If the command refused SOURCE, pass content again with overwrite=true'
+            in text
+        ) is advised
 
     async def _call(self, tool, *, write, timeout=300):
         if tool == 'install_file':
