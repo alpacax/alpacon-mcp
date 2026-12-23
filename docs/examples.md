@@ -143,7 +143,7 @@ For a command that may outlast the wait, pass `wait=False`: the call returns a `
 
 ### A file at a path that needs root
 
-`install_file` sends the file's content with the command, so the approver reads it before deciding.
+`install_file` sends the file's content with the command, so an approver can read it before deciding.
 
 ```
 install_file(

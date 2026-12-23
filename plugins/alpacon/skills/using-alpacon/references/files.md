@@ -47,10 +47,10 @@ Do not `kubectl cp` a script into a container and then run `python /tmp/script.p
 
 ### Write a file at a path that needs root
 
-Use `install_file` for a file under a path such as `/etc` or `/usr/local/bin`, not `sudo install`, `sudo cp` or `sudo tee`: the approver reads the file's exact content before deciding.
+Use `install_file` for a file under a path such as `/etc` or `/usr/local/bin`, not `sudo install`, `sudo cp` or `sudo tee`: the approver can read the file's exact content before deciding. An older Alpacon server shows only the SHA-256, so do not claim there that the approver read the content.
 
-- Pass the full text as `content` with `source` (a path `username` can write), `target` and `mode`. `owner` and `group` default to `root`. One call writes `source` and submits the install.
-- After an approved `sudo_denial`, call again without `content`: the file is already at `source`.
+- Pass the full text as `content` with `source` (a path `username` can write), `target` (a different path) and `mode`. `owner` and `group` default to `root`. One call writes `source` and submits the install.
+- After an approved `sudo_denial`, call again without `content`: the file is already at `source`. Expect one when the session's assignee, not an approver, confirmed the command: that confirmation does not cover its `sudo`.
 - The Work Session needs the `command`, `webftp` and `sudo` scopes.
 - `install_file_request_invalid`, `install_file_content_too_large`, `install_file_content_not_text` and `install_file_unsupported_agent` have no request waiting. The message says what to change.
 

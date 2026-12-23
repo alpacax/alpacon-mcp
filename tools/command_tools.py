@@ -16,6 +16,7 @@ from tools.command.install_file import (
     _install_line,
     _install_request_refusal,
     _install_text,
+    _name_install_scopes,
 )
 from tools.command.pause import _attach_work_session_pause
 from tools.command.results import (
@@ -525,7 +526,7 @@ async def execute_file(
 
 
 @mcp_tool_handler(
-    description='Write a text file to a path that needs root, such as /etc or /usr/local/bin, with the approver reading its exact content first. Pass content and the call writes it to source through WebFTP, then runs one sudo command that copies source to target only if its SHA-256 still matches; omit content to use the file already at source. An existing source is refused unless overwrite=true. Prefer this over "sudo install", "sudo cp" or "sudo tee", whose approver cannot see the content. The Work Session needs the command, webftp and sudo scopes. Results, approvals and sudo denials follow execute_command; after an approved sudo denial, call again without content. Errors install_file_* say what to fix and have no request waiting. Related: execute_file (run a script), webftp_upload_content (a path that does not need root).',
+    description='Write a text file to a path that needs root, such as /etc or /usr/local/bin, and show the approver its exact content first. An older Alpacon server shows only the SHA-256: do not claim there that the approver read the content. Pass content and the call writes it to source through WebFTP, then runs one sudo command that copies source to target only if its SHA-256 still matches; omit content to use the file already at source. An existing source is refused unless overwrite=true. Prefer this over "sudo install", "sudo cp" or "sudo tee". The Work Session needs the command, webftp and sudo scopes. Results, approvals and sudo denials follow execute_command; after an approved sudo denial, call again without content. Errors install_file_* say what to fix and have no request waiting. Related: execute_file (run a script), webftp_upload_content (a path that does not need root).',
     annotations=ADDITIVE,
     meta={
         'anthropic/searchHint': 'install write file root sudo protected path etc cron systemd config'
@@ -584,7 +585,7 @@ async def install_file(
             token=token,
         )
         if isinstance(read, dict):
-            return {**read, **context}
+            return _name_install_scopes({**read, **context})
         data = read
 
     line = _install_line(data, source, target, mode, owner, group)
@@ -607,7 +608,7 @@ async def install_file(
             use_existing='omit content',
         )
     ):
-        return {**write_err, **context}
+        return _name_install_scopes({**write_err, **context})
 
     exec_data = await _submit_command(
         server_id=server_id,
@@ -636,7 +637,7 @@ async def install_file(
             INLINE_CREDENTIAL_HINT, INSTALL_FILE_INLINE_CREDENTIAL_HINT
         )
     response['install'] = context['install']
-    return response
+    return _name_install_scopes(response)
 
 
 @mcp_tool_handler(

@@ -69,6 +69,8 @@ class _Host:
         }
         self.transfer: JsonValue = {'success': True}
         self.on_host = b''
+        self.refused: JsonValue = None
+        self.refuses = ''
         self.put = AsyncMock(return_value=None)
         client.post.side_effect = self._post
         client.get.side_effect = self._get
@@ -79,6 +81,8 @@ class _Host:
         name = endpoint.strip('/').rsplit('/', 1)[-1]
         self.steps.append(name)
         self.bodies[name] = data
+        if self.refuses == ('commands' if name == 'commands' else 'transfer'):
+            return self.refused
         if name == 'commands':
             return self.submitted
         key = 'upload_url' if name == 'uploads' else 'download_url'
@@ -185,6 +189,8 @@ class TestLocalRefusals:
             ({'target': '/etc/'}, 'target'),
             ({'target': '/proc/a'}, 'target'),
             ({'target': '/etc/$a'}, 'target'),
+            ({'target': _SOURCE}, 'different paths'),
+            ({'target': _SOURCE, 'content': None}, 'different paths'),
             ({'target': '/etc/' + 'a' * 1900}, 'too long together'),
             ({'mode': '4755'}, 'mode'),
             ({'mode': 'u+x'}, 'mode'),
@@ -194,7 +200,7 @@ class TestLocalRefusals:
         ],
     )
     async def test_a_value_the_line_cannot_carry(self, host, arguments, named):
-        result = await _install(content=_CONTENT, **arguments)
+        result = await _install(**{'content': _CONTENT, **arguments})
 
         assert result['error_code'] == 'install_file_request_invalid'
         assert named in result['message']
@@ -278,6 +284,35 @@ class TestServerRefusals:
 
         assert INLINE_CREDENTIAL_HINT not in result['message']
         assert result['message'].endswith(INSTALL_FILE_INLINE_CREDENTIAL_HINT)
+
+
+class TestWorkSessionRefusals:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('content', [_CONTENT, None])
+    @pytest.mark.parametrize('refuses', ['transfer', 'commands'])
+    @pytest.mark.parametrize(
+        ('code', 'names_scopes'),
+        [
+            ('work_session_required', True),
+            ('work_session_scope_not_allowed', True),
+            ('work_session_expired', True),
+            ('work_session_not_active', False),
+            ('work_session_assignee_mismatch', False),
+        ],
+    )
+    async def test_a_new_session_is_asked_for_with_every_scope(
+        self, host, content, refuses, code, names_scopes
+    ):
+        host.refuses = refuses
+        host.refused = _file_exec_envelope(code)
+
+        result = await _install(content=content)
+
+        scopes = '"command", "webftp" and "sudo" scopes'
+        assert (scopes in str(result.get('next_action'))) is names_scopes
+        if refuses == 'transfer':
+            host.put.assert_not_awaited()
+            assert 'commands' not in host.steps
 
 
 class TestContentStaysOut:

@@ -713,13 +713,18 @@ Phases: `file_hash_mismatch` (the file changed after it was verified; re-run `ex
 and to `execute_command` results; other phases carry no hint.
 
 ### `install_file`
-Write a text file to a path that needs root, with the approver reading its exact content first, and
-wait for the result.
+Write a text file to a path that needs root, show the approver its exact content first, and wait for
+the result. An Alpacon server that predates `file_content` ignores it, and its approver sees only the
+command with the SHA-256.
 
 With `content`, the call writes it to `source` on the host through WebFTP. It then submits one
 command, `sudo /usr/bin/alpamon install-file --sha256 ... SOURCE TARGET`, with the content beside it
-in `file_content`. The agent writes `target` only if `source` still has that SHA-256. One approval
-covers the command unless a workspace rule asks for more; the write itself asks for none.
+in `file_content`. The agent writes `target` only if `source` still has that SHA-256.
+
+One approval covers the command and its `sudo`, unless a workspace rule asks for more; the write to
+`source` asks for none. When the session's assignee, not an approver, confirms an agent's command,
+that confirmation does not cover the `sudo`: it can wait for an approver separately, and the call is
+then repeated without `content`.
 
 **Parameters:**
 - `server_id` (string): Server UUID
@@ -738,7 +743,7 @@ covers the command unless a workspace rule asks for more; the write itself asks 
 - `purpose` (string, optional): Same semantics as on `execute_command`
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 
-`source` and `target` use letters, digits and `._/@+-`.
+`source` and `target` use letters, digits and `._/@+-`, and must differ.
 
 **Response:** the same shape as `execute_command`, including `pending_approval`, `purpose_required`
 and `sudo_denial`, plus an `install` object echoing the paths, mode, owner and group. No response
@@ -750,8 +755,7 @@ already at `source`.
 looks like a credential), `install_file_content_mismatch`, `install_file_content_too_large`,
 `install_file_content_not_text`, and `install_file_unsupported_agent` (upgrade the agent). Size,
 text, paths, mode and accounts are checked before the write. A failed write or read uses the
-`file_write_*` and `file_read_*` codes of `execute_file`. An Alpacon server older than this feature
-ignores `file_content`, so its approver sees only the command.
+`file_write_*` and `file_read_*` codes of `execute_file`.
 
 ### `list_commands`
 List recent command history.
