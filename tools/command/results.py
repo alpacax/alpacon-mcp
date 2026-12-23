@@ -402,7 +402,8 @@ def _settled_row_response(
 
     # handled_at is set once the agent reports the result (status then
     # becomes 'success'/'failed'); the Command API has no 'finished_at'.
-    if result.get('handled_at') is not None:
+    # The server also sets it when it rejects a command, which never ran.
+    if result.get('handled_at') is not None and status not in _COMMAND_REFUSED:
         response = success_response(
             data=result,
             command_id=command_id,
