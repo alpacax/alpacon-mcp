@@ -1,4 +1,4 @@
-"""What to do with the file a call wrote on the host before the run was refused."""
+"""What to do with the file a call wrote, or may have written, on the host."""
 
 from utils import mfa_step_up
 from utils.types import ToolResponse
@@ -21,6 +21,29 @@ def _reuse(path: str, use_existing: str) -> str:
         f'This call already wrote {path} on the host: if you call again, '
         f'{use_existing} and leave out overwrite.'
     )
+
+
+def _add(response: ToolResponse, advice: str) -> ToolResponse:
+    next_action = response.get('next_action')
+    response['next_action'] = f'{next_action} {advice}' if next_action else advice
+    return response
+
+
+def _unclear(path: str) -> str:
+    return (
+        f'The file may already be at {path} on the host: check there before calling '
+        'again, and if it holds a secret, replace it with overwrite=true or delete it.'
+    )
+
+
+def note_maybe_written(path: str) -> None:
+    """note_written from the moment the host may have started the transfer."""
+    mfa_step_up.note_retry(_unclear(path))
+
+
+def add_maybe_written_advice(response: ToolResponse, path: str) -> ToolResponse:
+    """End next_action with what to check after a write that ended unclearly."""
+    return _add(response, _unclear(path))
 
 
 def note_written(path: str, use_existing: str) -> None:
@@ -61,6 +84,4 @@ def add_written_file_advice(
             )
         case _:
             advice = _reuse(path, use_existing)
-    next_action = response.get('next_action')
-    response['next_action'] = f'{next_action} {advice}' if next_action else advice
-    return response
+    return _add(response, advice)

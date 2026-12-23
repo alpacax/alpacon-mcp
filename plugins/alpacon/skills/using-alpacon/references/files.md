@@ -61,7 +61,7 @@ These come back as `error_code`. Nothing waits behind them, so fix the call or s
 - `file_exec_unsupported_agent`: the server's agent cannot run verified files. Upgrade the agent if the message says so; otherwise use `execute_command`.
 - `file_exec_assessor_disabled`: verified file runs are unavailable on this Alpacon deployment. Use `execute_command`.
 - `file_exec_invalid_path`, `file_exec_invalid_options`, `file_exec_empty_content`, `file_exec_content_too_large` (over 64 KB), `file_exec_line_too_long`, `file_exec_invalid_reuse_days`, `file_exec_reuse_exceeds_max`: fix the argument the message names.
-- `file_write_failed` or `file_read_failed`: nothing was submitted. Fix the cause (path, permissions, a file that already exists) and rerun. A Work Session refusal on the transfer keeps its own `code` instead.
+- `file_write_failed` or `file_read_failed`: nothing was submitted. Fix the cause (path, permissions, a file that already exists) and rerun. When `next_action` says the file may already be on the host, check there first, and replace or delete it if it holds a secret. A Work Session refusal on the transfer keeps its own `code` instead.
 - `file_write_timeout` or `file_read_timeout`: the host did not answer within about a minute, and nothing was submitted. A write may still land late, so once the host is reachable, rerun with `overwrite=true`, or with `read_from_server=true` if the file is there as intended.
 
 ### Secrets

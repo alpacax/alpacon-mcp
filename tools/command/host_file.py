@@ -1,7 +1,10 @@
 """Read and write execute_file and install_file files on a host over WebFTP."""
 
+from http import HTTPStatus
+
 import httpx
 
+from tools.command.written_file import add_maybe_written_advice, note_maybe_written
 from utils.common import (
     DEFAULT_REFUSAL_RENDERING,
     LEGACY_REFUSAL_RENDERING,
@@ -23,7 +26,7 @@ from utils.host_transfer import (
     deadline_after,
 )
 from utils.http_client import http_client
-from utils.types import ToolErrorResponse
+from utils.types import JsonValue, ToolErrorResponse
 from utils.webftp_shapes import TRANSFER_REQUEST
 
 #: Ceiling the server puts on a verified file's content, in UTF-8 bytes (ADR
@@ -47,6 +50,13 @@ _FILE_WRITE_POLL_INTERVAL = 1.0
 #: budget as a write: both wait on the host, not on this process.
 _FILE_READ_TIMEOUT = 60.0  # seconds
 _FILE_READ_POLL_INTERVAL = 1.0
+
+
+def _may_have_started(trigger: JsonValue) -> bool:
+    """Whether a failed trigger request may still have started the transfer: only a
+    4xx answer says that it did not."""
+    status = trigger.get('status_code') if isinstance(trigger, dict) else None
+    return not isinstance(status, int) or status >= HTTPStatus.INTERNAL_SERVER_ERROR
 
 
 async def _put_to_s3(upload_url: str, data: bytes) -> str | None:
@@ -375,8 +385,11 @@ async def _write_file_to_host(
         token=token,
     )
     if refused := _refused(trigger, 'Upload trigger failed', upload_id=upload_id):
+        if _may_have_started(trigger):
+            add_maybe_written_advice(refused, path)
         return refused
 
+    note_maybe_written(path)
     match await await_transfer_success(
         f'{_API_WEBFTP_UPLOADS}{upload_id}/status/',
         region=region,
@@ -391,8 +404,13 @@ async def _write_file_to_host(
             refused = _refused(
                 response, 'Failed to poll upload status', upload_id=upload_id
             )
-            return refused or _failed(
-                'Failed to poll upload status', upload_id=upload_id
+            return add_maybe_written_advice(
+                refused or _failed('Failed to poll upload status', upload_id=upload_id),
+                path,
+            )
+        case Failed(reason, settled=False):
+            return add_maybe_written_advice(
+                _failed(reason or 'unreadable status', upload_id=upload_id), path
             )
         case Failed(reason):
             reason = reason or 'the host refused the write'
@@ -404,7 +422,7 @@ async def _write_file_to_host(
                 )
             return _failed(reason, upload_id=upload_id)
         case TimedOut():
-            return error_response(
+            timed_out = error_response(
                 f'{path} was not reported written on the host in time, so nothing '
                 'was submitted. Repeat the call once the host is reachable; if the '
                 'write landed late, the file is now there, so pass overwrite=true, '
@@ -412,3 +430,4 @@ async def _write_file_to_host(
                 error_code='file_write_timeout',
                 upload_id=upload_id,
             )
+            return add_maybe_written_advice(timed_out, path)

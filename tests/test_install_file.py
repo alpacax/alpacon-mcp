@@ -70,7 +70,8 @@ class _Host:
             'handled_at': 'now',
             'result': 'Wrote',
         }
-        self.transfer: JsonValue = {'success': True}
+        self.trigger: JsonValue = {}
+        self.transfer: JsonValue | Exception = {'success': True}
         self.on_host = b''
         self.refused: JsonValue | Exception = None
         self.refuses = ''
@@ -85,19 +86,24 @@ class _Host:
         self.steps.append(name)
         self.bodies[name] = data
         if self.refuses == ('commands' if name == 'commands' else 'transfer'):
-            if isinstance(self.refused, Exception):
-                mfa_step_up.note_sent('POST /api/webftp/uploads/')
-                mfa_step_up.record('command')
-                raise self.refused
-            return self.refused
+            return self._answer(self.refused)
         if name == 'commands':
             return self.submitted
         key = 'upload_url' if name == 'uploads' else 'download_url'
         return {'id': 'tr-1', 'command': 'cmd-tr', key: 'https://files.example/x'}
 
+    def _answer(self, answer: JsonValue | Exception) -> JsonValue:
+        if isinstance(answer, Exception):
+            mfa_step_up.note_sent('POST /api/webftp/uploads/')
+            mfa_step_up.record('command')
+            raise answer
+        return answer
+
     async def _get(self, *, endpoint: str, **_: object) -> JsonValue:
+        if endpoint.endswith('/upload/'):
+            return self.trigger
         if endpoint.endswith('/status/'):
-            return self.transfer
+            return self._answer(self.transfer)
         if endpoint == '/api/events/commands/cmd-1/':
             # The server repeats the content on the command's own row.
             submitted = self.bodies['commands']
@@ -415,6 +421,63 @@ class TestRefusedAfterTheWrite:
                 'execute_file': 'pass read_from_server=true without content or write_file',
             }
             assert reuse[tool] in text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('tool', ['install_file', 'execute_file'])
+    @pytest.mark.parametrize(
+        ('trigger', 'transfer', 'code', 'unclear'),
+        [
+            ({'error': 'Timeout'}, None, 'file_write_failed', True),
+            (
+                {'error': 'HTTP Error', 'status_code': 502},
+                None,
+                'file_write_failed',
+                True,
+            ),
+            (
+                {'error': 'HTTP Error', 'status_code': 403},
+                None,
+                'file_write_failed',
+                False,
+            ),
+            ({}, {'error': 'Timeout'}, 'file_write_failed', True),
+            ({}, _file_exec_envelope('work_session_not_active'), None, True),
+            ({}, MfaStepUpRequired('webftp'), None, True),
+            ({}, {'success': 'yes'}, 'file_write_failed', True),
+            ({}, {'success': None}, 'file_write_timeout', True),
+            (
+                {},
+                {'success': False, 'message': 'disk full'},
+                'file_write_failed',
+                False,
+            ),
+        ],
+    )
+    async def test_says_the_file_may_be_there_after_an_unclear_write(
+        self, host, tool, trigger, transfer, code, unclear
+    ):
+        host.trigger = trigger
+        host.transfer = transfer
+
+        with (
+            patch(
+                'utils.mfa_step_up.fetch_mfa_link',
+                AsyncMock(return_value=MFALink('https://example.com/mfa')),
+            ),
+            patch(
+                'utils.decorators.http_client.get',
+                AsyncMock(
+                    return_value={'risk_band_pending': True, 'status': 'pending'}
+                ),
+            ),
+        ):
+            result = await self._call(tool, write=True)
+
+        assert host.steps == ['uploads']
+        assert result.get('error_code') == code
+        field = 'message' if result['status'] == 'mfa_required' else 'next_action'
+        advice = f'The file may already be at {_SOURCE} on the host: check there'
+        assert str(result.get(field)).count(advice) == unclear
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('tool', ['install_file', 'execute_file'])
