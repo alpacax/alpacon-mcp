@@ -128,7 +128,7 @@ async def test_a_command_poll_ends_with_the_refusal(
 
 @pytest.mark.parametrize('code', ['agent_blocked', 'workspace_agents_blocked'])
 @pytest.mark.asyncio
-async def test_a_command_poll_ends_on_the_code_alone(
+async def test_a_command_poll_ends_without_a_hint_or_next_step(
     code, mock_http_client: MagicMock, mock_token_manager
 ):
     mock_http_client.post.return_value = {'id': 'cmd-1', 'status': 'queued'}
@@ -234,60 +234,104 @@ async def test_a_sequential_fleet_command_goes_on_after_another_refusal(
     assert mock_http_client.post.await_count == len(_SERVER_IDS)
 
 
-JOINED_TOOLS = [
-    ('tools.metrics_tools', get_top_servers, {'metric_types': 'cpu,memory'}),
-    (
-        'tools.metrics_tools',
-        get_server_metrics_summary,
-        {'server_id': VALID_SERVER_ID},
-    ),
-    ('tools.system_info_tools', get_server_overview, {'server_id': VALID_SERVER_ID}),
-]
-each_joined_tool = pytest.mark.parametrize(
-    ('module', 'tool', 'arguments'), JOINED_TOOLS, ids=['top', 'summary', 'overview']
+TOP = ('tools.metrics_tools', get_top_servers, {'metric_types': 'cpu,memory'})
+SUMMARY = (
+    'tools.metrics_tools',
+    get_server_metrics_summary,
+    {'server_id': VALID_SERVER_ID},
 )
+OVERVIEW = (
+    'tools.system_info_tools',
+    get_server_overview,
+    {'server_id': VALID_SERVER_ID},
+)
+LOOKUPS: dict[str, JsonValue] = {
+    '/api/proc/partitions/': {'id': 'part-1', 'mount_points': ['/']},
+    '/api/proc/interfaces/': {'id': 'if-1', 'name': 'eth0', 'is_up': True},
+}
+JOINED_READS = [
+    (TOP, '/api/metrics/realtime/cpu/top/'),
+    (TOP, '/api/metrics/realtime/memory/top/'),
+    (SUMMARY, '/api/metrics/realtime/cpu/'),
+    (SUMMARY, '/api/metrics/realtime/memory/'),
+    (SUMMARY, '/api/metrics/realtime/disk-usage/'),
+    (SUMMARY, '/api/metrics/realtime/traffic/'),
+    (OVERVIEW, '/api/proc/info/'),
+    (OVERVIEW, '/api/proc/os/'),
+    (OVERVIEW, '/api/proc/time/'),
+    (OVERVIEW, '/api/proc/interfaces/'),
+    (OVERVIEW, '/api/proc/disks/'),
+    (OVERVIEW, '/api/proc/partitions/'),
+]
 
 
 async def _join(
-    module, tool, arguments, body, *, refused: int | None
-) -> Mapping[str, object]:
-    """Run a joined tool; refuse its nth request, or every request when None."""
-    count = 0
+    joined, body: Mapping[str, JsonValue], *, refused: str | None
+) -> tuple[Mapping[str, object], list[str]]:
+    """Run a joined tool with one endpoint refused, or every one when None.
 
-    async def get(**_: object) -> dict[str, JsonValue]:
-        nonlocal count
-        count += 1
-        if refused is None or count == refused:
+    The other endpoints fail in an ordinary way, except for the summary's two
+    lookups, whose records decide which metrics it asks for."""
+    module, tool, arguments = joined
+    asked: list[str] = []
+
+    async def get(
+        region: str, workspace: str, endpoint: str, token: str, params=None
+    ) -> dict[str, JsonValue]:
+        asked.append(endpoint)
+        if refused is None or endpoint == refused:
             return _refused(body)
-        return {'results': [], 'next': None}
+        if joined is SUMMARY and endpoint in LOOKUPS:
+            return {'results': [LOOKUPS[endpoint]], 'next': None}
+        return {
+            'error': 'HTTP Error',
+            'status_code': HTTPStatus.INTERNAL_SERVER_ERROR,
+            'message': 'HTTP 500',
+        }
 
     with patch(f'{module}.http_client') as client:
         client.get = AsyncMock(side_effect=get)
         result: Mapping[str, object] = await tool(
             workspace='testworkspace', region='ap1', **arguments
         )
-    return result
+    return result, asked
 
 
 @each_block
-@each_joined_tool
-@pytest.mark.parametrize('refused', [None, 1, 2], ids=['all', 'first', 'second'])
+@pytest.mark.parametrize(
+    ('joined', 'endpoint'), JOINED_READS, ids=[read[1] for read in JOINED_READS]
+)
 @pytest.mark.asyncio
-async def test_a_joined_read_returns_the_refusal(
-    module, tool, arguments, body, refused, mock_token_manager
+async def test_a_joined_read_returns_the_refusal_of_any_part(
+    joined, endpoint, body, mock_token_manager
 ):
-    result = await _join(module, tool, arguments, body, refused=refused)
+    result, asked = await _join(joined, body, refused=endpoint)
 
+    assert endpoint in asked
     _assert_is(result, body)
 
 
+@each_block
+@pytest.mark.parametrize('lookup', LOOKUPS)
+@pytest.mark.asyncio
+async def test_a_metrics_summary_asks_for_no_metrics_after_the_refusal(
+    lookup, body, mock_token_manager
+):
+    result, asked = await _join(SUMMARY, body, refused=lookup)
+
+    _assert_is(result, body)
+    assert sorted(asked) == sorted(LOOKUPS)
+
+
 @each_other
-@each_joined_tool
+@pytest.mark.parametrize(
+    'joined', [TOP, SUMMARY, OVERVIEW], ids=['top', 'summary', 'overview']
+)
 @pytest.mark.asyncio
 async def test_a_joined_read_keeps_another_refusal_in_its_part(
-    module, tool, arguments, body, mock_token_manager
+    joined, body, mock_token_manager
 ):
-    result = await _join(module, tool, arguments, body, refused=None)
+    result, _ = await _join(joined, body, refused=None)
 
     assert result['status'] == 'success'
 

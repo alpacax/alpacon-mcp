@@ -9,6 +9,7 @@ from utils.api_call import http_call_response
 from utils.common import (
     PAGE_DESCRIPTION,
     PAGE_SIZE_DESCRIPTION,
+    agent_block_refusal,
     build_list_params,
     error_response,
     refuses_blocked_agent,
@@ -370,6 +371,11 @@ async def get_disk_info(
     for r in gather_results:
         if isinstance(r, BaseException) and not isinstance(r, Exception):
             raise r
+
+    if blocked := agent_block_refusal(
+        gather_results, server_id=server_id, region=region, workspace=workspace
+    ):
+        return blocked
 
     for result, default_message in (
         (disks_result, 'Failed to get disk info'),

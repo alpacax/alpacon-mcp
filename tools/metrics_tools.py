@@ -1067,6 +1067,14 @@ async def get_server_metrics_summary(
         ),
     )
 
+    if blocked := agent_block_refusal(
+        [partitions_result, interfaces_result],
+        server_id=server_id,
+        region=region,
+        workspace=workspace,
+    ):
+        return blocked
+
     def is_root(p: _ProcRecord) -> bool:
         mount_points = p.get('mount_points')
         return isinstance(mount_points, list) and '/' in mount_points
@@ -1121,10 +1129,7 @@ async def get_server_metrics_summary(
             raise r
 
     if blocked := agent_block_refusal(
-        [partitions_result, interfaces_result, *gathered],
-        server_id=server_id,
-        region=region,
-        workspace=workspace,
+        gathered, server_id=server_id, region=region, workspace=workspace
     ):
         return blocked
 
