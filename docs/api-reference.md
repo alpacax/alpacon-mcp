@@ -285,9 +285,10 @@ deployment that supports them; earlier deployments omit them.
 
 **Response:** `count`, `current`, `next`, `previous`, `last`, `summary`, and `results`—each result an
 `{id, name, is_connected, metric_severity, cpu, memory, "disk-usage", "disk-io", net}` row, every
-metric cell an object with `value`, `unit` (`percent` or `bytes_per_sec`), `sampled_at`, `device`, `collected`,
-`reason`, `interval_s`, `threshold`, and `operator` (`value`, `sampled_at`, and `device` are null
-when no sample is stored for that family).
+metric cell an object with `value`, `unit` (`percent`, `bytes_per_sec`, or `bits_per_sec`), `sampled_at`,
+`device`, `collected`, `reason`, `interval_s`, `threshold`, and `operator` (`value`, `sampled_at`, and
+`device` are null when no sample is stored for that family). Always read the `net` value as bits per
+second, even where an older server labels it `bytes_per_sec`.
 
 `metric_severity` is `critical`, `warning`, `info`, or null without `alert:read`. Each cell's
 `threshold` is a number or null and `operator` is `gte`, `lte`, or null; both are always null

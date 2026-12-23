@@ -1229,9 +1229,11 @@ async def get_server_metrics_summary(
         'servers in one request; each cell says whether the value is missing, '
         'stale or not collected. Each row carries the cells `cpu`, `memory`, '
         '`disk-usage`, `disk-io`, and `net`, each holding `value`, `unit` '
-        '("percent" or "bytes_per_sec"), `sampled_at`, `device`, `collected`, '
-        '`reason`, and `interval_s`; `value`, `sampled_at`, and `device` are '
-        'null when no sample is stored for that family. Results are paginated '
+        '("percent", "bytes_per_sec" or "bits_per_sec"), `sampled_at`, `device`, '
+        '`collected`, `reason`, and `interval_s`; `value`, `sampled_at`, and '
+        '`device` are null when no sample is stored for that family. Always read '
+        'the `net` value as bits per second, even where an older server labels it '
+        '"bytes_per_sec". Results are paginated '
         'the same way as list_servers: compare `count` with `results` and '
         'follow `next`. Rows include '
         'metric_severity (critical, warning, info or null without alert:read). '
@@ -1301,10 +1303,12 @@ async def list_latest_metrics(
         `summary`, and `results`—each result an `{id, name, is_connected,
         metric_severity, cpu, memory, "disk-usage", "disk-io", net}` row,
         every metric cell an object with
-        `value`, `unit` ("percent" or "bytes_per_sec"), `sampled_at`, `device`,
-        `collected`, `reason`, `interval_s`, `threshold`, and `operator`
-        (`value`, `sampled_at`, and `device` are null when no sample is stored
-        for that family).
+        `value`, `unit` ("percent", "bytes_per_sec" or "bits_per_sec"),
+        `sampled_at`, `device`, `collected`, `reason`, `interval_s`,
+        `threshold`, and `operator` (`value`, `sampled_at`, and `device` are
+        null when no sample is stored for that family).
+        Always read the `net` value as bits per second, even where an older
+        server labels it "bytes_per_sec".
         `metric_severity` is critical, warning, info, or null without alert:read.
         `threshold` is a number or null; `operator` is gte, lte, or null. Both
         are null for disk-io and net, or without rule override read access.
