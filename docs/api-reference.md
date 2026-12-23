@@ -287,9 +287,10 @@ deployment that supports them; earlier deployments omit them.
 
 **Response:** `count`, `current`, `next`, `previous`, `last`, `summary`, and `results`—each result an
 `{id, name, is_connected, metric_severity, cpu, memory, "disk-usage", "disk-io", net}` row, every
-metric cell an object with `value`, `unit` (`percent` or `bytes_per_sec`), `sampled_at`, `device`, `collected`,
-`reason`, `interval_s`, `threshold`, and `operator` (`value`, `sampled_at`, and `device` are null
-when no sample is stored for that family).
+metric cell an object with `value`, `unit` (`percent`, `bytes_per_sec`, or `bits_per_sec`), `sampled_at`,
+`device`, `collected`, `reason`, `interval_s`, `threshold`, and `operator` (`value`, `sampled_at`, and
+`device` are null when no sample is stored for that family). Always read the `net` value as bits per
+second, even where an older server labels it `bytes_per_sec`.
 
 `metric_severity` is `critical`, `warning`, `info`, or null without `alert:read`. Each cell's
 `threshold` is a number or null and `operator` is `gte`, `lte`, or null; both are always null
@@ -1004,7 +1005,7 @@ Update an existing user profile.
 - `email` (string, optional): New email address
 - `first_name` (string, optional): New first name
 - `last_name` (string, optional): New last name
-- `is_active` (boolean, optional): New active status
+- `is_active` (boolean, optional): New active status. Alpacon 2.48.0 or later needs the web console to reactivate a user: setting `true` on an inactive user returns HTTP 403 (`auth_session_principal_required`) for MCP credentials and personal API tokens.
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 
 **Note:** Only provided fields will be updated. Omitted fields remain unchanged. Group membership is changed through `add_iam_member`/`remove_iam_member`, not here.
