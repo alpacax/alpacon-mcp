@@ -1,36 +1,7 @@
-"""What to do with the file a call wrote, or may have written, on the host."""
+"""What to say about the file a call wrote, or may have written, on the host."""
 
 from utils import mfa_step_up
 from utils.types import ToolResponse
-
-#: Refusals the same content at the same path cannot clear.
-_CONTENT_CODES = frozenset(
-    {
-        'install_file_content_too_large',
-        'install_file_content_not_text',
-        'file_exec_content_too_large',
-        'file_exec_empty_content',
-        'file_too_large',
-    }
-)
-_PATH_CODES = frozenset({'install_file_request_invalid', 'file_exec_invalid_path'})
-
-
-def _reuse(path: str, use_existing: str) -> str:
-    return (
-        f'This call already wrote {path} on the host: if you call again, '
-        f'{use_existing} and leave out overwrite.'
-    )
-
-
-def _failed(response: ToolResponse) -> bool:
-    """Whether a finished command's row says that it failed."""
-    data = response.get('data')
-    if not isinstance(data, dict):
-        return False
-    if (success := data.get('success')) is None:
-        return data.get('status') == 'failed'
-    return not success
 
 
 def _add(response: ToolResponse, advice: str) -> ToolResponse:
@@ -41,13 +12,14 @@ def _add(response: ToolResponse, advice: str) -> ToolResponse:
 
 def _unclear(path: str) -> str:
     return (
-        f'The file may already be at {path} on the host: check there before calling '
-        'again, and if it holds a secret, replace it with overwrite=true or delete it.'
+        f'The file may be at {path} on the host. If it holds a secret, check whether '
+        'that copy is yours before you replace or delete it.'
     )
 
 
 def note_maybe_written(path: str) -> None:
-    """note_written from the moment the host may have started the transfer."""
+    """Have an answer the tool does not build itself, such as an MFA step-up, say
+    that the host may have started the transfer."""
     mfa_step_up.note_retry(_unclear(path))
 
 
@@ -56,49 +28,50 @@ def add_maybe_written_advice(response: ToolResponse, path: str) -> ToolResponse:
     return _add(response, _unclear(path))
 
 
-def note_written(path: str, use_existing: str) -> None:
-    """Have an answer the tool does not build itself, such as an MFA step-up, say
-    that the file is written."""
-    mfa_step_up.note_retry(_reuse(path, use_existing))
+def _run_again(path: str) -> str:
+    return (
+        f'This call already wrote {path} on the host: to call again, pass the same '
+        'content and leave out write_file and overwrite.'
+    )
 
 
-def add_written_file_advice(
-    response: ToolResponse, *, path: str, use_existing: str, installs: bool = False
-) -> ToolResponse:
-    """End next_action with what a further call does about the file this one wrote.
-    `use_existing` says how the calling tool takes the file already there. A script that
-    ran and failed gets none; `installs` is a command that only copies the file."""
-    if response.get('status') == 'success' and not (
-        {'sudo_hint', 'error_phase_hint'} & response.keys()
+def note_script_written(path: str) -> None:
+    """note_maybe_written for a script that is written."""
+    mfa_step_up.note_retry(_run_again(path))
+
+
+def add_written_advice(
+    response: ToolResponse, path: str, *, installs: bool = False
+) -> None:
+    """End next_action with what is left to do about the file this call wrote. An
+    install needs nothing but the same call again, except after a credential."""
+    if response.get('error_code') == 'command_inline_credential':
+        _add(
+            response,
+            f'The copy this call wrote, secret included, is still at {path} on the '
+            'host: pass the corrected content with overwrite=true to replace it, or '
+            'delete it.',
+        )
+    elif not installs and (
+        response.get('status') != 'success'  # else the script ran
+        or {'sudo_hint', 'error_phase_hint'} & response.keys()
     ):
-        if installs and _failed(response):
-            return _add(
-                response,
-                f'{_reuse(path, use_existing)} If the command refused SOURCE, pass '
-                'content again with overwrite=true instead.',
-            )
-        return response  # the command ran
+        _add(response, _run_again(path))
+
+
+def add_existing_source_advice(response: ToolResponse, path: str) -> None:
+    """End next_action with what to do about a source this call left as it was, when
+    the install failed or its content has to change."""
     data = response.get('data')
-    phase = data.get('error_phase') if isinstance(data, dict) else None
-    match response.get('error_code') or phase:
-        case 'command_inline_credential':
-            advice = (
-                f'The copy this call wrote, secret included, is still at {path} on '
-                'the host: pass the corrected content with overwrite=true to '
-                'replace it, or delete it.'
-            )
-        case str() as code if code in _CONTENT_CODES:
-            advice = (
-                f'The copy this call wrote is still at {path} on the host: pass '
-                'overwrite=true if you change the content, or delete it if nothing '
-                'uses it.'
-            )
-        case str() as code if code in _PATH_CODES:
-            advice = (
-                f'The copy this call wrote is still at {path} on the host: '
-                f'{use_existing} if that path stays the same, or delete the copy if '
-                'you choose another.'
-            )
-        case _:
-            advice = _reuse(path, use_existing)
-    return _add(response, advice)
+    failed = isinstance(data, dict) and (
+        data.get('success') is False or data.get('status') == 'failed'
+    )
+    if response.get('error_code') == 'command_inline_credential' or (
+        failed and 'sudo_hint' not in response
+    ):
+        _add(
+            response,
+            f'The file already at {path} was left as it is. If it holds other '
+            'content, check whose file it is before you pass overwrite=true, or '
+            'choose another source path.',
+        )

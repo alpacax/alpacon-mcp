@@ -37,7 +37,12 @@ from tools.command.submission import (
     _submit_file_execution,
 )
 from tools.command.sudo_denial import _attach_sudo_denial
-from tools.command.written_file import add_written_file_advice, note_written
+from tools.command.written_file import (
+    add_existing_source_advice,
+    add_written_advice,
+    note_script_written,
+)
+from utils import mfa_step_up
 from utils.command_rejection import attach_rejection
 from utils.common import (
     FILE_EXEC_INLINE_CREDENTIAL_HINT,
@@ -121,10 +126,6 @@ _CHECK_COMMAND_ID_DESCRIPTION = (
 )
 
 _FILE_TIMEOUT_DESCRIPTION = 'Seconds to wait for the result, default 300 (5 minutes).'
-
-# How each tool takes the file already on the host instead of writing it again.
-_USE_EXISTING_SCRIPT = 'pass read_from_server=true without content or write_file'
-_USE_EXISTING_SOURCE = 'omit content'
 
 _FILE_PATH_DESCRIPTION = (
     'Absolute path of the script on the host, e.g. /opt/deploy.sh; a relative path '
@@ -472,8 +473,8 @@ async def execute_file(
             return {**read, **context}
         content = read
 
-    if write_file and (
-        write_err := await _write_file_to_host(
+    if write_file:
+        written = await _write_file_to_host(
             server_id=server_id,
             path=path,
             content=content,
@@ -484,12 +485,10 @@ async def execute_file(
             work_session_id=work_session_id,
             region=region,
             token=token,
-            use_existing=_USE_EXISTING_SCRIPT,
         )
-    ):
-        return {**write_err, **context}
-    if write_file:
-        note_written(path, _USE_EXISTING_SCRIPT)
+        if isinstance(written, dict):
+            return {**written, **context}
+        note_script_written(path)
 
     exec_data = await _submit_file_execution(
         server_id=server_id,
@@ -531,12 +530,12 @@ async def execute_file(
         )
     response['file'] = file_echo
     if write_file:
-        add_written_file_advice(response, path=path, use_existing=_USE_EXISTING_SCRIPT)
+        add_written_advice(response, path)
     return response
 
 
 @mcp_tool_handler(
-    description='Write a text file to a path that needs root, such as /etc or /usr/local/bin, and show the approver its exact content first. An older Alpacon server shows only the SHA-256: do not claim there that the approver read the content. Pass content and the call writes it to source through WebFTP, then runs one sudo command that copies source to target only if its SHA-256 still matches; omit content to use the file already at source. An existing source is refused unless overwrite=true. Prefer this over "sudo install", "sudo cp" or "sudo tee". The Work Session needs the command, webftp and sudo scopes. Results, approvals and sudo denials follow execute_command; after an approved sudo denial, call again without content. Errors install_file_* say what to fix and have no request waiting. Related: execute_file (run a script), webftp_upload_content (a path that does not need root).',
+    description='Write a text file to a path that needs root, such as /etc or /usr/local/bin, and show the approver its exact content first. An older Alpacon server shows only the SHA-256: do not claim there that the approver read the content. Pass content and the call writes it to source through WebFTP, then runs one sudo command that copies source to target only if its SHA-256 still matches; omit content to use the file already at source. An existing source is left as it is unless overwrite=true, and the install then goes ahead only if it matches content. Prefer this over "sudo install", "sudo cp" or "sudo tee". The Work Session needs the command, webftp and sudo scopes. Results, approvals and sudo denials follow execute_command; after an approved sudo denial, repeat the same call. Errors install_file_* say what to fix and have no request waiting. Related: execute_file (run a script), webftp_upload_content (a path that does not need root).',
     annotations=ADDITIVE,
     meta={
         'anthropic/searchHint': 'install write file root sudo protected path etc cron systemd config'
@@ -565,17 +564,18 @@ async def install_file(
     """Install a file as root from content its approver reads, and wait."""
     token = kwargs.get('token')
     # What was asked for, never the content.
+    install: dict[str, JsonValue] = {
+        'source': source,
+        'target': target,
+        'mode': mode,
+        'owner': owner,
+        'group': group,
+    }
     context = {
         'server_id': server_id,
         'region': region,
         'workspace': workspace,
-        'install': {
-            'source': source,
-            'target': target,
-            'mode': mode,
-            'owner': owner,
-            'group': group,
-        },
+        'install': install,
     }
     if refused := _install_request_refusal(
         source=source, target=target, mode=mode, owner=owner, group=group
@@ -596,15 +596,18 @@ async def install_file(
         )
         if isinstance(read, dict):
             return _name_install_scopes({**read, **context})
-        data = read
+        data, _ = read
 
     line = _install_line(data, source, target, mode, owner, group)
     text = _install_text(data, line)
     if isinstance(text, dict):
         return {**text, **context}
 
-    if content is not None and (
-        write_err := await _write_file_to_host(
+    written = None
+    if content is not None:
+        # An existing source may hold this content already, from an earlier call. If
+        # it holds anything else, the SHA-256 in the line stops the install.
+        written = await _write_file_to_host(
             server_id=server_id,
             path=source,
             content=content,
@@ -615,12 +618,13 @@ async def install_file(
             work_session_id=work_session_id,
             region=region,
             token=token,
-            use_existing=_USE_EXISTING_SOURCE,
+            keep_existing=True,
         )
-    ):
-        return _name_install_scopes({**write_err, **context})
-    if content is not None:
-        note_written(source, _USE_EXISTING_SOURCE)
+        if isinstance(written, dict):
+            return _name_install_scopes({**written, **context})
+        mfa_step_up.note_retry('')  # the same call works again
+        if not written:
+            install['existing_source_used'] = True
 
     exec_data = await _submit_command(
         server_id=server_id,
@@ -648,12 +652,12 @@ async def install_file(
         response['message'] = response['message'].replace(
             INLINE_CREDENTIAL_HINT, INSTALL_FILE_INLINE_CREDENTIAL_HINT
         )
-    response['install'] = context['install']
+    response['install'] = install
     _name_install_scopes(response)
-    if content is not None:
-        add_written_file_advice(
-            response, path=source, use_existing=_USE_EXISTING_SOURCE, installs=True
-        )
+    if written:
+        add_written_advice(response, source, installs=True)
+    elif written is False:
+        add_existing_source_advice(response, source)
     return response
 
 

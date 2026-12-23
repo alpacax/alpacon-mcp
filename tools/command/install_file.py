@@ -6,7 +6,11 @@ from posixpath import normpath
 
 from tools.command.host_file import FILE_CONTENT_MAX_BYTES
 from tools.command.submission import INSTALL_COMMAND
-from utils.common import INSTALL_FILE_REFUSAL_HINTS, error_response
+from utils.common import (
+    INSTALL_FILE_REFUSAL_HINTS,
+    error_response,
+    is_work_session_gate_code,
+)
 from utils.types import ToolErrorResponse, ToolResponse
 
 #: Ceiling the server puts on a command line, in characters.
@@ -25,22 +29,16 @@ _ACCOUNT_ID_MAX = 2**32 - 2
 _NOT_TEXT_RE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]')
 
 
-#: Work Session refusals answered with a new or changed session.
-_NEW_SESSION_CODES = frozenset(
-    {
-        'work_session_required',
-        'work_session_not_usable',
-        'work_session_expired',
-        'work_session_scope_not_allowed',
-    }
-)
-
-
 def _name_install_scopes(response: ToolResponse) -> ToolResponse:
     """Add every scope an install needs to a Work Session refusal: the refusal
     speaks only of the transfer or the command that drew it."""
-    next_action = response.get('next_action')
-    if response.get('code') in _NEW_SESSION_CODES and isinstance(next_action, str):
+    code, next_action = response.get('code'), response.get('next_action')
+    if (
+        isinstance(code, str)
+        and is_work_session_gate_code(code)
+        and code != 'work_session_not_active'  # that session only waits
+        and isinstance(next_action, str)
+    ):
         response['next_action'] = (
             f'{next_action} install_file needs the "command", "webftp" and "sudo" '
             'scopes, so ask for all of them at once.'

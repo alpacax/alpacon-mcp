@@ -129,6 +129,14 @@ def host(mock_http_client, mock_token_manager, fake_clock) -> Iterator[_Host]:
         yield host
 
 
+def _denied(code: str) -> dict[str, JsonValue]:
+    return {
+        'status': 'failed',
+        'exit_code': 1,
+        'result': f'Alpacon denied this sudo command ({code}).\n',
+    }
+
+
 class TestSubmission:
     @pytest.mark.asyncio
     async def test_writes_the_content_then_submits_the_line_with_it(self, host):
@@ -179,14 +187,47 @@ class TestSubmission:
         assert host.bodies['commands']['file_content'] == ''
 
     @pytest.mark.asyncio
-    async def test_an_existing_source_says_how_to_use_it(self, host):
+    @pytest.mark.parametrize(
+        ('row', 'refused', 'advised'),
+        [
+            ({'success': True, 'exit_code': 0}, None, False),
+            ({'success': False, 'exit_code': 1}, None, True),
+            ({'status': 'failed', 'exit_code': 1}, None, True),
+            (_denied('SUDO_APPROVAL_REQUIRED'), None, False),
+            ({'status': 'awaiting_approval', 'handled_at': None}, None, False),
+            ({}, 'command_inline_credential', True),
+            ({}, 'work_session_required', False),
+        ],
+    )
+    async def test_an_existing_source_is_left_as_it_is(
+        self, host, row, refused, advised
+    ):
         host.transfer = {'success': False, 'message': f'{_SOURCE} already exists.'}
+        host.row.update(row)
+        if refused:
+            host.refuses = 'commands'
+            host.refused = _file_exec_envelope(refused)
 
         result = await _install(content=_CONTENT)
 
+        assert host.steps == ['uploads', 'commands']
+        assert host.bodies['commands']['line'] == _line(_CONTENT.encode())
+        assert host.bodies['commands']['file_content'] == _CONTENT
+        assert result['install']['existing_source_used'] is True
+        text = str(result.get('next_action'))
+        assert ('check whose file it is before you pass overwrite=true' in text) is (
+            advised
+        )
+        assert 'The copy this call wrote' not in text
+
+    @pytest.mark.asyncio
+    async def test_a_source_that_exists_despite_overwrite_is_a_failure(self, host):
+        host.transfer = {'success': False, 'message': f'{_SOURCE} already exists.'}
+
+        result = await _install(content=_CONTENT, overwrite=True)
+
         assert result['error_code'] == 'file_write_failed'
-        assert 'overwrite=true to replace it, or omit content' in result['message']
-        assert 'commands' not in host.steps
+        assert host.steps == ['uploads']
 
 
 class TestLocalRefusals:
@@ -309,8 +350,9 @@ class TestWorkSessionRefusals:
             ('work_session_required', True),
             ('work_session_scope_not_allowed', True),
             ('work_session_expired', True),
+            ('work_session_server_not_allowed', True),
+            ('work_session_assignee_mismatch', True),
             ('work_session_not_active', False),
-            ('work_session_assignee_mismatch', False),
         ],
     )
     async def test_a_new_session_is_asked_for_with_every_scope(
@@ -328,62 +370,48 @@ class TestWorkSessionRefusals:
             assert 'commands' not in host.steps
 
 
-def _denied(code: str) -> dict[str, JsonValue]:
-    return {
-        'status': 'failed',
-        'exit_code': 1,
-        'result': f'Alpacon denied this sudo command ({code}).\n',
-    }
-
-
-_REUSE = 'if you call again, '
+_RUN_AGAIN = 'pass the same content and leave out write_file and overwrite'
 _REPLACE_SECRET = 'pass the corrected content with overwrite=true to replace it'
-_IF_CHANGED = 'pass overwrite=true if you change the content, or delete it'
-_IF_SAME_PATH = 'if that path stays the same, or delete the copy'
 
 
 class TestRefusedAfterTheWrite:
-    """Whatever ends a call after its write, next_action says what to do with the file."""
+    """A script's next_action says how to run the written file. An install needs only
+    the same call again, so it speaks of the file after a credential alone."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('tool', ['install_file', 'execute_file'])
     @pytest.mark.parametrize(
-        ('refused', 'row', 'status', 'advice'),
+        ('refused', 'row', 'status'),
         [
-            ('work_session_required', {}, None, _REUSE),
-            ('work_session_scope_not_allowed', {}, None, _REUSE),
-            ('work_session_not_active', {}, None, _REUSE),
-            ('command_inline_credential', {}, 'error', _REPLACE_SECRET),
-            ('install_file_unsupported_agent', {}, 'error', _REUSE),
-            ('file_exec_unsupported_agent', {}, 'error', _REUSE),
-            ('install_file_request_invalid', {}, 'error', _IF_SAME_PATH),
-            ('install_file_content_mismatch', {}, 'error', _REUSE),
-            ('install_file_content_not_text', {}, 'error', _IF_CHANGED),
-            ('a_code_of_a_newer_server', {}, 'error', _REUSE),
-            ({'error': 'Timeout', 'outcome_unknown': True}, {}, 'error', _REUSE),
-            (MfaStepUpRequired('command'), {}, 'mfa_required', _REUSE),
-            (None, _denied('SUDO_APPROVAL_REQUIRED'), 'success', _REUSE),
-            (None, _denied('SUDO_RISK_DENIED'), 'success', _REUSE),
-            (None, {'status': 'rejected'}, 'error', _REUSE),
-            (None, {'status': 'cancelled', 'handled_at': None}, 'error', _REUSE),
+            ('work_session_required', {}, None),
+            ('work_session_scope_not_allowed', {}, None),
+            ('work_session_not_active', {}, None),
+            ('command_inline_credential', {}, 'error'),
+            ('install_file_unsupported_agent', {}, 'error'),
+            ('file_exec_unsupported_agent', {}, 'error'),
+            ('a_code_of_a_newer_server', {}, 'error'),
+            ({'error': 'Timeout', 'outcome_unknown': True}, {}, 'error'),
+            (MfaStepUpRequired('command'), {}, 'mfa_required'),
+            (None, _denied('SUDO_APPROVAL_REQUIRED'), 'success'),
+            (None, _denied('SUDO_RISK_DENIED'), 'success'),
+            (None, {'status': 'rejected'}, 'error'),
+            (None, {'status': 'cancelled', 'handled_at': None}, 'error'),
             (
                 None,
                 {'status': 'awaiting_purpose', 'handled_at': None},
                 'purpose_required',
-                _REUSE,
             ),
             (
                 None,
                 {'status': 'awaiting_approval', 'handled_at': None},
                 'pending_approval',
-                _REUSE,
             ),
-            (None, {'status': 'queued', 'handled_at': None}, 'error', _REUSE),
-            ('unreadable', {}, 'error', _REUSE),
+            (None, {'status': 'queued', 'handled_at': None}, 'error'),
+            ('unreadable', {}, 'error'),
         ],
     )
     async def test_says_what_to_do_with_the_file(
-        self, host, tool, refused, row, status, advice
+        self, host, tool, refused, row, status
     ):
         host.row.update(row)
         if refused == 'unreadable':
@@ -412,15 +440,17 @@ class TestRefusedAfterTheWrite:
         assert host.steps == ['uploads', 'commands']
         if status is not None:
             assert result['status'] == status
-        text = result['message' if status == 'mfa_required' else 'next_action']
+        text = str(result.get('message' if status == 'mfa_required' else 'next_action'))
+        if refused == 'command_inline_credential':
+            advice = _REPLACE_SECRET
+        elif tool == 'execute_file':
+            advice = _RUN_AGAIN
+        else:
+            assert 'This call already wrote' not in text
+            assert 'overwrite' not in text
+            return
         assert text.count(advice) == 1
         assert _SOURCE in text
-        if advice in (_REUSE, _IF_SAME_PATH):
-            reuse = {
-                'install_file': 'omit content',
-                'execute_file': 'pass read_from_server=true without content or write_file',
-            }
-            assert reuse[tool] in text
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('tool', ['install_file', 'execute_file'])
@@ -476,7 +506,9 @@ class TestRefusedAfterTheWrite:
         assert host.steps == ['uploads']
         assert result.get('error_code') == code
         field = 'message' if result['status'] == 'mfa_required' else 'next_action'
-        advice = f'The file may already be at {_SOURCE} on the host: check there'
+        advice = (
+            f'The file may be at {_SOURCE} on the host. If it holds a secret, check'
+        )
         assert str(result.get(field)).count(advice) == unclear
 
     @pytest.mark.asyncio
@@ -492,27 +524,25 @@ class TestRefusedAfterTheWrite:
         assert 'next_action' not in result
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ('tool', 'row', 'advised'),
-        [
-            ('install_file', {'status': 'failed', 'exit_code': 1}, True),
-            ('install_file', {'success': False}, True),
-            ('install_file', {'success': True, 'exit_code': 0}, False),
-            ('execute_file', {'status': 'failed', 'exit_code': 1}, False),
-        ],
-    )
-    async def test_after_the_command_ran_speaks_only_of_a_failed_install(
-        self, host, tool, row, advised
-    ):
+    @pytest.mark.parametrize('tool', ['install_file', 'execute_file'])
+    @pytest.mark.parametrize('row', [{'status': 'failed', 'exit_code': 1}, {}])
+    async def test_is_silent_once_the_command_ran(self, host, tool, row):
         host.row.update(row)
 
-        text = str((await self._call(tool, write=True)).get('next_action'))
+        assert 'next_action' not in await self._call(tool, write=True)
 
-        assert (_REUSE + 'omit content' in text) is advised
-        assert (
-            'If the command refused SOURCE, pass content again with overwrite=true'
-            in text
-        ) is advised
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('tool', ['install_file', 'execute_file'])
+    @pytest.mark.parametrize('write', [True, False])
+    async def test_a_refused_transfer_gets_the_hints_of_a_transfer(
+        self, host, tool, write
+    ):
+        host.refuses = 'transfer'
+        host.refused = {'error': 'HTTP Error', 'status_code': 403}
+
+        result = await self._call(tool, write=write)
+
+        assert result['related_tools'] == ['list_file_acls', 'create_file_acl']
 
     async def _call(self, tool, *, write, timeout=300):
         if tool == 'install_file':

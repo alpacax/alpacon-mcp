@@ -721,10 +721,14 @@ With `content`, the call writes it to `source` on the host through WebFTP. It th
 command, `sudo /usr/bin/alpamon install-file --sha256 ... SOURCE TARGET`, with the content beside it
 in `file_content`. The agent writes `target` only if `source` still has that SHA-256.
 
+A file already at `source` is left as it is unless `overwrite` is true, and the install goes ahead
+only if it matches `content`. The same call can therefore be repeated after a refusal, a failed
+write or a failed run.
+
 One approval covers the command and its `sudo`, unless a workspace rule asks for more; the write to
 `source` asks for none. When the session's assignee, not an approver, confirms an agent's command,
 that confirmation does not cover the `sudo`: it can wait for an approver separately, and the call is
-then repeated without `content`.
+then repeated.
 
 **Parameters:**
 - `server_id` (string): Server UUID
@@ -735,7 +739,7 @@ then repeated without `content`.
 - `content` (string, optional): The full text to write to `source` first, up to 64 KB (65536 UTF-8 bytes); `""` is an empty file. Omitted, the call reads the file already at `source` as `username`
 - `owner` (string, default: "root"): Owner of `target`, a name or a number
 - `group` (string, default: "root"): Group of `target`, a name or a number
-- `overwrite` (boolean, default: false): Replace a file already at `source`; it does not affect `target`
+- `overwrite` (boolean, default: false): Replace a file already at `source` instead of leaving it as it is; it does not affect `target`
 - `username` (string, optional): Account that writes or reads `source` and runs the command
 - `groupname` (string, optional): Same semantics as on `execute_file`
 - `timeout` (integer, default: 300): Timeout in seconds; the write or read comes before it
@@ -746,10 +750,10 @@ then repeated without `content`.
 `source` and `target` use letters, digits and `._/@+-`, and must differ.
 
 **Response:** the same shape as `execute_command`, including `pending_approval`, `purpose_required`
-and `sudo_denial`, plus an `install` object echoing the paths, mode, owner and group. No response
-carries the content. After an approved sudo denial, call again without `content`, because the file is
-already at `source`. When a call wrote `source` and is then refused, `next_action` says whether to
-omit `content` on the next call or to replace that copy with `overwrite=true`.
+and `sudo_denial`, plus an `install` object echoing the paths, mode, owner and group.
+`install.existing_source_used` is true when the call left a file already at `source` as it was; if
+that install then fails, `next_action` says what to do in case the file holds other content. No
+response carries the content.
 
 **Refusals** come back as `status: "error"` with `error_code` set, and nothing waits behind them:
 `install_file_request_invalid` (a path, mode or account the command cannot carry, or a path that
