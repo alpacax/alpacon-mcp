@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- When a person has blocked an AI agent, a tool returns the server's 403 refusal, `agent_blocked` or `workspace_agents_blocked`, with its `hint`, `gate`, `missing`, `reason_class` and `next_step`, and ends there: a command poll adds no recovery hints, a cursor walk offers no retry, and a sequential `execute_command_multi_server` sends nothing to the remaining servers. A command that ended because its agent was blocked is `status: "error"` with `denial_code: "agent_blocked"` and the command row in `details`. A client that gets any of these should stop and tell the person it works for; other responses are unchanged.
 - The MCP server replaces Auth0's `access_denied` text with guidance for `signed_out`, `You signed out other devices. Sign in again to approve this one.`, `Sign in with your original sign-in method.` and descriptions starting with `Please verify your email address.`, with separate retry advice when Auth0 reports that it couldn't send the email. For these matches, ledger device token polling returns guidance in `message` with `detail` set to `null`, and the OAuth callback uses `error_description` when it forwards a denial to the client. A denial during the optional ledger stage still lets regular sign-in continue without forwarding the error.
 
 ### Removed
