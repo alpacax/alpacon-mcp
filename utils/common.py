@@ -249,6 +249,35 @@ FILE_EXEC_REFUSAL_HINTS: dict[str, str] = {
     ),
 }
 
+#: Refusals install_file answers with on submit. install_file renders the same
+#: text when it refuses locally.
+INSTALL_FILE_REFUSAL_HINTS: dict[str, str] = {
+    'install_file_request_invalid': (
+        'The server refused the install command. A path that looks like a '
+        'credential is refused, because the approver could not read it: choose '
+        'another source or target.'
+    ),
+    'install_file_content_mismatch': (
+        'content does not match the SHA-256 in the command. Call install_file '
+        'again; if it repeats, tell the user it is a bug in this MCP server.'
+    ),
+    'install_file_content_too_large': (
+        'content is over the 64 KB (65536-byte) ceiling. "sudo install" through '
+        'execute_command takes a larger file already on the host, but the '
+        'approver does not see its content.'
+    ),
+    'install_file_content_not_text': (
+        'content is not plain text, so an approver cannot read it. Once the file '
+        'is on the host, run "sudo /usr/bin/alpamon install-file" through '
+        'execute_command; the approver then sees only its SHA-256.'
+    ),
+    'install_file_unsupported_agent': (
+        'The agent on this server does not support install_file. Upgrade it '
+        '(upgrade_agent). Until then "sudo install" through execute_command '
+        "works, but the approver does not see the file's content."
+    ),
+}
+
 #: HTTP 503: alpacon-server could not check the credential (identity provider,
 #: cache or database outage). Unlike a 401 the credential was not refused.
 AUTH_VERIFICATION_UNAVAILABLE_HINT = (
@@ -279,6 +308,14 @@ FILE_EXEC_INLINE_CREDENTIAL_HINT = (
     'environment on the host at run time, then resubmit; the file lane does not '
     'accept env, and moving the run to execute_command would leave the script '
     'unreviewed.'
+)
+
+#: The same refusal on install_file, where the secret sits in the file.
+INSTALL_FILE_INLINE_CREDENTIAL_HINT = (
+    'The server rejected this file because it carries a credential, which would '
+    'otherwise be stored with the approval record. Take the secret out of the '
+    'file and call install_file again. A script can read it from another file '
+    'or the environment on the host at run time.'
 )
 
 #: The workspace extension gates: endpoints owned by a workspace extension
@@ -438,6 +475,7 @@ _ERROR_CODE_HINT: dict[str, str] = {
         'directory, set archive_home=true.'
     ),
     **FILE_EXEC_REFUSAL_HINTS,
+    **INSTALL_FILE_REFUSAL_HINTS,
     **ALERT_RULE_PREVIEW_REFUSAL_HINTS,
     **AGENT_ROLLOUT_POLICY_REFUSAL_HINTS,
     **ENABLED_EXTENSIONS_REFUSAL_HINTS,

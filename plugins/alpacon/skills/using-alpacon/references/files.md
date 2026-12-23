@@ -45,6 +45,15 @@ Read the dry-run result before submitting the same content with `args=["--apply"
 
 Do not `kubectl cp` a script into a container and then run `python /tmp/script.py --apply`: the command lines expose the copy and path, not the code. A verified wrapper that merely runs that path does not verify the copied script. Embed the full code in the reviewed heredoc instead.
 
+### Write a file at a path that needs root
+
+Use `install_file` for a file under a path such as `/etc` or `/usr/local/bin`, not `sudo install`, `sudo cp` or `sudo tee`: the approver reads the file's exact content before deciding.
+
+- Pass the full text as `content` with `source` (a path `username` can write), `target` and `mode`. `owner` and `group` default to `root`. One call writes `source` and submits the install.
+- After an approved `sudo_denial`, call again without `content`: the file is already at `source`.
+- The Work Session needs the `command`, `webftp` and `sudo` scopes.
+- `install_file_request_invalid`, `install_file_content_too_large`, `install_file_content_not_text` and `install_file_unsupported_agent` have no request waiting. The message says what to change.
+
 ### Refusals that do not wait for anyone
 
 These come back as `error_code`. Nothing waits behind them, so fix the call or switch lanes; do not wait or resend unchanged.

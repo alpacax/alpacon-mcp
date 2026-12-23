@@ -16,6 +16,9 @@ PURPOSE_MAX_LENGTH = 2000
 #: what actually executes.
 DEFAULT_INTERPRETER = '/bin/bash'
 
+#: What an install_file line starts with. The server accepts exactly this form.
+INSTALL_COMMAND = 'sudo /usr/bin/alpamon install-file'
+
 type _CommandRecord = Mapping[str, JsonValue]  # one command row, as read
 
 
@@ -75,6 +78,7 @@ async def _submit_command(
     run_after: list[str] | None = None,
     scheduled_at: str | None = None,
     data: str | None = None,
+    file_content: str | None = None,
     work_session_id: str | None = None,
     purpose: str | None = None,
     purpose_demand_supported: bool = False,
@@ -94,6 +98,9 @@ async def _submit_command(
         command_data['env'] = env
     if data:
         command_data['data'] = data
+    # An empty file is content too. An older server ignores the field.
+    if file_content is not None:
+        command_data['file_content'] = file_content
     command_data.update(
         _requester_fields(
             username=username,
@@ -175,12 +182,17 @@ async def _get_command_result(
     *,
     token: str | None = None,
 ) -> JsonValue:
-    return await http_client.get(
+    row = await http_client.get(
         region=region,
         workspace=workspace,
         endpoint=f'/api/events/commands/{command_id}/',
         token=token,
     )
+    # The row repeats the file an install command writes; an answer about the
+    # command has no use for it.
+    if isinstance(row, dict) and str(row.get('line')).startswith(INSTALL_COMMAND):
+        row.pop('file_content', None)
+    return row
 
 
 async def _answer_purpose_demand(

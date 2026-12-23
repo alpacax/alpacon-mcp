@@ -712,6 +712,47 @@ Phases: `file_hash_mismatch` (the file changed after it was verified; re-run `ex
 `file_*` phase gets a generic file-lane hint. The same field is attached to `list_commands` entries
 and to `execute_command` results; other phases carry no hint.
 
+### `install_file`
+Write a text file to a path that needs root, with the approver reading its exact content first, and
+wait for the result.
+
+With `content`, the call writes it to `source` on the host through WebFTP. It then submits one
+command, `sudo /usr/bin/alpamon install-file --sha256 ... SOURCE TARGET`, with the content beside it
+in `file_content`. The agent writes `target` only if `source` still has that SHA-256. One approval
+covers the command unless a workspace rule asks for more; the write itself asks for none.
+
+**Parameters:**
+- `server_id` (string): Server UUID
+- `source` (string): Absolute path of the file on the host. It stays there afterwards
+- `target` (string): Absolute path to write as root. An existing file is replaced
+- `mode` (string): Three octal digits, such as `"644"`
+- `workspace` (string): Workspace name
+- `content` (string, optional): The full text to write to `source` first, up to 64 KB (65536 UTF-8 bytes); `""` is an empty file. Omitted, the call reads the file already at `source` as `username`
+- `owner` (string, default: "root"): Owner of `target`, a name or a number
+- `group` (string, default: "root"): Group of `target`, a name or a number
+- `overwrite` (boolean, default: false): Replace a file already at `source`; it does not affect `target`
+- `username` (string, optional): Account that writes or reads `source` and runs the command
+- `groupname` (string, optional): Same semantics as on `execute_file`
+- `timeout` (integer, default: 300): Timeout in seconds; the write or read comes before it
+- `work_session_id` (string, optional): Same semantics as on `execute_file`. The session needs the `command`, `webftp` and `sudo` scopes
+- `purpose` (string, optional): Same semantics as on `execute_command`
+- `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
+
+`source` and `target` use letters, digits and `._/@+-`.
+
+**Response:** the same shape as `execute_command`, including `pending_approval`, `purpose_required`
+and `sudo_denial`, plus an `install` object echoing the paths, mode, owner and group. No response
+carries the content. After an approved sudo denial, call again without `content`, because the file is
+already at `source`.
+
+**Refusals** come back as `status: "error"` with `error_code` set, and nothing waits behind them:
+`install_file_request_invalid` (a path, mode or account the command cannot carry, or a path that
+looks like a credential), `install_file_content_mismatch`, `install_file_content_too_large`,
+`install_file_content_not_text`, and `install_file_unsupported_agent` (upgrade the agent). Size,
+text, paths, mode and accounts are checked before the write. A failed write or read uses the
+`file_write_*` and `file_read_*` codes of `execute_file`. An Alpacon server older than this feature
+ignores `file_content`, so its approver sees only the command.
+
 ### `list_commands`
 List recent command history.
 

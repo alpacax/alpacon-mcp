@@ -1,4 +1,4 @@
-"""Read and write verified-file scripts on a host over WebFTP."""
+"""Read and write execute_file and install_file files on a host over WebFTP."""
 
 import httpx
 
@@ -127,8 +127,56 @@ async def _read_file_from_host(
     region: str,
     token: str | None,
 ) -> str | ToolErrorResponse:
-    """Read `path` from the host through WebFTP, returning its UTF-8 contents
-    unnormalized or an error response."""
+    """Read a script at `path` from the host through WebFTP, returning its UTF-8
+    contents unnormalized or an error response."""
+    body = await _read_bytes_from_host(
+        server_id=server_id,
+        path=path,
+        workspace=workspace,
+        username=username,
+        work_session_id=work_session_id,
+        region=region,
+        token=token,
+    )
+    if isinstance(body, dict):
+        return body
+    if not body:
+        return error_response(
+            f'{path} is empty on the host, so nothing was submitted: an empty '
+            'entrypoint has nothing to verify.',
+            error_code='file_exec_empty_content',
+        )
+    if len(body) > FILE_CONTENT_MAX_BYTES:
+        return error_response(
+            f'{path} on the host is over the 64 KB (65536-byte) ceiling, so '
+            'nothing was submitted. Split the script, or move bulk data out of '
+            'the entrypoint into a file it reads.',
+            error_code='file_exec_content_too_large',
+        )
+    try:
+        return body.decode('utf-8')
+    except UnicodeDecodeError:
+        # content travels as a JSON string, so bytes that are not UTF-8 cannot
+        # be submitted as they are, and changing them would fail the hash.
+        return error_response(
+            f'Could not read {path} from the host, so nothing was submitted: '
+            'the file is not UTF-8 text, so its exact bytes cannot be submitted',
+            error_code='file_read_failed',
+        )
+
+
+async def _read_bytes_from_host(
+    *,
+    server_id: str,
+    path: str,
+    workspace: str,
+    username: str | None,
+    work_session_id: str | None,
+    region: str,
+    token: str | None,
+) -> bytes | ToolErrorResponse:
+    """Read at most FILE_CONTENT_MAX_BYTES + 1 bytes of `path` from the host
+    through WebFTP, or return an error response."""
     download_data: dict[str, object] = {
         'server': server_id,
         'name': path.rsplit('/', 1)[-1],
@@ -189,8 +237,7 @@ async def _read_file_from_host(
         )
     timed_out = error_response(
         f'{path} was not read from the host in time, so nothing was '
-        'submitted. Re-run execute_file with read_from_server once the '
-        'host is reachable.',
+        'submitted. Repeat the call once the host is reachable.',
         error_code='file_read_timeout',
         download_id=download_id,
     )
@@ -243,29 +290,7 @@ async def _read_file_from_host(
     body = await _get_capped(download_url, FILE_CONTENT_MAX_BYTES)
     if isinstance(body, str):
         return _failed(body, download_id=download_id)
-
-    if not body:
-        return error_response(
-            f'{path} is empty on the host, so nothing was submitted: an empty '
-            'entrypoint has nothing to verify.',
-            error_code='file_exec_empty_content',
-        )
-    if len(body) > FILE_CONTENT_MAX_BYTES:
-        return error_response(
-            f'{path} on the host is over the 64 KB (65536-byte) ceiling, so '
-            'nothing was submitted. Split the script, or move bulk data out of '
-            'the entrypoint into a file it reads.',
-            error_code='file_exec_content_too_large',
-        )
-    try:
-        return body.decode('utf-8')
-    except UnicodeDecodeError:
-        # content travels as a JSON string, so bytes that are not UTF-8 cannot
-        # be submitted as they are, and changing them would fail the hash.
-        return _failed(
-            'the file is not UTF-8 text, so its exact bytes cannot be submitted',
-            download_id=download_id,
-        )
+    return body
 
 
 async def _write_file_to_host(
@@ -280,9 +305,11 @@ async def _write_file_to_host(
     work_session_id: str | None,
     region: str,
     token: str | None,
+    use_existing: str = 'read_from_server=true without content',
 ) -> ToolErrorResponse | None:
     """Write `content` (UTF-8) to `path` through WebFTP and wait; return an
-    error response, or None once written. An existing file needs `overwrite`."""
+    error response, or None once written. An existing file needs `overwrite`;
+    `use_existing` says how the calling tool takes the file already there."""
     upload_data: dict[str, object] = {
         'server': server_id,
         'name': path.rsplit('/', 1)[-1],
@@ -372,16 +399,16 @@ async def _write_file_to_host(
             # The agent answers "PATH already exists." for an existing file.
             if not overwrite and 'already exists' in reason:
                 reason += (
-                    ' Pass overwrite=true to replace it, or read_from_server=true'
-                    ' without content to run the file already there.'
+                    f' Pass overwrite=true to replace it, or {use_existing}'
+                    ' to use the file already there.'
                 )
             return _failed(reason, upload_id=upload_id)
         case TimedOut():
             return error_response(
                 f'{path} was not reported written on the host in time, so nothing '
-                'was submitted. Re-run execute_file with write_file once the host '
-                'is reachable; if the write landed late, the file is now there, so '
-                'pass overwrite=true or run it with read_from_server.',
+                'was submitted. Repeat the call once the host is reachable; if the '
+                'write landed late, the file is now there, so pass overwrite=true, '
+                f'or {use_existing} to use it.',
                 error_code='file_write_timeout',
                 upload_id=upload_id,
             )

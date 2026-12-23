@@ -8,8 +8,14 @@ from pydantic import Field, Strict
 from tools.command.file_lane import _attach_file_phase_hint, _attach_use_file_execution
 from tools.command.host_file import (
     FILE_CONTENT_MAX_BYTES,
+    _read_bytes_from_host,
     _read_file_from_host,
     _write_file_to_host,
+)
+from tools.command.install_file import (
+    _install_line,
+    _install_request_refusal,
+    _install_text,
 )
 from tools.command.pause import _attach_work_session_pause
 from tools.command.results import (
@@ -35,6 +41,7 @@ from utils.common import (
     FILE_EXEC_INLINE_CREDENTIAL_HINT,
     FILE_EXEC_REFUSAL_HINTS,
     INLINE_CREDENTIAL_HINT,
+    INSTALL_FILE_INLINE_CREDENTIAL_HINT,
     PAGE_DESCRIPTION,
     RefusalRendering,
     build_list_params,
@@ -141,6 +148,18 @@ _GROUPNAME_DESCRIPTION = (
 _FILE_USERNAME_DESCRIPTION = (
     'Pass it whenever ownership matters; omitted, the writing account is the '
     "server's WebFTP default."
+)
+
+_INSTALL_SOURCE_DESCRIPTION = (
+    'Absolute path of the file on the host that is copied to target, in a '
+    'directory username can write, e.g. /home/alice/backup.sh.'
+)
+
+_INSTALL_TARGET_DESCRIPTION = 'Absolute path to write as root; it is replaced.'
+
+_INSTALL_CONTENT_DESCRIPTION = (
+    'The full text to write to source first, up to 64 KB; "" is an empty file. '
+    'Omit it to use the file already at source.'
 )
 
 _REUSE_DAYS_DESCRIPTION = (
@@ -502,6 +521,121 @@ async def execute_file(
             INLINE_CREDENTIAL_HINT, FILE_EXEC_INLINE_CREDENTIAL_HINT
         )
     response['file'] = file_echo
+    return response
+
+
+@mcp_tool_handler(
+    description='Write a text file to a path that needs root, such as /etc or /usr/local/bin, with the approver reading its exact content first. Pass content and the call writes it to source through WebFTP, then runs one sudo command that copies source to target only if its SHA-256 still matches; omit content to use the file already at source. An existing source is refused unless overwrite=true. Prefer this over "sudo install", "sudo cp" or "sudo tee", whose approver cannot see the content. The Work Session needs the command, webftp and sudo scopes. Results, approvals and sudo denials follow execute_command; after an approved sudo denial, call again without content. Errors install_file_* say what to fix and have no request waiting. Related: execute_file (run a script), webftp_upload_content (a path that does not need root).',
+    annotations=ADDITIVE,
+    meta={
+        'anthropic/searchHint': 'install write file root sudo protected path etc cron systemd config'
+    },
+)
+async def install_file(
+    server_id: ServerId,
+    source: Annotated[str, Field(description=_INSTALL_SOURCE_DESCRIPTION)],
+    target: Annotated[str, Field(description=_INSTALL_TARGET_DESCRIPTION)],
+    mode: Annotated[str, Field(description='Mode of target, e.g. "644".')],
+    workspace: str,
+    content: Annotated[
+        str | None, Field(description=_INSTALL_CONTENT_DESCRIPTION)
+    ] = None,
+    owner: str = 'root',
+    group: str = 'root',
+    overwrite: bool = False,
+    username: str | None = None,
+    groupname: Annotated[str | None, Field(description=_GROUPNAME_DESCRIPTION)] = None,
+    timeout: Annotated[int, Field(description=_FILE_TIMEOUT_DESCRIPTION)] = 300,
+    work_session_id: WorkSessionId = None,
+    purpose: Annotated[str | None, Field(description=_FILE_PURPOSE_DESCRIPTION)] = None,
+    region: str = '',
+    **kwargs: str,
+) -> ToolResponse:
+    """Install a file as root from content its approver reads, and wait."""
+    token = kwargs.get('token')
+    # What was asked for, never the content.
+    context = {
+        'server_id': server_id,
+        'region': region,
+        'workspace': workspace,
+        'install': {
+            'source': source,
+            'target': target,
+            'mode': mode,
+            'owner': owner,
+            'group': group,
+        },
+    }
+    if refused := _install_request_refusal(
+        source=source, target=target, mode=mode, owner=owner, group=group
+    ):
+        return {**refused, **context}
+
+    if content is not None:
+        data = content.encode('utf-8')
+    else:
+        read = await _read_bytes_from_host(
+            server_id=server_id,
+            path=source,
+            workspace=workspace,
+            username=username,
+            work_session_id=work_session_id,
+            region=region,
+            token=token,
+        )
+        if isinstance(read, dict):
+            return {**read, **context}
+        data = read
+
+    line = _install_line(data, source, target, mode, owner, group)
+    text = _install_text(data, line)
+    if isinstance(text, dict):
+        return {**text, **context}
+
+    if content is not None and (
+        write_err := await _write_file_to_host(
+            server_id=server_id,
+            path=source,
+            content=content,
+            workspace=workspace,
+            username=username,
+            groupname=groupname,
+            overwrite=overwrite,
+            work_session_id=work_session_id,
+            region=region,
+            token=token,
+            use_existing='omit content',
+        )
+    ):
+        return {**write_err, **context}
+
+    exec_data = await _submit_command(
+        server_id=server_id,
+        command=line,
+        workspace=workspace,
+        username=username,
+        groupname=groupname,
+        file_content=text,
+        work_session_id=work_session_id,
+        purpose=purpose,
+        purpose_demand_supported=True,
+        region=region,
+        token=token,
+    )
+    response = await _settle_submission(
+        exec_data,
+        server_id=server_id,
+        workspace=workspace,
+        timeout=timeout,
+        purpose=purpose,
+        region=region,
+        token=token,
+    )
+    if response.get('error_code') == 'command_inline_credential':
+        response['message'] = response['message'].replace(
+            INLINE_CREDENTIAL_HINT, INSTALL_FILE_INLINE_CREDENTIAL_HINT
+        )
+    response['install'] = context['install']
     return response
 
 

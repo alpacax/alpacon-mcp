@@ -147,12 +147,12 @@ def _detect_error_domain(
     tool_lower = (tool_name or '').lower()
     ep_lower = (endpoint or '').lower()
 
-    # execute_file posts to the command endpoint, but its name does not
-    # contain the word 'command', so it is matched explicitly.
+    # These post to the command endpoint, but their names do not contain the
+    # word 'command', so they are matched explicitly.
     if (
         'command' in msg_lower
         or 'command' in tool_lower
-        or tool_lower == 'execute_file'
+        or tool_lower in {'execute_file', 'install_file'}
     ):
         return 'command'
     # Before the server and user checks: a webhook message may name either.

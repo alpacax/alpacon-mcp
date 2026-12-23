@@ -2821,6 +2821,7 @@ async def test_explain_approval_decision_never_signals(desktop_notifications):
     'tool_name, result, arguments, subject',
     [
         ('execute_file', {'status': 'pending_approval'}, {}, 'Command'),
+        ('install_file', {'status': 'pending_approval'}, {}, 'Command'),
         (
             'execute_command',
             {'status': 'pending_approval'},
