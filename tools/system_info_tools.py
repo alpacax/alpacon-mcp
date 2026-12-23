@@ -11,6 +11,7 @@ from utils.common import (
     PAGE_SIZE_DESCRIPTION,
     build_list_params,
     error_response,
+    refuses_blocked_agent,
     success_response,
     unwrap_http_result,
 )
@@ -479,6 +480,10 @@ async def get_server_overview(
     for result in results:
         if isinstance(result, BaseException) and not isinstance(result, Exception):
             raise result
+
+    for result in results:
+        if not isinstance(result, BaseException) and refuses_blocked_agent(result):
+            return result
 
     overview: dict[str, object] = {
         'server_id': server_id,

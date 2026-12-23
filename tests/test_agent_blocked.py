@@ -3,7 +3,7 @@
 import json
 from collections.abc import Mapping
 from http import HTTPStatus
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -14,7 +14,10 @@ from tools.command_tools import (
     check_command_status,
     execute_command,
     execute_command_multi_server,
+    state_command_purpose,
 )
+from tools.metrics_tools import get_server_metrics_summary, get_top_servers
+from tools.system_info_tools import get_server_overview
 from utils.common import (
     AGENT_BLOCK_TERMINATED_MESSAGE,
     LEGACY_REFUSAL_RENDERING,
@@ -123,6 +126,50 @@ async def test_a_command_poll_ends_with_the_refusal(
     mock_http_client.get.assert_awaited_once()
 
 
+@pytest.mark.parametrize('code', ['agent_blocked', 'workspace_agents_blocked'])
+@pytest.mark.asyncio
+async def test_a_command_poll_ends_on_the_code_alone(
+    code, mock_http_client: MagicMock, mock_token_manager
+):
+    mock_http_client.post.return_value = {'id': 'cmd-1', 'status': 'queued'}
+    mock_http_client.get.return_value = _refused(
+        {'code': code, 'gate': 'block', 'missing': 'unblock'}
+    )
+
+    result = await execute_command(
+        server_id=VALID_SERVER_ID,
+        command='ls',
+        workspace='testworkspace',
+        region='ap1',
+    )
+
+    assert result['error_code'] == code
+    assert result['status_code'] == HTTPStatus.FORBIDDEN
+    assert str(result['message']).endswith(REFUSAL_GATE_HINT['block'])
+    assert 'recovery_hints' not in result
+    mock_http_client.get.assert_awaited_once()
+
+
+@each_block
+@pytest.mark.asyncio
+async def test_a_purpose_answer_gives_only_the_stop(
+    body, mock_http_client: MagicMock, mock_token_manager
+):
+    refused = _refused(body)
+    del refused['message']
+    mock_http_client.post.return_value = refused
+
+    result = await state_command_purpose(
+        command_id='550e8400-e29b-41d4-a716-446655440003',
+        purpose='Check disk space.',
+        workspace='testworkspace',
+        region='ap1',
+    )
+
+    _assert_is(result, body)
+    assert 'check_command_status' not in str(result)
+
+
 @pytest.mark.asyncio
 async def test_another_poll_refusal_still_says_how_to_read_the_command(
     mock_http_client: MagicMock, mock_token_manager
@@ -185,6 +232,64 @@ async def test_a_sequential_fleet_command_goes_on_after_another_refusal(
     )
 
     assert mock_http_client.post.await_count == len(_SERVER_IDS)
+
+
+JOINED_TOOLS = [
+    ('tools.metrics_tools', get_top_servers, {'metric_types': 'cpu,memory'}),
+    (
+        'tools.metrics_tools',
+        get_server_metrics_summary,
+        {'server_id': VALID_SERVER_ID},
+    ),
+    ('tools.system_info_tools', get_server_overview, {'server_id': VALID_SERVER_ID}),
+]
+each_joined_tool = pytest.mark.parametrize(
+    ('module', 'tool', 'arguments'), JOINED_TOOLS, ids=['top', 'summary', 'overview']
+)
+
+
+async def _join(
+    module, tool, arguments, body, *, refused: int | None
+) -> Mapping[str, object]:
+    """Run a joined tool; refuse its nth request, or every request when None."""
+    count = 0
+
+    async def get(**_: object) -> dict[str, JsonValue]:
+        nonlocal count
+        count += 1
+        if refused is None or count == refused:
+            return _refused(body)
+        return {'results': [], 'next': None}
+
+    with patch(f'{module}.http_client') as client:
+        client.get = AsyncMock(side_effect=get)
+        result: Mapping[str, object] = await tool(
+            workspace='testworkspace', region='ap1', **arguments
+        )
+    return result
+
+
+@each_block
+@each_joined_tool
+@pytest.mark.parametrize('refused', [None, 1, 2], ids=['all', 'first', 'second'])
+@pytest.mark.asyncio
+async def test_a_joined_read_returns_the_refusal(
+    module, tool, arguments, body, refused, mock_token_manager
+):
+    result = await _join(module, tool, arguments, body, refused=refused)
+
+    _assert_is(result, body)
+
+
+@each_other
+@each_joined_tool
+@pytest.mark.asyncio
+async def test_a_joined_read_keeps_another_refusal_in_its_part(
+    module, tool, arguments, body, mock_token_manager
+):
+    result = await _join(module, tool, arguments, body, refused=None)
+
+    assert result['status'] == 'success'
 
 
 async def _walk(body: Mapping[str, JsonValue]) -> tuple[Mapping[str, object], int]:

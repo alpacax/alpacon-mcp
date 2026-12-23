@@ -5,7 +5,7 @@ import json
 import os
 import platform
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from typing import Literal, NamedTuple, TypeGuard, assert_never, get_args
@@ -1037,6 +1037,9 @@ def unwrap_http_result(
     server_reason = False
     if has_call:
         message = rendering.typed_message or default_message
+    elif rendering.typed_message and _is_agent_block(status_code, code):
+        # The default may name a next call, and a block leaves none to make.
+        message = rendering.typed_message
     elif code in COMMAND_ENV_REFUSAL_HINTS and body is not None:
         names = body.get('refused_keys')
         if (
@@ -1194,6 +1197,9 @@ def _apply_refusal_outcome(
 
 
 def has_refusal_outcome_fields(result: Mapping[str, object]) -> bool:
+    """Whether a refusal says what happens next; a block does by its code alone."""
+    if _is_agent_block(result.get('status_code'), http_error_code(result)):
+        return True
     if result.get('status_code') not in _OUTCOME_STATUS_CODES:
         return False
     body = _parse_error_body(result)
@@ -1302,6 +1308,22 @@ def _is_agent_block(status_code: object, code: object) -> bool:
 def refuses_blocked_agent(refusal: ToolErrorResponse) -> bool:
     """Whether an `unwrap_http_result` refusal says a person blocked this AI agent."""
     return _is_agent_block(refusal.get('status_code'), refusal.get('error_code'))
+
+
+def agent_block_refusal(
+    results: Iterable[object], **id_context: object
+) -> ToolErrorResponse | None:
+    """The first refusal in a batch that says a person blocked this AI agent.
+
+    A tool that joins several requests returns it as its own result, so a
+    client reads a block in one place."""
+    for result in results:
+        refusal = unwrap_http_result(
+            result, default_message='Request refused', **id_context
+        )
+        if refusal and refuses_blocked_agent(refusal):
+            return refusal
+    return None
 
 
 def terminated_by_agent_block(command: Mapping[str, object]) -> bool:
