@@ -56,8 +56,8 @@ servers and their UUIDs for the calls above.
 @mcp.prompt()
 def guarded_execution(work_session_id: str) -> str:
     """EXECUTION: run commands and transfers inside an approved session, handling HITL."""
-    return f"""You are executing work inside Work Session `{work_session_id}`. Every action
-here is judged in real time and recorded. Follow this discipline.
+    return f"""You are executing work inside Work Session `{work_session_id}`. Alpacon
+reviews commands and records every action here. Follow this discipline.
 
 1. Confirm the session is `active` with `work_session_get` before any action. Read the
    session state from `data.status`, not the top-level `status` (that is just the
@@ -90,10 +90,10 @@ here is judged in real time and recorded. Follow this discipline.
    and `category` on a `pending_approval` result or inside `sudo_denial`. Adjust
    the command, narrow the target, or escalate to a human. Never re-run the identical
    denied command in a loop. Some denials have a second path you can start yourself:
-   `SUDO_INTENT_DEVIATION` means the command was judged off-purpose for the session, so
-   besides waiting for the approval it created you may restate in prose what the session
-   is for with `work_session_update(description=...)`—never paste the command text into
-   the description, which is read by the approver and never executed.
+   `SUDO_INTENT_DEVIATION` means Alpacon found that the command falls outside the
+   session's stated purpose, so besides waiting for the approval it created you may
+   restate in prose what the session is for with `work_session_update(description=...)`—never
+   paste the command text into the description, which is read by the approver and never executed.
    `WORK_SESSION_SCOPE_NOT_ALLOWED` means you may add the missing scope with
    `work_session_update(scopes=[...])`. A title or description edit or an added scope
    made through MCP is queued for its own approval, even for an admin or group manager,

@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The MCP server replaces Auth0's `access_denied` text with guidance for `signed_out`, `You signed out other devices. Sign in again to approve this one.`, `Sign in with your original sign-in method.` and descriptions starting with `Please verify your email address.`, with separate retry advice when Auth0 reports that it couldn't send the email. For these matches, ledger device token polling returns guidance in `message` with `detail` set to `null`, and the OAuth callback uses `error_description` when it forwards a denial to the client. A denial during the optional ledger stage still lets regular sign-in continue without forwarding the error.
+- Command messages, parameter descriptions, the `execute_command`, `execute_file` and `state_command_purpose` descriptions and the `using-alpacon` skill now say who reviews a command and what happens next: Alpacon, the AI review or a human approver, instead of "the assessor", "the gate" and "judged again". Every condition and limit is unchanged, and so are statuses, codes and field names. A client that matches on the text of `message`, `next_action`, `sudo_hint`, `rejection_hint` or `purpose_guidance` should branch on `status`, `category`, `error_code` or `rejection_cause` instead, because wording can change.
 
 ### Removed
 

@@ -18,9 +18,9 @@ _REJECTION_CAUSE_HINT: dict[str, str] = {
     ),
     'risk_denied': f'{REFUSAL_GATE_HINT["risk"]} {_SAME_ANSWER}',
     'risk_unavailable': (
-        'The risk assessor was unavailable, so the command was refused rather '
-        'than run unjudged. Tell a workspace admin, and do not resubmit until '
-        'they say the assessor is back.'
+        'The AI review was unavailable, so the command was refused rather than '
+        'run unreviewed. Tell a workspace admin, and do not resubmit until they '
+        'say the AI review is back.'
     ),
     'approval_policy_denied': (
         "The workspace's approval policy refused this command outright, or nobody "
