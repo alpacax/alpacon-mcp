@@ -748,7 +748,8 @@ then repeated without `content`.
 **Response:** the same shape as `execute_command`, including `pending_approval`, `purpose_required`
 and `sudo_denial`, plus an `install` object echoing the paths, mode, owner and group. No response
 carries the content. After an approved sudo denial, call again without `content`, because the file is
-already at `source`.
+already at `source`. When a call wrote `source` and is then refused, `next_action` says whether to
+omit `content` on the next call or to replace that copy with `overwrite=true`.
 
 **Refusals** come back as `status: "error"` with `error_code` set, and nothing waits behind them:
 `install_file_request_invalid` (a path, mode or account the command cannot carry, or a path that

@@ -14,12 +14,15 @@ from tests.command_support import _file_exec_envelope
 from tests.command_support import mock_http_client as mock_http_client
 from tests.conftest import VALID_SERVER_ID, tool_descriptions
 from tools.command.host_file import FILE_CONTENT_MAX_BYTES
-from tools.command_tools import check_command_status, install_file
+from tools.command_tools import check_command_status, execute_file, install_file
+from utils import mfa_step_up
 from utils.common import (
     INLINE_CREDENTIAL_HINT,
     INSTALL_FILE_INLINE_CREDENTIAL_HINT,
     INSTALL_FILE_REFUSAL_HINTS,
 )
+from utils.error_handler import MfaStepUpRequired
+from utils.mfa_link import MFALink
 from utils.types import JsonValue
 
 _SOURCE = '/home/alice/backup.sh'
@@ -69,7 +72,7 @@ class _Host:
         }
         self.transfer: JsonValue = {'success': True}
         self.on_host = b''
-        self.refused: JsonValue = None
+        self.refused: JsonValue | Exception = None
         self.refuses = ''
         self.put = AsyncMock(return_value=None)
         client.post.side_effect = self._post
@@ -82,6 +85,10 @@ class _Host:
         self.steps.append(name)
         self.bodies[name] = data
         if self.refuses == ('commands' if name == 'commands' else 'transfer'):
+            if isinstance(self.refused, Exception):
+                mfa_step_up.note_sent('POST /api/webftp/uploads/')
+                mfa_step_up.record('command')
+                raise self.refused
             return self.refused
         if name == 'commands':
             return self.submitted
@@ -96,8 +103,8 @@ class _Host:
             submitted = self.bodies['commands']
             return {
                 'id': 'cmd-1',
-                'line': submitted['line'],
-                'file_content': submitted['file_content'],
+                'line': submitted.get('line'),
+                'file_content': submitted.get('file_content'),
                 **self.row,
             }
         return {'status': 'success', 'success': True, 'handled_at': 'now'}
@@ -313,6 +320,141 @@ class TestWorkSessionRefusals:
         if refuses == 'transfer':
             host.put.assert_not_awaited()
             assert 'commands' not in host.steps
+
+
+def _denied(code: str) -> dict[str, JsonValue]:
+    return {
+        'status': 'failed',
+        'exit_code': 1,
+        'result': f'Alpacon denied this sudo command ({code}).\n',
+    }
+
+
+_REUSE = 'if you call again, '
+_REPLACE_SECRET = 'pass the corrected content with overwrite=true to replace it'
+_IF_CHANGED = 'pass overwrite=true if you change the content, or delete it'
+_IF_SAME_PATH = 'if that path stays the same, or delete the copy'
+
+
+class TestRefusedAfterTheWrite:
+    """Whatever ends a call after its write, next_action says what to do with the file."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('tool', ['install_file', 'execute_file'])
+    @pytest.mark.parametrize(
+        ('refused', 'row', 'status', 'advice'),
+        [
+            ('work_session_required', {}, None, _REUSE),
+            ('work_session_scope_not_allowed', {}, None, _REUSE),
+            ('work_session_not_active', {}, None, _REUSE),
+            ('command_inline_credential', {}, 'error', _REPLACE_SECRET),
+            ('install_file_unsupported_agent', {}, 'error', _REUSE),
+            ('file_exec_unsupported_agent', {}, 'error', _REUSE),
+            ('install_file_request_invalid', {}, 'error', _IF_SAME_PATH),
+            ('install_file_content_mismatch', {}, 'error', _REUSE),
+            ('install_file_content_not_text', {}, 'error', _IF_CHANGED),
+            ('a_code_of_a_newer_server', {}, 'error', _REUSE),
+            ({'error': 'Timeout', 'outcome_unknown': True}, {}, 'error', _REUSE),
+            (MfaStepUpRequired('command'), {}, 'mfa_required', _REUSE),
+            (None, _denied('SUDO_APPROVAL_REQUIRED'), 'success', _REUSE),
+            (None, _denied('SUDO_RISK_DENIED'), 'success', _REUSE),
+            (None, {'status': 'rejected'}, 'error', _REUSE),
+            (None, {'status': 'cancelled', 'handled_at': None}, 'error', _REUSE),
+            (
+                None,
+                {'status': 'awaiting_purpose', 'handled_at': None},
+                'purpose_required',
+                _REUSE,
+            ),
+            (
+                None,
+                {'status': 'awaiting_approval', 'handled_at': None},
+                'pending_approval',
+                _REUSE,
+            ),
+            (None, {'status': 'queued', 'handled_at': None}, 'error', _REUSE),
+            ('unreadable', {}, 'error', _REUSE),
+        ],
+    )
+    async def test_says_what_to_do_with_the_file(
+        self, host, tool, refused, row, status, advice
+    ):
+        host.row.update(row)
+        if refused == 'unreadable':
+            host.submitted = ['no command']
+        elif refused is not None:
+            host.refuses = 'commands'
+            host.refused = (
+                _file_exec_envelope(refused) if isinstance(refused, str) else refused
+            )
+
+        with (
+            patch(
+                'utils.mfa_step_up.fetch_mfa_link',
+                AsyncMock(return_value=MFALink('https://example.com/mfa')),
+            ),
+            patch(
+                'utils.decorators.http_client.get',
+                AsyncMock(
+                    return_value={'risk_band_pending': True, 'status': 'pending'}
+                ),
+            ),
+        ):
+            timeout = 0 if row.get('status') == 'queued' else 300
+            result = await self._call(tool, write=True, timeout=timeout)
+
+        assert host.steps == ['uploads', 'commands']
+        if status is not None:
+            assert result['status'] == status
+        text = result['message' if status == 'mfa_required' else 'next_action']
+        assert text.count(advice) == 1
+        assert _SOURCE in text
+        if advice in (_REUSE, _IF_SAME_PATH):
+            reuse = {
+                'install_file': 'omit content',
+                'execute_file': 'pass read_from_server=true without content or write_file',
+            }
+            assert reuse[tool] in text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('tool', ['install_file', 'execute_file'])
+    async def test_is_silent_about_a_file_the_call_did_not_write(self, host, tool):
+        host.on_host = _CONTENT.encode()
+        host.refuses = 'commands'
+        host.refused = _file_exec_envelope('command_inline_credential')
+
+        result = await self._call(tool, write=False)
+
+        assert host.steps == ['downloads', 'commands']
+        assert 'next_action' not in result
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('tool', ['install_file', 'execute_file'])
+    async def test_is_silent_once_the_command_ran(self, host, tool):
+        host.row.update({'status': 'failed', 'exit_code': 1, 'result': 'disk full'})
+
+        assert 'next_action' not in await self._call(tool, write=True)
+
+    async def _call(self, tool, *, write, timeout=300):
+        if tool == 'install_file':
+            return await _install(
+                content=_CONTENT if write else None,
+                work_session_id='550e8400-e29b-41d4-a716-446655440000',
+                timeout=timeout,
+            )
+        return await execute_file(
+            server_id=VALID_SERVER_ID,
+            path=_SOURCE,
+            workspace='testworkspace',
+            region='ap1',
+            work_session_id='550e8400-e29b-41d4-a716-446655440000',
+            timeout=timeout,
+            **(
+                {'content': _CONTENT, 'write_file': True}
+                if write
+                else {'read_from_server': True}
+            ),
+        )
 
 
 class TestContentStaysOut:

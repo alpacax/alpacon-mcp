@@ -66,7 +66,7 @@ These come back as `error_code`. Nothing waits behind them, so fix the call or s
 
 ### Secrets
 
-A command line that carries a credential is refused with `command_inline_credential`. On `execute_command`, move the secret into the `env` argument. On `execute_file`, have the script read it at run time from a file or the host's environment, as the message says.
+A command line that carries a credential is refused with `command_inline_credential`. On `execute_command`, move the secret into the `env` argument. On `execute_file`, have the script read it at run time from a file or the host's environment, as the message says. If that call wrote the file (`write_file=true`, or `content` on `install_file`), the copy with the secret is still on the host: pass the corrected content with `overwrite=true`, or delete it.
 
 ## Move files with WebFTP
 

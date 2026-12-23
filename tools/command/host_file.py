@@ -305,7 +305,7 @@ async def _write_file_to_host(
     work_session_id: str | None,
     region: str,
     token: str | None,
-    use_existing: str = 'read_from_server=true without content',
+    use_existing: str,
 ) -> ToolErrorResponse | None:
     """Write `content` (UTF-8) to `path` through WebFTP and wait; return an
     error response, or None once written. An existing file needs `overwrite`;

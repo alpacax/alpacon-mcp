@@ -37,6 +37,7 @@ from tools.command.submission import (
     _submit_file_execution,
 )
 from tools.command.sudo_denial import _attach_sudo_denial
+from tools.command.written_file import add_written_file_advice, note_written
 from utils.command_rejection import attach_rejection
 from utils.common import (
     FILE_EXEC_INLINE_CREDENTIAL_HINT,
@@ -120,6 +121,10 @@ _CHECK_COMMAND_ID_DESCRIPTION = (
 )
 
 _FILE_TIMEOUT_DESCRIPTION = 'Seconds to wait for the result, default 300 (5 minutes).'
+
+# How each tool takes the file already on the host instead of writing it again.
+_USE_EXISTING_SCRIPT = 'pass read_from_server=true without content or write_file'
+_USE_EXISTING_SOURCE = 'omit content'
 
 _FILE_PATH_DESCRIPTION = (
     'Absolute path of the script on the host, e.g. /opt/deploy.sh; a relative path '
@@ -479,9 +484,12 @@ async def execute_file(
             work_session_id=work_session_id,
             region=region,
             token=token,
+            use_existing=_USE_EXISTING_SCRIPT,
         )
     ):
         return {**write_err, **context}
+    if write_file:
+        note_written(path, _USE_EXISTING_SCRIPT)
 
     exec_data = await _submit_file_execution(
         server_id=server_id,
@@ -522,6 +530,8 @@ async def execute_file(
             INLINE_CREDENTIAL_HINT, FILE_EXEC_INLINE_CREDENTIAL_HINT
         )
     response['file'] = file_echo
+    if write_file:
+        add_written_file_advice(response, path=path, use_existing=_USE_EXISTING_SCRIPT)
     return response
 
 
@@ -605,10 +615,12 @@ async def install_file(
             work_session_id=work_session_id,
             region=region,
             token=token,
-            use_existing='omit content',
+            use_existing=_USE_EXISTING_SOURCE,
         )
     ):
         return _name_install_scopes({**write_err, **context})
+    if content is not None:
+        note_written(source, _USE_EXISTING_SOURCE)
 
     exec_data = await _submit_command(
         server_id=server_id,
@@ -637,7 +649,12 @@ async def install_file(
             INLINE_CREDENTIAL_HINT, INSTALL_FILE_INLINE_CREDENTIAL_HINT
         )
     response['install'] = context['install']
-    return _name_install_scopes(response)
+    _name_install_scopes(response)
+    if content is not None:
+        add_written_file_advice(
+            response, path=source, use_existing=_USE_EXISTING_SOURCE
+        )
+    return response
 
 
 @mcp_tool_handler(
