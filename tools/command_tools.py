@@ -40,7 +40,7 @@ from tools.command.sudo_denial import _attach_sudo_denial
 from tools.command.written_file import (
     add_existing_source_advice,
     add_written_advice,
-    note_script_written,
+    run_again,
 )
 from utils import mfa_step_up
 from utils.command_rejection import attach_rejection
@@ -48,7 +48,9 @@ from utils.common import (
     FILE_EXEC_INLINE_CREDENTIAL_HINT,
     FILE_EXEC_REFUSAL_HINTS,
     INLINE_CREDENTIAL_HINT,
+    INSTALL_FILE_EXISTING_SOURCE_HINT,
     INSTALL_FILE_INLINE_CREDENTIAL_HINT,
+    INSTALL_FILE_REFUSAL_HINTS,
     PAGE_DESCRIPTION,
     RefusalRendering,
     build_list_params,
@@ -488,7 +490,8 @@ async def execute_file(
         )
         if isinstance(written, dict):
             return {**written, **context}
-        note_script_written(path)
+        again = run_again(path, 'write_file and overwrite')
+        mfa_step_up.note_retry(again)
 
     exec_data = await _submit_file_execution(
         server_id=server_id,
@@ -530,12 +533,12 @@ async def execute_file(
         )
     response['file'] = file_echo
     if write_file:
-        add_written_advice(response, path)
+        add_written_advice(response, path, again)
     return response
 
 
 @mcp_tool_handler(
-    description='Write a text file to a path that needs root, such as /etc or /usr/local/bin, and show the approver its exact content first. An older Alpacon server shows only the SHA-256: do not claim there that the approver read the content. Pass content and the call writes it to source through WebFTP, then runs one sudo command that copies source to target only if its SHA-256 still matches; omit content to use the file already at source. An existing source is left as it is unless overwrite=true, and the install then goes ahead only if it matches content. Prefer this over "sudo install", "sudo cp" or "sudo tee". The Work Session needs the command, webftp and sudo scopes. Results, approvals and sudo denials follow execute_command; after an approved sudo denial, repeat the same call. Errors install_file_* say what to fix and have no request waiting. Related: execute_file (run a script), webftp_upload_content (a path that does not need root).',
+    description='Write a text file to a path that needs root, such as /etc or /usr/local/bin, and show the approver its exact content first. An older Alpacon server shows only the SHA-256: do not claim there that the approver read the content. Pass content and the call writes it to source through WebFTP, then runs one sudo command that copies source to target only if its SHA-256 still matches; omit content to use the file already at source. An existing source is left as it is unless overwrite=true, and the install then goes ahead only if it matches content. Prefer this over "sudo install", "sudo cp" or "sudo tee". The Work Session needs the command, webftp and sudo scopes. Results, approvals and sudo denials follow execute_command; after an approved sudo denial, call again with the same content and without overwrite. Errors install_file_* say what to fix and have no request waiting. Related: execute_file (run a script), webftp_upload_content (a path that does not need root).',
     annotations=ADDITIVE,
     meta={
         'anthropic/searchHint': 'install write file root sudo protected path etc cron systemd config'
@@ -603,7 +606,7 @@ async def install_file(
     if isinstance(text, dict):
         return {**text, **context}
 
-    written = None
+    written, again = None, ''
     if content is not None:
         # An existing source may hold this content already, from an earlier call. If
         # it holds anything else, the SHA-256 in the line stops the install.
@@ -622,9 +625,11 @@ async def install_file(
         )
         if isinstance(written, dict):
             return _name_install_scopes({**written, **context})
-        mfa_step_up.note_retry('')  # the same call works again
         if not written:
             install['existing_source_used'] = True
+        elif overwrite:
+            again = run_again(source, 'overwrite')
+        mfa_step_up.note_retry(again)  # '' when the same call works again
 
     exec_data = await _submit_command(
         server_id=server_id,
@@ -652,10 +657,15 @@ async def install_file(
         response['message'] = response['message'].replace(
             INLINE_CREDENTIAL_HINT, INSTALL_FILE_INLINE_CREDENTIAL_HINT
         )
+    unsupported = 'install_file_unsupported_agent'
+    if written is False and response.get('error_code') == unsupported:
+        response['message'] = response['message'].replace(
+            INSTALL_FILE_REFUSAL_HINTS[unsupported], INSTALL_FILE_EXISTING_SOURCE_HINT
+        )
     response['install'] = install
     _name_install_scopes(response)
     if written:
-        add_written_advice(response, source, installs=True)
+        add_written_advice(response, source, again, installs=True)
     elif written is False:
         add_existing_source_advice(response, source)
     return response

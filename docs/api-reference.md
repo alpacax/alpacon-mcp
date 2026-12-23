@@ -722,13 +722,14 @@ command, `sudo /usr/bin/alpamon install-file --sha256 ... SOURCE TARGET`, with t
 in `file_content`. The agent writes `target` only if `source` still has that SHA-256.
 
 A file already at `source` is left as it is unless `overwrite` is true, and the install goes ahead
-only if it matches `content`. The same call can therefore be repeated after a refusal, a failed
-write or a failed run.
+only if it matches `content`. The call can therefore be repeated with the same `content` after a
+refusal, a failed write or a failed run. Once the call has written `source`, leave out `overwrite`,
+so the next call does not replace a file somebody has changed since.
 
 One approval covers the command and its `sudo`, unless a workspace rule asks for more; the write to
 `source` asks for none. When the session's assignee, not an approver, confirms an agent's command,
 that confirmation does not cover the `sudo`: it can wait for an approver separately, and the call is
-then repeated.
+then repeated with the same `content` and without `overwrite`.
 
 **Parameters:**
 - `server_id` (string): Server UUID

@@ -6,6 +6,8 @@ from posixpath import normpath
 
 from tools.command.host_file import FILE_CONTENT_MAX_BYTES
 from tools.command.submission import INSTALL_COMMAND
+from tools.command.sudo_denial import _sudo_denial_codes
+from tools.command.written_file import add_next_action
 from utils.common import (
     INSTALL_FILE_REFUSAL_HINTS,
     error_response,
@@ -30,18 +32,22 @@ _NOT_TEXT_RE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]')
 
 
 def _name_install_scopes(response: ToolResponse) -> ToolResponse:
-    """Add every scope an install needs to a Work Session refusal: the refusal
-    speaks only of the transfer or the command that drew it."""
-    code, next_action = response.get('code'), response.get('next_action')
-    if (
+    """Add every scope an install needs to a Work Session refusal or a sudo denial
+    for a scope: either speaks only of the step that drew it."""
+    code, row = response.get('code'), response.get('data')
+    refused = (
         isinstance(code, str)
         and is_work_session_gate_code(code)
         and code != 'work_session_not_active'  # that session only waits
-        and isinstance(next_action, str)
+    )
+    if refused or (
+        isinstance(row, dict)
+        and 'WORK_SESSION_SCOPE_NOT_ALLOWED' in _sudo_denial_codes(row)
     ):
-        response['next_action'] = (
-            f'{next_action} install_file needs the "command", "webftp" and "sudo" '
-            'scopes, so ask for all of them at once.'
+        add_next_action(
+            response,
+            'install_file needs the "command", "webftp" and "sudo" scopes, so ask for '
+            'all of them at once.',
         )
     return response
 

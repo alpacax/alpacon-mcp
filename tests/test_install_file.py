@@ -221,6 +221,44 @@ class TestSubmission:
         assert 'The copy this call wrote' not in text
 
     @pytest.mark.asyncio
+    async def test_an_old_agent_with_an_existing_source_gets_no_unchecked_install(
+        self, host
+    ):
+        host.transfer = {'success': False, 'message': f'{_SOURCE} already exists.'}
+        host.refuses = 'commands'
+        host.refused = _file_exec_envelope('install_file_unsupported_agent')
+
+        result = await _install(content=_CONTENT)
+
+        assert 'sudo install' not in json.dumps(result)
+        assert 'Upgrade it' in result['message']
+        assert 'check its content first' in result['message']
+
+    @pytest.mark.asyncio
+    async def test_a_call_after_the_approval_keeps_a_changed_source(self, host):
+        host.row.update(_denied('SUDO_APPROVAL_REQUIRED'))
+
+        first = await _install(content=_CONTENT, overwrite=True)
+
+        written = host.bodies['uploads']
+        assert written['allow_overwrite'] is True
+        assert 'pass the same content and leave out overwrite.' in first['next_action']
+
+        host.transfer = {'success': False, 'message': f'{_SOURCE} already exists.'}
+        await _install(content=_CONTENT)
+
+        assert host.bodies['uploads']['allow_overwrite'] is False
+        assert host.bodies['commands']['line'] == _line(_CONTENT.encode())
+
+    @pytest.mark.asyncio
+    async def test_a_sudo_scope_denial_names_every_scope(self, host):
+        host.row.update(_denied('WORK_SESSION_SCOPE_NOT_ALLOWED'))
+
+        result = await _install(content=_CONTENT)
+
+        assert '"command", "webftp" and "sudo" scopes' in result['next_action']
+
+    @pytest.mark.asyncio
     async def test_a_source_that_exists_despite_overwrite_is_a_failure(self, host):
         host.transfer = {'success': False, 'message': f'{_SOURCE} already exists.'}
 
@@ -375,11 +413,14 @@ _REPLACE_SECRET = 'pass the corrected content with overwrite=true to replace it'
 
 
 class TestRefusedAfterTheWrite:
-    """A script's next_action says how to run the written file. An install needs only
-    the same call again, so it speaks of the file after a credential alone."""
+    """next_action says what a further call leaves out: for a script the write, for an
+    install overwrite. Without overwrite, an install needs only the same call again."""
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('tool', ['install_file', 'execute_file'])
+    @pytest.mark.parametrize(
+        ('tool', 'overwrite'),
+        [('install_file', False), ('install_file', True), ('execute_file', True)],
+    )
     @pytest.mark.parametrize(
         ('refused', 'row', 'status'),
         [
@@ -411,7 +452,7 @@ class TestRefusedAfterTheWrite:
         ],
     )
     async def test_says_what_to_do_with_the_file(
-        self, host, tool, refused, row, status
+        self, host, tool, overwrite, refused, row, status
     ):
         host.row.update(row)
         if refused == 'unreadable':
@@ -435,7 +476,9 @@ class TestRefusedAfterTheWrite:
             ),
         ):
             timeout = 0 if row.get('status') == 'queued' else 300
-            result = await self._call(tool, write=True, timeout=timeout)
+            result = await self._call(
+                tool, write=True, timeout=timeout, overwrite=overwrite
+            )
 
         assert host.steps == ['uploads', 'commands']
         if status is not None:
@@ -445,6 +488,8 @@ class TestRefusedAfterTheWrite:
             advice = _REPLACE_SECRET
         elif tool == 'execute_file':
             advice = _RUN_AGAIN
+        elif overwrite:
+            advice = 'pass the same content and leave out overwrite.'
         else:
             assert 'This call already wrote' not in text
             assert 'overwrite' not in text
@@ -544,10 +589,19 @@ class TestRefusedAfterTheWrite:
 
         assert result['related_tools'] == ['list_file_acls', 'create_file_acl']
 
-    async def _call(self, tool, *, write, timeout=300):
+    @pytest.mark.asyncio
+    async def test_a_failed_install_leaves_out_overwrite(self, host):
+        host.row.update({'success': False, 'exit_code': 1})
+
+        result = await self._call('install_file', write=True, overwrite=True)
+
+        assert 'leave out overwrite.' in result['next_action']
+
+    async def _call(self, tool, *, write, timeout=300, overwrite=False):
         if tool == 'install_file':
             return await _install(
                 content=_CONTENT if write else None,
+                overwrite=overwrite,
                 work_session_id='550e8400-e29b-41d4-a716-446655440000',
                 timeout=timeout,
             )
@@ -559,7 +613,7 @@ class TestRefusedAfterTheWrite:
             work_session_id='550e8400-e29b-41d4-a716-446655440000',
             timeout=timeout,
             **(
-                {'content': _CONTENT, 'write_file': True}
+                {'content': _CONTENT, 'write_file': True, 'overwrite': overwrite}
                 if write
                 else {'read_from_server': True}
             ),

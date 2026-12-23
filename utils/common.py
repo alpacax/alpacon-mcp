@@ -278,6 +278,14 @@ INSTALL_FILE_REFUSAL_HINTS: dict[str, str] = {
     ),
 }
 
+#: The unsupported-agent hint when source was there before the call: nothing has
+#: compared its content with the caller's.
+INSTALL_FILE_EXISTING_SOURCE_HINT = (
+    'The agent on this server does not support install_file. Upgrade it '
+    '(upgrade_agent). The file at source was there before this call, so check its '
+    'content first if you install it any other way.'
+)
+
 #: HTTP 503: alpacon-server could not check the credential (identity provider,
 #: cache or database outage). Unlike a 401 the credential was not refused.
 AUTH_VERIFICATION_UNAVAILABLE_HINT = (

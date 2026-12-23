@@ -4,7 +4,8 @@ from utils import mfa_step_up
 from utils.types import ToolResponse
 
 
-def _add(response: ToolResponse, advice: str) -> ToolResponse:
+def add_next_action(response: ToolResponse, advice: str) -> ToolResponse:
+    """End next_action with `advice`."""
     next_action = response.get('next_action')
     response['next_action'] = f'{next_action} {advice}' if next_action else advice
     return response
@@ -25,51 +26,54 @@ def note_maybe_written(path: str) -> None:
 
 def add_maybe_written_advice(response: ToolResponse, path: str) -> ToolResponse:
     """End next_action with what to check after a write that ended unclearly."""
-    return _add(response, _unclear(path))
+    return add_next_action(response, _unclear(path))
 
 
-def _run_again(path: str) -> str:
+def run_again(path: str, leave_out: str) -> str:
+    """How to call again after this call wrote `path`. A further call never replaces
+    the file: somebody may have changed it since."""
     return (
         f'This call already wrote {path} on the host: to call again, pass the same '
-        'content and leave out write_file and overwrite.'
+        f'content and leave out {leave_out}.'
     )
 
 
-def note_script_written(path: str) -> None:
-    """note_maybe_written for a script that is written."""
-    mfa_step_up.note_retry(_run_again(path))
+def _failed(response: ToolResponse) -> bool:
+    """Whether a finished command's row says that it failed."""
+    data = response.get('data')
+    return isinstance(data, dict) and (
+        data.get('success') is False or data.get('status') == 'failed'
+    )
 
 
 def add_written_advice(
-    response: ToolResponse, path: str, *, installs: bool = False
+    response: ToolResponse, path: str, again: str, *, installs: bool = False
 ) -> None:
-    """End next_action with what is left to do about the file this call wrote. An
-    install needs nothing but the same call again, except after a credential."""
+    """End next_action with `again`, the run_again text or '', unless the command
+    ran, or with what to do about a credential in the file. An install that failed
+    counts as not run."""
     if response.get('error_code') == 'command_inline_credential':
-        _add(
+        add_next_action(
             response,
             f'The copy this call wrote, secret included, is still at {path} on the '
             'host: pass the corrected content with overwrite=true to replace it, or '
             'delete it.',
         )
-    elif not installs and (
-        response.get('status') != 'success'  # else the script ran
+    elif again and (
+        response.get('status') != 'success'
         or {'sudo_hint', 'error_phase_hint'} & response.keys()
+        or (installs and _failed(response))
     ):
-        _add(response, _run_again(path))
+        add_next_action(response, again)
 
 
 def add_existing_source_advice(response: ToolResponse, path: str) -> None:
     """End next_action with what to do about a source this call left as it was, when
     the install failed or its content has to change."""
-    data = response.get('data')
-    failed = isinstance(data, dict) and (
-        data.get('success') is False or data.get('status') == 'failed'
-    )
     if response.get('error_code') == 'command_inline_credential' or (
-        failed and 'sudo_hint' not in response
+        _failed(response) and 'sudo_hint' not in response
     ):
-        _add(
+        add_next_action(
             response,
             f'The file already at {path} was left as it is. If it holds other '
             'content, check whose file it is before you pass overwrite=true, or '
