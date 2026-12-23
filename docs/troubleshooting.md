@@ -362,7 +362,11 @@ The upload fails if the directory does not exist or the transfer user cannot wri
 
 **Hosted mode has no access to your disk.** `webftp_upload_file` reads a local file, which only works when the server runs on your machine. From the hosted server, use `webftp_upload_content` with base64-encoded bytes instead.
 
-**Large folder downloads time out.** A folder downloads as a ZIP the host uploads to S3, and `webftp_download_file` waits for that upload before it answers. When it takes longer than `ALPACON_MCP_WEBFTP_DOWNLOAD_TIMEOUT` (default 60 seconds), the call returns `download_timeout`; raise the setting, or follow the in-flight transfer with `webftp_check_status`.
+**An upload times out.** A single upload can still finish after the 60-second wait. Run the `webftp_check_status` call in the `upload_timeout` message before uploading again. A successful lookup reports `data.success` as null while pending, true when complete or false on failure.
+
+**Large folder downloads time out.** A folder arrives as a ZIP. On `download_timeout`, use the call in the message with the returned `file_id`. If it names `webftp_check_status`, wait for `data.success` to become true before calling `webftp_download_link`. If it names only `webftp_download_link`, that call checks completion for you. For future transfers you can raise `ALPACON_MCP_WEBFTP_DOWNLOAD_TIMEOUT` (default 60 seconds).
+
+**A link expires or the server refuses it.** Request a fresh link with `webftp_download_link` before `available_until`. Wait after HTTP 429. A link request that times out or returns HTTP 503 can be repeated. If a transfer creation reports `outcome_unknown`, check history first to avoid creating a duplicate.
 
 ---
 
