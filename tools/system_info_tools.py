@@ -9,8 +9,10 @@ from utils.api_call import http_call_response
 from utils.common import (
     PAGE_DESCRIPTION,
     PAGE_SIZE_DESCRIPTION,
+    agent_block_refusal,
     build_list_params,
     error_response,
+    refuses_blocked_agent,
     success_response,
     unwrap_http_result,
 )
@@ -370,6 +372,11 @@ async def get_disk_info(
         if isinstance(r, BaseException) and not isinstance(r, Exception):
             raise r
 
+    if blocked := agent_block_refusal(
+        gather_results, server_id=server_id, region=region, workspace=workspace
+    ):
+        return blocked
+
     for result, default_message in (
         (disks_result, 'Failed to get disk info'),
         (partitions_result, 'Failed to get partition info'),
@@ -479,6 +486,10 @@ async def get_server_overview(
     for result in results:
         if isinstance(result, BaseException) and not isinstance(result, Exception):
             raise result
+
+    for result in results:
+        if not isinstance(result, BaseException) and refuses_blocked_agent(result):
+            return result
 
     overview: dict[str, object] = {
         'server_id': server_id,

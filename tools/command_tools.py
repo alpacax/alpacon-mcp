@@ -40,6 +40,7 @@ from utils.common import (
     build_list_params,
     empty_value_error,
     error_response,
+    refuses_blocked_agent,
     success_response,
     unwrap_http_result,
 )
@@ -674,7 +675,12 @@ async def execute_command_multi_server(
                 )
                 successful_count += 1
     else:
+        blocked: ToolErrorResponse | None = None
         for sid in server_ids:
+            if blocked is not None:  # refused the same way, so not sent
+                deploy_results[sid] = {**blocked, 'server_id': sid}
+                failed_count += 1
+                continue
             try:
                 result = await _submit_one(sid)
                 if err := _submission_error(
@@ -682,6 +688,8 @@ async def execute_command_multi_server(
                 ):
                     deploy_results[sid] = err
                     failed_count += 1
+                    if refuses_blocked_agent(err):
+                        blocked = err
                 else:
                     deploy_results[sid] = await _submitted_entry(
                         result,
