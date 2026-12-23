@@ -1,22 +1,32 @@
 """Security ACL tools for Alpacon MCP server."""
 
+from http import HTTPStatus
 from typing import Annotated
+from urllib.parse import urlsplit
 
-from pydantic import Field
+from pydantic import Field, HttpUrl
 
 from utils.api_call import http_call_response
 from utils.common import (
+    COMMAND_PREAPPROVAL_HANDOFF,
+    COMMAND_RULE_SYNTAX_NOTE,
+    LEGACY_COMMAND_ACL_REVOKE,
+    RefusalRendering,
     build_list_params,
+    command_acl_revoke_handoff,
     empty_value_error,
     error_response,
     exclude_none,
+    pending_approval_response,
     serves_ledger_tools,
 )
 from utils.decorators import mcp_tool_handler
 from utils.http_client import http_client
 from utils.tool_annotations import ADDITIVE, DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY
 from utils.types import (
+    ApiMethod,
     OptionalServerId,
+    RequestBody,
     ServerId,
     ServerIds,
     ToolErrorResponse,
@@ -49,6 +59,113 @@ _ACL_USERNAME_DESCRIPTION = (
 _ACL_USERNAME_UPDATE_DESCRIPTION = (
     f'{_ACL_USERNAME_DESCRIPTION} Omit to leave the current value unchanged.'
 )
+_ACL_PENDING_NOTE = (
+    ' If Alpacon queues the change for approval, this tool returns '
+    'pending_approval. Follow next_action and do not resubmit the change.'
+)
+_SERVICE_TOKEN_REFUSAL_HINTS = {
+    'service_token_expired': (
+        'The service token has expired. You can delete the rule, or ask a person '
+        'to rotate the token in the Alpacon web console before trying the change again.'
+    ),
+    'service_token_update_pending': (
+        'Another change to this service token is waiting for a decision. '
+        'Wait for the decision, then try again.'
+    ),
+}
+
+
+def _approval_review_url(value: object) -> str | None:
+    """Accept an absolute HTTPS link or an HTTP link to localhost."""
+    if (
+        not isinstance(value, str)
+        or '\\' in value
+        or any(char.isspace() or not char.isprintable() for char in value)
+    ):
+        return None
+    try:
+        parts = urlsplit(value)
+        HttpUrl(value)
+    except ValueError:
+        return None
+    if (
+        parts.hostname
+        and parts.username is None
+        and (
+            parts.scheme == 'https'
+            or (parts.scheme == 'http' and parts.hostname == 'localhost')
+        )
+    ):
+        return value
+    return None
+
+
+async def _acl_change_response(
+    method: ApiMethod,
+    *,
+    region: str,
+    workspace: str,
+    endpoint: str,
+    token: str | None,
+    data: RequestBody,
+    default_message: str,
+    list_tool: str,
+    acl_id: str | None = None,
+    action: str | None = None,
+) -> ToolResponse:
+    """Render approval and refusal guidance for ACL changes."""
+    id_context = exclude_none(acl_id=acl_id, action=action)
+    response = await http_call_response(
+        method,
+        RefusalRendering(command_acl_save=endpoint.startswith(_API_COMMAND_ACL)),
+        region=region,
+        workspace=workspace,
+        endpoint=endpoint,
+        token=token,
+        data=data,
+        params=None,
+        default_message=default_message,
+        **id_context,
+    )
+    if response.get('status_code') == HTTPStatus.BAD_REQUEST and 'hint' not in response:
+        if hint := _SERVICE_TOKEN_REFUSAL_HINTS.get(response.get('error_code', '')):
+            message = response['message'].rstrip('.')
+            response['message'] = f'{message}. {hint}'
+        return response
+
+    # The HTTP client returns the JSON body of a 202 without its status code.
+    body = response.get('data')
+    if (
+        action != 'remove'
+        and isinstance(body, dict)
+        and body.get('status') == 'pending_approval'
+        and isinstance(approval_id := body.get('approval_request_id'), str)
+        and approval_id
+    ):
+        review_url = _approval_review_url(body.get('review_url'))
+        response = pending_approval_response(
+            'The ACL change is waiting for approval.',
+            category='ACL_CHANGE_PENDING',
+            approval_request_id=approval_id,
+            region=region,
+            workspace=workspace,
+            **id_context,
+            **exclude_none(
+                server_id=data.get('server'),
+                server_ids=data.get('servers'),
+                api_token_id=data.get('token'),
+                service_token_id=data.get('service_token'),
+                review_url=review_url,
+            ),
+        )
+        review_location = f' ({review_url})' if review_url else ''
+        edit_note = 'The old rule stays in force until approval. ' if acl_id else ''
+        response['next_action'] = (
+            f'A person decides this request in the Alpacon web console{review_location}. '
+            f'You cannot approve it. Do not resubmit the change. {edit_note}'
+            f'Each requested rule appears after approval. Check {list_tool} to verify the result.'
+        )
+    return response
 
 
 def _token_binding_error(
@@ -62,21 +179,18 @@ def _token_binding_error(
     return None
 
 
-def _command_acl_moved_note(serves_ledger: bool) -> str:
-    """Note for the command-ACL write tools; only a server that registers the ledger
-    tools (stdio, or remote with the ledger on) names them."""
-    ledger_tools = (
-        ', or with issue_ledger_entries and revoke_ledger_entry on this server '
-        '(get_ledger_capability reports command_acl_surface "ai")'
-        if serves_ledger
-        else ''
-    )
+def _command_acl_moved_note(serves_ledger: bool, *, delete: bool = False) -> str:
+    """Send each command ACL write to the corresponding ledger action."""
+    if delete:
+        handoff = command_acl_revoke_handoff(serves_ledger)
+    elif serves_ledger:
+        handoff = f'{COMMAND_PREAPPROVAL_HANDOFF} {LEGACY_COMMAND_ACL_REVOKE}'
+    else:
+        handoff = COMMAND_PREAPPROVAL_HANDOFF
     return (
         ' On a server that manages command ACLs on the command pre-approval '
-        'ledger, this write is refused with 405 command_acl_moved; a Command '
-        'ACL admin then issues or revokes the entry under Pre-approved commands '
-        f"on the service token's page in the web console{ledger_tools}. A "
-        'personal API token has no command list on the ledger. Do not retry it.'
+        f'ledger, this write is refused with 405 command_acl_moved. {handoff} '
+        'Do not retry it.'
     )
 
 
@@ -85,7 +199,10 @@ def _command_acl_list_note(serves_ledger: bool) -> str:
     where = (
         'use list_ledger_entries.'
         if serves_ledger
-        else "see Pre-approved commands on the service token's page in the web console."
+        else (
+            "see Pre-approved commands on the token's page in the web console for service token entries. "
+            'To list older personal API token entries, use an MCP server with the ledger tools enabled.'
+        )
     )
     return (
         ' On a server whose command_acl_surface is "ai" these rules no longer '
@@ -93,14 +210,17 @@ def _command_acl_list_note(serves_ledger: bool) -> str:
     )
 
 
-# prepare() sets the transport before this module is imported, so the
-# descriptions match the toolsets this process registers.
+# prepare() resolves the toolsets before importing this module.
 _COMMAND_ACL_MOVED_NOTE = _command_acl_moved_note(serves_ledger_tools())
+_COMMAND_ACL_DELETE_MOVED_NOTE = _command_acl_moved_note(
+    serves_ledger_tools(), delete=True
+)
 _COMMAND_ACL_LIST_NOTE = _command_acl_list_note(serves_ledger_tools())
 
 
 @mcp_tool_handler(
-    description='List command ACL rules that control which commands can be executed. When to use: checking command execution permissions or debugging 403 errors from execute_command. Related: create_command_acl (add rules), list_server_acls (server access rules), list_file_acls (file access rules).'
+    description='List command ACL rules that control which commands can be executed. When to use: checking command execution permissions or debugging 403 errors from execute_command. Related: create_command_acl (add rules on the workspace server), list_server_acls (server access rules), list_file_acls (file access rules).'
+    + COMMAND_RULE_SYNTAX_NOTE
     + _COMMAND_ACL_LIST_NOTE,
     annotations=READ_ONLY,
     meta={'anthropic/searchHint': 'command acl permission rules security'},
@@ -152,7 +272,8 @@ async def list_command_acls(
 
 @mcp_tool_handler(
     description='Create a command ACL rule to allow a token to execute specific commands. When to use: granting command execution permissions to an API or service token. Related: list_command_acls (view existing), update_command_acl (modify), delete_command_acl (remove).'
-    + _COMMAND_ACL_MOVED_NOTE,
+    + _COMMAND_ACL_MOVED_NOTE
+    + _ACL_PENDING_NOTE,
     annotations=ADDITIVE,
     meta={'anthropic/searchHint': 'command acl create permission allow deny'},
 )
@@ -182,7 +303,7 @@ async def create_command_acl(
     }
     acl_data.update(exclude_none(token=api_token_id, service_token=service_token_id))
 
-    return await http_call_response(
+    return await _acl_change_response(
         http_client.post,
         region=region,
         workspace=workspace,
@@ -190,12 +311,14 @@ async def create_command_acl(
         token=token,
         data=acl_data,
         default_message='Failed to create command ACL',
+        list_tool='list_command_acls',
     )
 
 
 @mcp_tool_handler(
     description='Update an existing command ACL rule. Related: list_command_acls (find rule ID), delete_command_acl (remove rule).'
-    + _COMMAND_ACL_MOVED_NOTE,
+    + _COMMAND_ACL_MOVED_NOTE
+    + _ACL_PENDING_NOTE,
     annotations=IDEMPOTENT_WRITE,
     meta={'anthropic/searchHint': 'command acl update modify'},
 )
@@ -224,7 +347,7 @@ async def update_command_acl(
     if not update_data:
         return error_response('No update data provided')
 
-    return await http_call_response(
+    return await _acl_change_response(
         http_client.patch,
         region=region,
         workspace=workspace,
@@ -232,13 +355,14 @@ async def update_command_acl(
         token=token,
         data=update_data,
         default_message='Failed to update command ACL',
+        list_tool='list_command_acls',
         acl_id=acl_id,
     )
 
 
 @mcp_tool_handler(
     description='Delete a command ACL rule permanently. Related: list_command_acls (find rule ID), update_command_acl (modify instead). Note: Cannot be undone.'
-    + _COMMAND_ACL_MOVED_NOTE,
+    + _COMMAND_ACL_DELETE_MOVED_NOTE,
     annotations=DESTRUCTIVE,
     meta={'anthropic/searchHint': 'command acl delete remove'},
 )
@@ -249,6 +373,7 @@ async def delete_command_acl(
 
     return await http_call_response(
         http_client.delete,
+        RefusalRendering(command_acl_delete=True),
         region=region,
         workspace=workspace,
         endpoint=f'{_API_COMMAND_ACL}{acl_id}/',
@@ -309,7 +434,8 @@ async def list_server_acls(
 
 
 @mcp_tool_handler(
-    description='Create a server ACL rule granting a token access to a specific server. When to use: allowing an API or service token to execute commands on a server. Related: list_server_acls (view existing), bulk_server_acl (add multiple at once).',
+    description='Create a server ACL rule granting a token access to a specific server. When to use: allowing an API or service token to execute commands on a server. Related: list_server_acls (view existing), bulk_server_acl (add multiple at once).'
+    + _ACL_PENDING_NOTE,
     annotations=ADDITIVE,
     meta={'anthropic/searchHint': 'server acl create permission allow access'},
 )
@@ -330,7 +456,7 @@ async def create_server_acl(
     acl_data: dict[str, object] = {'server': server_id}
     acl_data.update(exclude_none(token=api_token_id, service_token=service_token_id))
 
-    return await http_call_response(
+    return await _acl_change_response(
         http_client.post,
         region=region,
         workspace=workspace,
@@ -338,11 +464,13 @@ async def create_server_acl(
         token=token,
         data=acl_data,
         default_message='Failed to create server ACL',
+        list_tool='list_server_acls',
     )
 
 
 @mcp_tool_handler(
-    description='Update an existing server ACL rule. Related: list_server_acls (find rule ID), delete_server_acl (remove rule).',
+    description='Update an existing server ACL rule. Related: list_server_acls (find rule ID), delete_server_acl (remove rule).'
+    + _ACL_PENDING_NOTE,
     annotations=IDEMPOTENT_WRITE,
     meta={'anthropic/searchHint': 'server acl update modify'},
 )
@@ -374,7 +502,7 @@ async def update_server_acl(
     if not update_data:
         return error_response('No update data provided')
 
-    return await http_call_response(
+    return await _acl_change_response(
         http_client.patch,
         region=region,
         workspace=workspace,
@@ -382,6 +510,7 @@ async def update_server_acl(
         token=token,
         data=update_data,
         default_message='Failed to update server ACL',
+        list_tool='list_server_acls',
         acl_id=acl_id,
     )
 
@@ -408,7 +537,13 @@ async def delete_server_acl(
 
 
 @mcp_tool_handler(
-    description='Bulk add or remove server ACL entries for multiple servers in a single operation. When to use: applying the same token access to many servers at once. Related: list_server_acls (view existing), create_server_acl (single create).',
+    description=(
+        'Bulk add or remove server ACL entries for multiple servers in a single operation. '
+        'When to use: applying the same token access to many servers at once. '
+        'Related: list_server_acls (view existing), create_server_acl (single create). '
+        'If Alpacon queues a bulk add for approval, this tool returns pending_approval. '
+        'Follow next_action and do not resubmit the add.'
+    ),
     # Annotations are fixed at decorator-time; the destructive 'remove' path dominates.
     annotations=DESTRUCTIVE,
     meta={'anthropic/searchHint': 'server acl bulk add remove multiple'},
@@ -443,7 +578,7 @@ async def bulk_server_acl(
 
     endpoint = _API_SERVER_ACL_BULK if action == 'add' else _API_SERVER_ACL_BULK_DELETE
 
-    return await http_call_response(
+    return await _acl_change_response(
         http_client.post,
         region=region,
         workspace=workspace,
@@ -451,6 +586,7 @@ async def bulk_server_acl(
         token=token,
         data=body,
         default_message='Failed to bulk update server ACLs',
+        list_tool='list_server_acls',
         action=action,
     )
 
@@ -506,7 +642,8 @@ async def list_file_acls(
 
 
 @mcp_tool_handler(
-    description='Create a file ACL rule to control file upload/download access. When to use: granting or restricting file transfer permissions for specific paths. Related: list_file_acls (view existing), update_file_acl (modify), delete_file_acl (remove).',
+    description='Create a file ACL rule to control file upload/download access. When to use: granting or restricting file transfer permissions for specific paths. Related: list_file_acls (view existing), update_file_acl (modify), delete_file_acl (remove).'
+    + _ACL_PENDING_NOTE,
     annotations=ADDITIVE,
     meta={
         'anthropic/searchHint': 'file acl create permission allow deny path upload download'
@@ -544,7 +681,7 @@ async def create_file_acl(
     }
     acl_data.update(exclude_none(token=api_token_id, service_token=service_token_id))
 
-    return await http_call_response(
+    return await _acl_change_response(
         http_client.post,
         region=region,
         workspace=workspace,
@@ -552,11 +689,13 @@ async def create_file_acl(
         token=token,
         data=acl_data,
         default_message='Failed to create file ACL',
+        list_tool='list_file_acls',
     )
 
 
 @mcp_tool_handler(
-    description='Update an existing file ACL rule. Related: list_file_acls (find rule ID), delete_file_acl (remove rule).',
+    description='Update an existing file ACL rule. Related: list_file_acls (find rule ID), delete_file_acl (remove rule).'
+    + _ACL_PENDING_NOTE,
     annotations=IDEMPOTENT_WRITE,
     meta={'anthropic/searchHint': 'file acl update modify path action'},
 )
@@ -590,7 +729,7 @@ async def update_file_acl(
     if not update_data:
         return error_response('No update data provided')
 
-    return await http_call_response(
+    return await _acl_change_response(
         http_client.patch,
         region=region,
         workspace=workspace,
@@ -598,6 +737,7 @@ async def update_file_acl(
         token=token,
         data=update_data,
         default_message='Failed to update file ACL',
+        list_tool='list_file_acls',
         acl_id=acl_id,
     )
 

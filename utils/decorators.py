@@ -14,7 +14,13 @@ from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import Field
 
-from utils import local_signal, mfa_elicitation, mfa_step_up, token_manager
+from utils import (
+    local_signal,
+    mfa_elicitation,
+    mfa_step_up,
+    request_signal,
+    token_manager,
+)
 from utils.auth import (
     WorkspaceClaim,
     get_token_workspaces,
@@ -24,6 +30,7 @@ from utils.client_surfaces import apps_declaration
 from utils.common import (
     error_response,
     is_auth_enabled,
+    resolve_work_session_id,
     token_error_response,
     validate_token,
 )
@@ -43,7 +50,8 @@ from utils.logger import describe_for_log, get_logger
 from utils.notification_context import ConsoleLinks, capture_console_links
 from utils.recovery_hints import enrich_error_response
 from utils.response_warning import with_response_warning
-from utils.types import JsonValue, ToolErrorResponse, ToolResult
+from utils.session_admission import explain_refused_wait
+from utils.types import JsonValue, ToolErrorResponse, ToolResponse, ToolResult
 from utils.workspace_resolver import resolve_workspace
 
 logger = get_logger('decorators')
@@ -203,8 +211,8 @@ _UUID_IDENTIFIERS = frozenset({'server_id', 'session_id'})
 # same value through ALPACON_WORK_SESSION passed.
 _EXEMPT_IDENTIFIERS = frozenset({'work_session_id'})
 
-# Both names mean a page size and reach the API as page_size; no tool has both.
-_PAGINATION_FIELDS = ('limit', 'page_size')
+# Both limit and page_size map to the API's page_size; no tool has both.
+_PAGINATION_FIELDS = ('limit', 'page_size', 'page')
 
 
 def _get_jwt_token() -> str | None:
@@ -300,8 +308,8 @@ def validate_path_identifier(field: str, value: object) -> ToolErrorResponse | N
     return None
 
 
-def _validate_page_size(field: str, value: object) -> ToolErrorResponse | None:
-    # bool is an int subclass, so True would otherwise pass as a page size of 1.
+def _validate_positive_int(field: str, value: object) -> ToolErrorResponse | None:
+    # bool is an int subclass, so True would otherwise pass as 1.
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
         return format_validation_error(
             field,
@@ -487,9 +495,9 @@ def with_token_validation[**P, R](
             value = arguments.get(field)
             if value is None:
                 continue
-            page_size_error = _validate_page_size(field, value)
-            if page_size_error:
-                return page_size_error
+            pagination_error = _validate_positive_int(field, value)
+            if pagination_error:
+                return pagination_error
 
         extra_kwargs = bound_args.arguments.get(catch_all, {})
 
@@ -545,6 +553,76 @@ def _enriched_call_result(result: CallToolResult, tool_name: str) -> CallToolRes
     return result.model_copy(update={'structured_content': enriched, 'content': [text]})
 
 
+def _inactive_session_refusals(result: dict[str, object]) -> list[ToolResponse]:
+    """The refusals in ``result``, one per server in a fleet command, that say the
+    Work Session is not active yet."""
+    batch = result.get('deploy_shell_results')
+    return [
+        entry
+        for entry in (result, *(batch.values() if isinstance(batch, dict) else ()))
+        if isinstance(entry, dict) and entry.get('category') == 'WORK_SESSION_PENDING'
+    ]
+
+
+async def _attach_refused_session_wait(
+    refusals: list[ToolResponse], arguments: Mapping[str, object]
+) -> None:
+    """Read the Work Session the refusals are about, to say what it waits for.
+
+    A refusal does not say, and an earlier answer may be out of date by now. A read
+    that fails leaves the result as it is: in a fleet command it also holds the ids
+    of the commands that were accepted.
+    """
+    explicit = arguments.get('work_session_id')
+    # work_session_create has no such argument and describes its own session.
+    if 'work_session_id' not in arguments or not isinstance(explicit, str | None):
+        return
+    session_id = resolve_work_session_id(explicit)
+    if session_id is None or validate_path_identifier('work_session_id', session_id):
+        return
+    kwargs = arguments.get('kwargs')
+    try:
+        session = await http_client.get(
+            region=str(arguments.get('region')),
+            workspace=str(arguments.get('workspace')),
+            endpoint=f'/api/work-sessions/sessions/{session_id}/',
+            token=kwargs.get('token') if isinstance(kwargs, dict) else None,
+        )
+        for refusal in refusals:
+            explain_refused_wait(refusal, session)
+    except (UpstreamAuthError, MfaStepUpRequired):
+        raise
+    except Exception:
+        logger.warning('Could not read what a refused session waits for', exc_info=True)
+
+
+def sign_in_due(*, with_mfa: bool) -> str:
+    """The sentence naming the sign-in that a result leaves to the next session read."""
+    return (
+        'Reading this Work Session needs a sign-in with MFA, and the next '
+        'work_session_get call asks for it.'
+        if with_mfa
+        else 'Alpacon no longer accepts the current sign-in, and the next '
+        'work_session_get call asks for a new one.'
+    )
+
+
+def _name_sign_in_due(
+    refusals: list[ToolResponse], *, with_mfa: bool, fleet: bool, sent: list[str]
+) -> None:
+    """Say in the refusals that the next session read asks for a sign-in, which this
+    result leaves out, and what of this call must not be sent again."""
+    due = sign_in_due(with_mfa=with_mfa)
+    done = (
+        'Do not resend the commands that were accepted.'
+        if fleet
+        else f'Do not resend what this call already sent: {", ".join(sent)}.'
+    )
+    for refusal in refusals:
+        rest = refusal.get('next_action')
+        refusal['next_action'] = f'{due} {done}' + (f' {rest}' if rest else '')
+
+
 def with_error_handling[**P, R](
     func: Callable[P, Awaitable[R]], *, read_only: bool = False
 ) -> Callable[P, Awaitable[ToolResult[R]]]:
@@ -564,6 +642,30 @@ def with_error_handling[**P, R](
             result = await func(*args, **kwargs)
 
             if isinstance(result, dict):
+                if refusals := _inactive_session_refusals(result):
+                    already_signalled = request_signal.is_set()
+                    try:
+                        await _attach_refused_session_wait(
+                            refusals, call_arguments(*args, **kwargs)
+                        )
+                    except (UpstreamAuthError, MfaStepUpRequired) as exc:
+                        fleet = result.get('deploy_shell_results') is not None
+                        sent = mfa_step_up.sent_requests()
+                        # With nothing sent the re-auth loses nothing, and a single
+                        # operation's MFA step-up lists what it sent in already_sent.
+                        if not sent or (
+                            isinstance(exc, MfaStepUpRequired) and not fleet
+                        ):
+                            raise
+                        # A sign-in would replace the result: leave it to the next
+                        # call, unless a request of this one needed it too.
+                        if taken := request_signal.withdraw_if_new(already_signalled):
+                            _name_sign_in_due(
+                                refusals,
+                                with_mfa=bool(taken.get('mfa_required')),
+                                fleet=fleet,
+                                sent=sent,
+                            )
                 return enrich_error_response(result, tool_name=func_name)
             if isinstance(result, CallToolResult):
                 return cast(ToolResult[R], _enriched_call_result(result, func_name))

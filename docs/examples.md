@@ -71,22 +71,27 @@ Personal API tokens, MCP OAuth and browser callers use an active, approved Work 
 > *"I need to restart nginx on web-01."*
 
 ```
-1. work_session_create(
-       workspace="production",
-       scopes=["command"],
-       servers=["7e3984de-49ab-4cc6-bcdf-21fbd35858b8"],
-       expires_at="2026-08-06T05:00:00Z",
-       title="Restart nginx on web-01",
-       description="Service unresponsive since 03:10 UTC",
-   )
-2. → status="pending_approval"  → a human approves in the web console or Slack
-3. work_session_get(session_id, workspace)  → status="active"
-4. execute_command(server_id, command="systemctl restart nginx",
-                   workspace="production", work_session_id=session_id)
-5. work_session_close(session_id, workspace)
+work_session_create(
+    workspace="production",
+    scopes=["command"],
+    servers=["7e3984de-49ab-4cc6-bcdf-21fbd35858b8"],
+    expires_at="2026-08-06T05:00:00Z",
+    title="Restart nginx on web-01",
+    description="Service unresponsive since 03:10 UTC",
+)
+# While pending, a person or a workspace rule admits the session.
+work_session_get(session_id=session_id, workspace="production")
+# Proceed once the session is active.
+execute_command(
+    server_id=server_id,
+    command="systemctl restart nginx",
+    workspace="production",
+    work_session_id=session_id,
+)
+work_session_close(session_id=session_id, workspace="production")
 ```
 
-The create result's `next_action` names `work_session_update` and this session's ID: if more servers are needed mid-task, widen this session with the full server list instead of creating another one. A pending result still requires human approval before any command or file transfer runs.
+The create result's `next_action` names `work_session_update` and this session's ID: if more servers are needed mid-task, widen this session with the full server list instead of creating another one. Carry `session_id` forward from the create result and use the same `server_id` you scoped the session to. No command or file transfer runs while the session is pending: a person approves it, or a workspace rule opens it after its risk rating, and `admission_state` says which one it waits for.
 
 Ask for the narrowest scope that does the job: `command`, `webftp`, `tunnel`, and `sudo` are the scopes an agent may request. A session scoped to one server and one purpose is approved faster and audits cleanly.
 
@@ -98,7 +103,8 @@ The gate answers in a structured way. Each code has one right move:
 
 | Result | Meaning | Next step |
 |---|---|---|
-| `work_session_not_active` (`status="pending_approval"`) | The session awaits human approval | Surface it to a person; retry after approval |
+| `work_session_not_active` (`status="pending_approval"`) | The session is not active yet; `admission_state` says what it waits for | On `risk_band_pending`, wait for the rating; otherwise surface it to a person. Retry once it is active |
+| `work_session_not_active` (`status="error"`) | The session was decided right after the refusal | Follow `next_action`: retry once it is active, or stop if it ended |
 | `work_session_required` | No session at all | `work_session_create` |
 | `work_session_scope_not_allowed` | Session lacks the scope this call needs | `work_session_update` to add it, or open a fitting session |
 | `work_session_server_not_allowed` | Server is outside the session | `work_session_update` the server list |
@@ -185,34 +191,23 @@ Set `parallel=False` to walk the list one host at a time—useful for a rolling 
 
 ### When a command is refused
 
-A command outside the token's ACL comes back as an API error inside a successful HTTP response—`data.status_code` 403 or 404. That is a permission answer, not a bug: add the command to the token's ACL in the web console (`create_command_acl` does the same thing through the API), or ask an administrator to. On a server that manages command ACLs on the command pre-approval ledger, `create_command_acl` is refused with `error_code` `command_acl_moved` and retrying the call does not help: a Command ACL admin issues the entry on the ledger instead, as [the next example](#pre-approve-a-command-on-the-ledger) shows, or under Pre-approved commands on the service token's page in the web console. A personal API token has no command list on the ledger.
+If the server refuses the submission with HTTP 403, read the tool result's top-level `status_code` and `error_code`. If the server accepts the command and a gate rejects it before delivery, read `details.status: "rejected"` and the top-level `rejection_cause`, such as `command_acl_denied`. Use `check_command_status` if the command is still pending.
+
+Where the workspace server manages command ACLs, add the command to the token's ACL with `create_command_acl` or ask an administrator to add it in the web console. Where the ledger manages command ACLs, `create_command_acl` returns `error_code: "command_acl_moved"`. For a service token, follow the [web console handoff](#pre-approve-a-command-on-the-ledger). For a personal API token, follow the workspace's command approval policy.
+
+If `create_command_acl` returns `pending_approval`, give its `approval_request_id` and `review_url`, if present, to a person to decide in the Alpacon web console. Once approved, check `list_command_acls` for the rule before using it. Do not call `create_command_acl` again for that request.
 
 ### Pre-approve a command on the ledger
 
-On a workspace whose command ACLs live on the command pre-approval ledger, a Command ACL admin lets a service token run a command without a human approval. This needs a stdio server, or a remote (streamable-http) server whose operator enabled the ledger tools.
+In a workspace that uses the ledger, a Command ACL admin can pre-approve a command for a service token. The agent can check existing entries over stdio or on a remote MCP server with the ledger tools enabled.
 
-1. `get_ledger_capability(workspace)`. `command_acl_surface: "upstream"` means the workspace still uses `create_command_acl`; stop here. On the ledger the first call over stdio returns `status: "authorization_required"` with `verification_uri_complete` and `user_code`: give the link to the user, wait until they have signed in, and call it again. In remote mode the MCP client opens a new sign-in itself; ask the user to complete it, then call again. `administers_workspace: true` means they may change this workspace's entries.
-2. `list_ledger_entries(workspace, principal_type="service_token", principal_id="<service token uuid>")` to see what the token already has
-3. Issue what is missing, scoped to the hosts it runs on:
+1. Call `get_ledger_capability(workspace)`. If `command_acl_surface` is `upstream`, use `create_command_acl` for that workspace. If the stdio result is `authorization_required`, give the user the `verification_uri_complete` link and retry after they sign in. In remote mode, ask them to complete the sign-in the MCP client opens, then retry. Check `administers_workspace` to see whether the signed-in person is a Command ACL admin for this workspace.
+2. Call `list_ledger_entries(workspace, principal_type="service_token", principal_id="<service token UUID>")` to see what the token already has.
+3. If the entry is missing, ask a Command ACL admin with a recent MFA sign-in to add it under Pre-approved commands on the service token's page in the web console. If the entry is disabled, ask them to re-enable it there. Give them the exact command pattern (for example, `systemctl is-active nginx`), the service token name and UUID, the target servers, and the system account the command runs as.
 
-```
-issue_ledger_entries(
-    workspace="production",
-    entries=[
-        {
-            "principal_type": "service_token",
-            "principal_id": "<service token uuid>",
-            "command_pattern": "systemctl restart nginx",
-            "username": "root",
-            "server_ids": ["<server uuid>"],
-        }
-    ],
-)
-```
+To pause an entry, use `disable_ledger_entry`. To withdraw it permanently, use `revoke_ledger_entry` or `revoke_ledger_entries`. Use `list_ledger_admins` to find a Command ACL admin.
 
-4. `disable_ledger_entry(workspace, entry_id)` pauses an entry and `enable_ledger_entry` resumes it; `revoke_ledger_entry` or `revoke_ledger_entries` withdraws it for good. To change an entry, revoke it and issue a new one.
-
-A person who is not a Command ACL admin gets a 400 whose `detail` says the account does not administer that workspace. `list_ledger_admins`, `grant_ledger_admin` and `revoke_ledger_admin` manage who is.
+To revoke an older personal API token entry, use an MCP server with the ledger tools enabled. List entries with `list_ledger_entries(workspace, principal_type="api_token", principal_id="<personal API token UUID>")`, then pass the entry's ID to `revoke_ledger_entry`.
 
 ---
 
@@ -307,7 +302,7 @@ Restrict who hears about it: `update_alert_rule(rule_id="<uuid>", workspace="pro
 
 Tune a threshold before saving it: `preview_alert_rule(workspace="production", servers=["<uuid>"], target="cpu-usage", threshold=80, duration_s=300)` replays that rule over the last 24 hours and reports each episode it would have raised, `summary.would_interrupt` (how many would have reached someone by email or Slack), and the recipient counts. For a saved rule, `preview_alert_rule(workspace="production", rule_id="<uuid>", threshold=90, window_s=604800)` tries a new threshold over its own servers and overrides for the full seven days. Nothing is stored either way.
 
-One host runs hotter than the fleet: `create_rule_override(server_id="<uuid>", rule_id="<uuid>", workspace="production", threshold=95)` replaces the threshold for that server alone, leaving `recovery_threshold` and `duration_s` at the rule's own value; `create_rule_override(..., enabled=False)` exempts the server from the rule entirely. `list_rule_overrides(workspace, server_id="<uuid>")` shows what a host currently departs from.
+One host runs hotter than the fleet: `create_rule_override(server_id="<uuid>", rule_id="<uuid>", workspace="production", threshold=95)` replaces the threshold for that server alone, leaving `recovery_threshold` and `duration_s` at the rule's own value; `create_rule_override(server_id="<uuid>", rule_id="<uuid>", workspace="production", enabled=False)` exempts the server from the rule entirely. `list_rule_overrides(workspace, server_id="<uuid>")` shows what a host currently departs from.
 
 ---
 
@@ -323,15 +318,17 @@ There is no writable `groups` field on a user—membership is its own record, wh
 
 ### A service account for CI
 
-1. `create_iam_application(name="ci-deploy", workspace, service_type=...)`
-2. `assign_application_system_users(app_id, system_user_ids=[...], workspace)` to bind the OS-level accounts it runs as
+1. `create_iam_application(workspace, name="ci-deploy", service_type=...)`
+2. `assign_application_system_users(app_id, workspace, system_user_ids=[...])` to bind the OS-level accounts it runs as
 
 ### Scope a token to exactly what it needs
 
 1. `list_api_token_scopes(workspace)` and `list_api_token_presets(workspace)` to see what is available
 2. `create_api_token(workspace, name="deploy-bot", scopes=[...], expires_at="2026-12-31T00:00:00Z")`
-3. `create_command_acl(workspace, command="systemctl restart nginx", api_token_id=...)` and `create_server_acl(workspace, server_id=..., api_token_id=...)` to bound it further (where command ACLs live on the command pre-approval ledger, `create_command_acl` returns `command_acl_moved`; a Command ACL admin issues the entry with `issue_ledger_entries` or under Pre-approved commands on a service token's page in the web console, and a personal API token has no command list there)
+3. `create_server_acl(workspace, server_id=..., api_token_id=...)` to bound server access further. Where the workspace server manages command ACLs, use `create_command_acl(workspace, command="systemctl restart nginx", api_token_id=...)` to bound command access. Where the ledger manages command ACLs, `create_command_acl` returns `command_acl_moved`. Follow the workspace's command approval policy for a personal API token or the [web console handoff](#pre-approve-a-command-on-the-ledger) for a service token.
 4. `bulk_server_acl(workspace, action="add", server_ids=[...], api_token_id=...)` when the list is long
+
+Pass `service_token_id` when creating a service token's ACL rule or making a bulk change. If a write returns `pending_approval`, give the approval request ID and any review link to a person to decide in the Alpacon web console. After approval, verify the result with the matching ACL list tool. Do not resubmit the write.
 
 Token management needs JWT/OAuth, a browser session, or a login-source token. Called with an API token from `token.json`, these return 403—by the server's design, not a misconfiguration.
 
@@ -379,13 +376,14 @@ The `security_audit` prompt helps pick between these lenses when the question is
 
 ## 🖥️ Bringing a new host in
 
-1. `create_registration_token(workspace, name="batch-2026-08")`
-2. `get_registration_guide(token_id, workspace, platform="debian", server_name="web-04")`—returns the install command to run on the host. Valid platforms: `debian`, `rhel`, `suse`, `darwin`, `windows`
-3. The host appears in `list_servers` once the agent registers
-4. `update_server(server_id, workspace, name=..., description=...)` to label it, `star_server` to pin it for yourself
-5. `delete_registration_token(token_id, workspace)` once the batch is done
+1. `list_iam_groups(workspace)` to find the group the new servers should join—use the `id` of a row whose `permissions.update` is true, or pass `name="web-admins"` to look up one group by its exact name. Results are paginated, so read every page before deciding that none or only one qualifies. The group decides who can reach the servers, so when several qualify the assistant asks you which one. If none does, ask a workspace admin to make you an owner or manager of one. If the call is refused with `api_token_scope_missing`, your personal API token cannot list groups: give the assistant the group UUID yourself and go on to step 2
+2. `create_registration_token(workspace, name="batch-2026-08", allowed_groups=["<group-uuid>"])`—save the `key` in the response; no later call returns it. Only an admin may leave `allowed_groups` out, and the servers are then reachable by admins only. A 400 `registration_token_no_access_path` means none of the named groups lets you reach the new servers: name a group you may assign that also gives you access to its servers
+3. `get_registration_guide(token_id, workspace, platform="debian", server_name="web-04")`—returns the commands to run on the host; `register_command` has `<REGISTRATION_TOKEN>` where the key goes, so replace it with the key from step 2. Valid platforms: `debian`, `rhel`, `suse`, `darwin`, `windows`
+4. The host appears in `list_servers` once the agent registers
+5. `update_server(server_id, workspace, name=..., description=...)` to label it, `star_server` to pin it for yourself
+6. `delete_registration_token(token_id, workspace)` once the batch is done
 
-`unregister_server(server_id, workspace)` reverses step 3: the workspace forgets the host, the agent stays installed, and coming back needs a fresh registration token.
+`unregister_server(server_id, workspace)` reverses step 4: the workspace forgets the host, the agent stays installed, and coming back needs a fresh registration token.
 
 ---
 

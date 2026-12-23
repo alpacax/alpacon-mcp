@@ -1,11 +1,19 @@
 """Shared call-unwrap-respond pipeline for tool implementations."""
 
-from utils.common import exclude_none, success_response, unwrap_http_result
+from utils.common import (
+    DEFAULT_REFUSAL_RENDERING,
+    RefusalRendering,
+    exclude_none,
+    success_response,
+    unwrap_http_result,
+)
 from utils.types import ApiMethod, QueryParams, RequestBody, ToolResponse
 
 
 async def http_call_response(
     method: ApiMethod,
+    rendering: RefusalRendering = DEFAULT_REFUSAL_RENDERING,
+    /,
     *,
     region: str,
     workspace: str,
@@ -30,6 +38,7 @@ async def http_call_response(
 
     err = unwrap_http_result(
         result,
+        rendering,
         default_message=default_message,
         region=region,
         workspace=workspace,

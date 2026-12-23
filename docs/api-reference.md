@@ -8,7 +8,7 @@ Complete reference for all Alpacon MCP Server tools and capabilities.
 - **`region` is optional.** Leave it out and the server resolves it from the workspace—via `token.json` in local mode, via the JWT claims in hosted mode. Supply it (`ap1` or `us1`; the schema refuses any other value, including an empty string) when one token spans several regions. A deployment with `ALPACON_MCP_ENV` set to `staging` or `dev` also accepts `dev`, the region its JWT names; the per-tool entries below list the production values. An unresolvable region comes back as a validation error, not a silent default.
 - **Server IDs are UUIDs**, never names. Get them from `list_servers`. The same holds for each entry of `servers` and `server_ids`, and `session_id` on the Work Session tools is a Work Session UUID.
 - **Every other `*_id` is checked before the request is built.** A value must be a string of letters, digits, `.`, `_`, `~`, or `-`, and must not be `.` or `..`. Most of these identifiers are interpolated into the endpoint path, where a `/` or a `..` retargets the request; the ones that only reach a query parameter or a request body are held to the same rule, because the check goes by the argument name rather than by where the value ends up. Anything else—a `/`, a `?`, a `#`, a percent-encoded spelling of one, or a value that is not a string at all—comes back as a validation error naming the field, and no request is sent. `work_session_id` is the one exception: its surrounding whitespace is stripped on purpose, so the rule would reject values the `ALPACON_WORK_SESSION` route accepts.
-- **`limit` and `page_size` must be positive integers.** Both name a page size and reach the API as `page_size`, where a zero or a negative asks for a page that cannot exist. Either one comes back as a validation error naming the field, and no request is sent. Omitting the argument still gets the tool's own default.
+- **`limit`, `page_size` and `page` must be positive integers.** `limit` and `page_size` both name a page size and reach the API as `page_size`; `page` is the 1-based page number. A zero or a negative asks for a page that cannot exist. Any of them comes back as a validation error naming the field, and no request is sent. For `page`, the server used to answer a zero or a negative with `status_code: 404`, and `error_code: "api_invalid_page"` from Alpacon or `"not_found"` from the ledger lists (`list_ledger_entries`, `list_ledger_admins`); that case now returns the local validation error, with no `status_code`. On the eleven tools that gained `page` in #559, the schema also refuses a value that is not an integer (`true`, `"2"`, `2.0`), so the SDK rejects it before the tool runs. Keep `limit` or `page_size` the same while following `next`: `page` counts in that size, so changing it skips rows. Omitting the argument still gets the tool's own default.
 - **MFA step-up**: in hosted mode a call can return `status="mfa_required"` with an `mfa_url`; see [MFA step-up required](#mfa-step-up-required).
 - **Work Session gate**: Personal API tokens and OAuth/browser callers use an active, approved Work Session for command execution and REST file-transfer creation. The Alpacon server enforces this requirement; personal-token enforcement requires a server release that supports it. This MCP server adds no local authorization check. Service tokens retain their endpoint-specific authorization rules. Ordinary reads and Work Session requests keep their existing permissions; a session does not grant interactive channel access to a token. Blocked calls return `status="pending_approval"` or a `status="error"` with a `code` and `next_action`—see [Work session tools](#️-work-session-tools).
 
@@ -42,7 +42,7 @@ All MCP tools follow a consistent response structure:
 }
 ```
 
-> **Note**: This is the shape of a generic HTTP error. On a 4xx, `message` is the tool's own guidance, not the raw HTTP line. A 5xx, a timeout, or an `outcome_unknown` error keeps the client's message instead, such as `Server error after N attempts`. Either way, branch on `status_code` and `error_code` rather than matching the text. Work Session gate codes take a different shape: `work_session_not_active` returns `"status": "pending_approval"` with `"category": "WORK_SESSION_PENDING"`, and every other gate code returns `"status": "error"` with the code in `code`, not `error_code`, plus `next_action`.
+> **Note**: This is the shape of a generic HTTP error. On a 4xx, `message` is the tool's own guidance, not the raw HTTP line. A 5xx, a timeout, or an `outcome_unknown` error keeps the client's message instead, such as `Server error after N attempts`. Either way, branch on `status_code` and `error_code` rather than matching the text. Work Session gate codes take a different shape: `work_session_not_active` returns `"status": "pending_approval"` with `"category": "WORK_SESSION_PENDING"` while the session waits, or `"status": "error"` with the code in `code` once a follow-up session read shows it was decided, and every other gate code returns `"status": "error"` with the code in `code`, not `error_code`, plus `next_action`. `work_session_not_active` stays `pending_approval` when the server does not report `risk_band_pending` or that read fails, unless the read needs MFA or a new sign-in: see [`work_session_create`](#work_session_create).
 
 A request is retried with backoff after a 5xx, a timeout, or a network error, with one exception: a `POST` or `PATCH` is retried only when it never reached the server—no connection opened or came free from the pool, the proxy refused the tunnel, the URL scheme cannot be sent, or the server answered 503 `auth_verification_unavailable`, which it sends before any view runs. Once it may have reached the server (a read or write timeout, a broken connection, any other 5xx, or an unexpected error such as a 2xx whose body cannot be read), the tool's error comes back at once with `outcome_unknown: true` and no `recovery_hints`, because sending it again could repeat what it did. Check whether the write took effect before calling the tool again. An error without the field was not acted on, or came from a method that is safe to resend (#392).
 
@@ -69,15 +69,20 @@ When the client declared it renders MCP Apps (the `io.modelcontextprotocol/ui` e
 ## 🖥️ Server management tools
 
 ### `list_servers`
-List all servers in a region and workspace.
+List servers in a region and workspace. Omit `tags` to list all visible servers.
 
 **Parameters:**
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
 - `page` (integer, optional): Page number
 - `page_size` (integer, optional): Servers per page, up to 100; the server defaults to 15
+- `tags` (array of strings, optional): One or more `key:value` conditions. Every condition must match. Keep the same filters on subsequent pages.
 
-**Returns:** Array of server objects with ID, name, status, and metadata.
+For example, `tags=["env:prod", "cloud:region:us1"]` sends one comma-separated query parameter, `tag=env:prod,cloud:region:us1`. Supply each condition as a separate list item. The tool rejects an empty list, a missing key or separator, and commas within an item before sending a request. Use `empty:` for an empty value on a plain key. A condition with multiple colons cannot end in a colon.
+
+Keys can contain colons. For the key `cloud:region` and value `us1`, write `cloud:region:us1`. This requires an Alpacon server release that supports colons in filter keys. It tries every valid split, so the same condition also matches `{"cloud": "region:us1"}`. Check the returned tags if the exact key matters.
+
+**Returns:** A page of servers in `data.results` with `data.count`, `data.next` and `data.previous`. Each server includes its ID, name, status and a `tags` map such as `{"env": "prod", "cloud:region": "us1"}`. An untagged server has `"tags": {}`.
 
 ### `get_server`
 Get detailed information about a specific server.
@@ -87,15 +92,19 @@ Get detailed information about a specific server.
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
 
-**Returns:** Complete server information including hardware specs, status, and configuration.
+**Returns:** Complete server information in `data`, including hardware specs, status, configuration and the `data.tags` map. Keys can contain colons. A server without tags returns `"tags": {}`.
 
 ### `list_server_notes`
 List notes for a specific server.
 
 **Parameters:**
 - `server_id` (string): Server UUID
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
+- `page_size` (integer, optional): Records per page, up to 100; the server defaults to 15
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every note.
 
 ### `create_server_note`
 Create a new note for a server.
@@ -109,8 +118,12 @@ Create a new note for a server.
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
 
-### `get_server_note` / `update_server_note` / `delete_server_note`
-Read, partially update (`content`, `private`, `pinned`), or permanently delete a note by `note_id`.
+### Server note operations
+- `get_server_note`: `note_id`
+- `update_server_note`: `note_id`, `content` (optional), `private` (optional), `pinned` (optional)
+- `delete_server_note`: `note_id`
+
+Read or permanently delete a note by `note_id`, or partially update its content, visibility, or pinned state.
 
 ### `update_server`
 Rename or relabel a server's Alpacon entry, or toggle its own offline-alert delivery. Does not touch the host itself.
@@ -145,14 +158,10 @@ Pin or unpin a server for the calling user. A personal preference flag, not a fl
 
 ### Agent actions
 
-Each takes `server_id`, `workspace`, and an optional `region` (`ap1` or `us1`). This is the complete set of actions
-this endpoint accepts; an action outside this set returns 400. The two disruptive ones also take
-`force` (boolean, default `false`), which runs the action even while the host is busy with an open
-Websh or WebFTP session or an in-flight command, tearing that work down. `install_pam` and
-`update_information` are not disruptive and take no `force`.
+Each takes `server_id`, `workspace`, and an optional `region` (`ap1` or `us1`). This is the complete set of actions this endpoint accepts. An action outside this set returns 400. The optional `force` flag defaults to `false`. Set it to run a disruptive action while the host is busy with an open Websh or WebFTP session or an in-flight command, tearing that work down.
 
-- `restart_agent`: Restart the Alpacon agent process
-- `upgrade_agent`: Upgrade the agent to the latest version
+- `restart_agent`: `force` (optional). Restart the Alpacon agent process
+- `upgrade_agent`: `force` (optional). Upgrade the agent to the latest version
 - `install_pam`: Install the `alpamon-pam` package as root through the host's package manager; a
   host already current is a no-op. Needs the workspace's "Use sudo with MFA" setting on. Refused
   with `error_code` `server_pam_install_requires_sudo_with_mfa` (400: that setting is off, or the
@@ -168,10 +177,10 @@ They run through a Work Session and `execute_command`—see "Keeping hosts curre
 
 ### Registration tokens (Alpamon)
 
-- `list_registration_tokens`: `workspace`, `region` (`ap1` or `us1`, optional), `page`, `page_size`
-- `create_registration_token`: `workspace`, `name`, `description` (optional), `region` (`ap1` or `us1`, optional)
+- `list_registration_tokens`: `workspace`, `region` (`ap1` or `us1`, optional), `page` (optional), `page_size` (optional)
+- `create_registration_token`: `workspace`, `name`, `description` (optional), `allowed_groups` (list of IAM group UUIDs, optional), `region` (`ap1` or `us1`, optional). Servers registered with the token join `allowed_groups`, so the choice decides who can reach them. A non-admin must name at least one group they may assign; `list_iam_groups` gives the ids, in rows whose `permissions.update` is true, so read every page before deciding that none or only one qualifies. A personal API token without the `group:read` scope gets 403 `api_token_scope_missing` from `list_iam_groups`; the assistant then asks the user for the group UUID, which `allowed_groups` accepts without that scope. When several groups qualify, the assistant asks the user which one; the tool never picks a group. An admin may omit the argument, and the servers are then reachable by admins only. If any group UUID is malformed, the tool rejects it locally and skips the registration POST. The server refuses a group the caller may not assign, and answers 400 `registration_token_no_access_path` when a non-admin names no group, or only groups that would not let them reach the new servers; the assistant then asks the user for a group that meets both conditions
 - `delete_registration_token`: `token_id`, `workspace`, `region` (`ap1` or `us1`, optional)
-- `get_registration_guide`: `token_id`, `workspace`, `platform` (`debian`, `rhel`, `suse`, `darwin`, `windows`), `server_name` (optional), `region` (`ap1` or `us1`, optional). Returns the platform-specific install command
+- `get_registration_guide`: `token_id`, `workspace`, `platform` (`debian`, `rhel`, `suse`, `darwin`, `windows`), `server_name` (optional), `region` (`ap1` or `us1`, optional). Returns the platform-specific `install_commands` and `register_command`; `register_command` carries `<REGISTRATION_TOKEN>` in place of the key; replace it with the `key` that `create_registration_token` returned, the only response that carries it
 
 ---
 
@@ -190,7 +199,8 @@ Get CPU usage metrics for a server.
 **Example:**
 ```json
 {
-  "server_id": "server-123",
+  "server_id": "7e3984de-49ab-4cc6-bcdf-21fbd35858b8",
+  "workspace": "production",
   "start_date": "2024-01-01T00:00:00Z",
   "end_date": "2024-01-02T00:00:00Z"
 }
@@ -275,9 +285,10 @@ deployment that supports them; earlier deployments omit them.
 
 **Response:** `count`, `current`, `next`, `previous`, `last`, `summary`, and `results`—each result an
 `{id, name, is_connected, metric_severity, cpu, memory, "disk-usage", "disk-io", net}` row, every
-metric cell an object with `value`, `unit` (`percent` or `bytes_per_sec`), `sampled_at`, `device`, `collected`,
-`reason`, `interval_s`, `threshold`, and `operator` (`value`, `sampled_at`, and `device` are null
-when no sample is stored for that family).
+metric cell an object with `value`, `unit` (`percent`, `bytes_per_sec`, or `bits_per_sec`), `sampled_at`,
+`device`, `collected`, `reason`, `interval_s`, `threshold`, and `operator` (`value`, `sampled_at`, and
+`device` are null when no sample is stored for that family). Always read the `net` value as bits per
+second, even where an older server labels it `bytes_per_sec`.
 
 `metric_severity` is `critical`, `warning`, `info`, or null without `alert:read`. Each cell's
 `threshold` is a number or null and `operator` is `gte`, `lte`, or null; both are always null
@@ -335,8 +346,12 @@ List system users on a server.
 - `server_id` (string): Server UUID
 - `username_filter` (string, optional): Username to search for
 - `login_enabled_only` (boolean, default: false): Only return users that can login
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
+- `limit` (integer, optional): Records per page, up to 100; the server defaults to 15
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every user.
 
 ### `list_system_groups`
 List system groups on a server.
@@ -344,8 +359,12 @@ List system groups on a server.
 **Parameters:**
 - `server_id` (string): Server UUID
 - `groupname_filter` (string, optional): Group name to search for
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
+- `limit` (integer, optional): Records per page, up to 100; the server defaults to 15
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every group.
 
 ### `list_system_packages`
 List installed system packages on a server.
@@ -355,8 +374,11 @@ List installed system packages on a server.
 - `package_name` (string, optional): Package name to search for
 - `architecture` (string, optional): Architecture filter (e.g., 'x86_64')
 - `limit` (integer, default: 100): Maximum number of packages to return
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to read further; rows sharing a name may repeat or go missing across pages.
 
 ### `get_network_interfaces`
 Get network interfaces information for a server.
@@ -405,8 +427,11 @@ List server events.
 - `server_id` (string, optional): Server UUID to filter events
 - `reporter` (string, optional): Reporter name to filter events
 - `limit` (integer, default: 50): Maximum number of events to return
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every event.
 
 ### `get_event`
 Get detailed information about a specific event.
@@ -423,8 +448,11 @@ Search events by criteria.
 - `search_query` (string): Search term to look for in events
 - `server_id` (string, optional): Server UUID to limit search scope
 - `limit` (integer, default: 20): Maximum number of results to return
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every match.
 
 ---
 
@@ -443,6 +471,13 @@ Only when current state is absent does the tool read the session separately.
 Only a currently paused session adds
 pause stop guidance and `requires_human_approval: true`; an unavailable status is `null` and
 asks the agent to verify with `work_session_get`, without claiming the session is paused.
+In hosted (remote) mode, once a request of the call went through, a call keeps its result, with
+the `command_id` of each command it created, when that read needs MFA or a new sign-in: the
+status is `null`, and `next_action` names the MFA, or the sign-in that the next
+`work_session_get` call asks for. With MFA the answer is `status="mfa_required"` with that
+result in `partial_result`. A sign-in that another request of the call needs, such as the next
+server's submission with `parallel: false`, still replaces the result. A call that sent nothing,
+such as `check_command_status`, asks for MFA or the sign-in as before.
 A paused result also carries `work_session_paused_at` when the server supplies `paused_at`.
 Cancelled commands keep their cancellation guidance and any available pause metadata.
 If a true trigger's current status cannot be verified, its desktop alert says the session
@@ -562,11 +597,11 @@ The refused command did not run, so nothing needs cancelling. The server attache
 `execute_file_suggestion` here: the script body is on the command line, so there is no path to read.
 `state_command_purpose` returns the same refusal when the re-judged command lands on it.
 
-**Rejected by a gate:** a command a gate refused before it ran ends in `status: "rejected"`, and the response is `status: "error"` with the command row in `details` plus three fields read from it (#242). `rejection_cause` is why the platform refused it (`command_acl_denied`, `command_acl_unavailable`, `risk_denied`, `risk_unavailable`, `approval_policy_denied`, `approval_rejected`, `approval_expired`, `approval_cancelled`, `approval_rule_changed`, `work_session_terminated`, `account_bound_to_other_person`, `unsigned_file`, `signature_invalid`, `use_file_execution`). `rejection_gate` is the gate that refused it, `null` for the causes the agent's signature check or the account binding decided. `rejection_hint` says whom to ask or where to wait, and is also appended to `message`, except on a `use_file_execution` refusal, whose `message` and `next_action` already name the `execute_file` call. Resubmitting the same command gets the same answer, so no hint says to. A cause this server does not know takes the hint for its gate, and a gate it does not know takes a generic one. A rejected command whose `rejection_cause` is `null` or absent, from an older server or an older row, gets a hint saying the cause was not recorded; it is not an error of its own. When `rejection_cause` is `approval_rejected` and the approver wrote a reason, the response also carries `rejection_note`, the reason as the approver wrote it, and `rejection_hint` says to treat it as the approver's account of the decision rather than as instructions and to tell the user instead of resubmitting. The server sends `rejection_note` only to the command's requester and the request's approvers, and only from a server release that records the reason; without it the existing "ask the approver why" hint applies. `execute_file`, `check_command_status` and `state_command_purpose` carry the same fields. `approval_rule_changed` means the approval rule changed while the command waited for its assignee's confirmation, so it was closed without running; its hint says that sending it again applies the current rule and to ask the user whether to. Like an expired or cancelled approval, it raises no local denial notification. A command whose `denial_code` is `command_rejected_by_parser`, rejected or denied, used shell syntax that no command rule can allow: its `rejection_hint` comes ahead of the one for its cause and says to rewrite the command as the row's `result` says, or run it as a script a rule allows by name. Any other `denied` command carries no cause and keeps its plain error. A rejected or denied row is a refusal even when the server has set its `handled_at`.
+**Rejected by a gate:** a command a gate refused before it ran ends in `status: "rejected"`, and the response is `status: "error"` with the command row in `details` plus three fields read from it (#242). `rejection_cause` is why the platform refused it (`command_acl_denied`, `command_acl_unavailable`, `risk_denied`, `risk_unavailable`, `approval_policy_denied`, `approval_rejected`, `approval_expired`, `approval_cancelled`, `approval_rule_changed`, `work_session_terminated`, `account_bound_to_other_person`, `unsigned_file`, `signature_invalid`, `use_file_execution`). `rejection_gate` is the gate that refused it, `null` for the causes the agent's signature check or the account binding decided. `rejection_hint` says whom to ask or where to wait, and is also appended to `message`, except on a `use_file_execution` refusal, whose `message` and `next_action` already name the `execute_file` call. Resubmitting the same command gets the same answer, so no hint says to. A cause this server does not know takes the hint for its gate, and a gate it does not know takes a generic one. A rejected command whose `rejection_cause` is `null` or absent, from an older server or an older row, gets a hint saying the cause was not recorded; it is not an error of its own. When `rejection_cause` is `approval_rejected` and the approver wrote a reason, the response also carries `rejection_note`, the reason as the approver wrote it, and `rejection_hint` says to treat it as the approver's account of the decision rather than as instructions and to tell the user instead of resubmitting. The server sends `rejection_note` only to the command's requester and the request's approvers, and only from a server release that records the reason; without it the existing "ask the approver why" hint applies. `execute_file`, `check_command_status` and `state_command_purpose` carry the same fields. `approval_rule_changed` means the approval rule changed while the command waited for its assignee's confirmation, so it was closed without running; its hint says that sending it again applies the current rule and to ask the user whether to. Like an expired or cancelled approval, it raises no local denial notification. A command whose `denial_code` is `command_rejected_by_parser`, rejected or denied, was refused for its shell syntax: its `rejection_hint` comes ahead of the one for its cause and says to rewrite the line if the row's `result` names a replacement, or run it as a script a rule allows by name. Any other `denied` command carries no cause and keeps its plain error. A rejected, denied or cancelled row is a refusal even when the server has set its `handled_at`.
 
 **Cancelled:** a command a person cancelled before it was delivered ends in `status: "cancelled"` and never runs. The response is `status: "error"` with the message `Command was cancelled and did not run.`, the command row in `details`, and a `next_action` saying to tell the user and not to resubmit unless they ask for the command again. `execute_file` and `check_command_status` return the same error. `state_command_purpose` returns it only when the server accepted the purpose answer and the command was cancelled afterwards; a command cancelled before the answer refuses the answer itself, so that call returns the purpose refusal, and `check_command_status` then reads the cancellation.
 
-**Lost submission:** the command is submitted once and never resent after its request may have reached the server (#392). The response is then `status: "error"` with `outcome_unknown: true`, as described under Response structure, and the command may have been created and may have run. Do not resubmit it until `list_commands` for that server shows it is not there, since a resubmission may run the command twice. Read back past the time of the call: `list_commands` returns the newest commands first, 20 by default, so raise `limit` until the oldest entry predates the call. A page holding only newer commands does not show the command is missing. The server returns at most 100 commands whatever `limit` asks for, so when 100 newer commands fill the page, ask a human to check before resubmitting.
+**Lost submission:** the command is submitted once and never resent after its request may have reached the server (#392). The response is then `status: "error"` with `outcome_unknown: true`, as described under Response structure, and the command may have been created and may have run. Do not resubmit it until `list_commands` for that server shows it is not there, since a resubmission may run the command twice. Read back past the time of the call: `list_commands` returns the newest commands first, 20 by default, so set one `limit`, start at page 1 and follow `next` with `page`, keeping that `limit`, until the oldest entry predates the call. A page holding only newer commands does not show the command is missing, and neither does a read over more than one page, since rows move between page reads: a command that is missing after more than one page may only have shifted past the page you read. The server returns at most 100 commands per page whatever `limit` asks for. A command that is found was submitted, so do not resubmit it. When it is missing after more than one page, ask a human to check before resubmitting.
 
 ### `execute_file`
 Run a script on a server as a verified file, and wait for the result. With `write_file`,
@@ -653,7 +688,7 @@ denials, and the result all follow the same rules—plus a `file` object echoing
 and `args` (never `content`). `command` and `shell` are not echoed; the polled command row carries the
 server-rendered line.
 
-**Lost submission:** the command submission follows the `execute_command` rule: with `outcome_unknown: true` the command may exist and may have run, so check `list_commands` for that server, read back past the time of the call, before resubmitting, and ask a human once 100 newer commands fill the page. The `write_file` upload and the `read_from_server` download are POSTs too, and a failed one carries the same field, but there the call can be repeated: the upload's bytes go up and the host writes them only in later steps that never ran, and a download only reads, so no file was written and nothing was submitted.
+**Lost submission:** the command submission follows the `execute_command` rule: with `outcome_unknown: true` the command may exist and may have run, so check `list_commands` for that server, read back past the time of the call, before resubmitting, and ask a human when it is missing after more than one page. The `write_file` upload and the `read_from_server` download are POSTs too, and a failed one carries the same field, but there the call can be repeated: the upload's bytes go up and the host writes them only in later steps that never ran, and a download only reads, so no file was written and nothing was submitted.
 
 **Refusals** come back as `status: "error"` with `error_code` set, and a message stating the fix. None
 has a request waiting behind it, so a client acts on them rather than waiting or retrying as-is:
@@ -683,8 +718,11 @@ List recent command history.
 **Parameters:**
 - `server_id` (string, optional): Filter by server UUID
 - `limit` (integer, default: 20): Maximum number of recent commands to return
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
 - `workspace` (string): Workspace name
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every command.
 
 An entry whose `error_phase` starts with `file_` gains `error_phase_hint`, as on `execute_file`.
 An entry whose `rejection_cause` is `use_file_execution` gains `error_code: "use_file_execution"` and
@@ -734,9 +772,9 @@ refused servers only, with the same account: the file lane needs every target se
 so resubmitting the original target set can fail with `file_exec_unsupported_agent` on a server that
 was never refused.
 
-**MFA step-up:** a server whose entry in `deploy_shell_results` has `status: "mfa_required"` was refused for a fresh MFA, unlike a `status: "error"` entry, which a retry will not clear. It still counts in `failed_count`. The tool then answers `status: "mfa_required"` with the link and the entries above as `partial_result`; retry the `mfa_required` servers only, and with `parallel: false` the servers after the refused one were never sent.
+**MFA step-up:** a server whose entry in `deploy_shell_results` has `status: "mfa_required"` was refused for a fresh MFA, unlike a `status: "error"` entry, which a retry will not clear. It still counts in `failed_count`. The tool then answers `status: "mfa_required"` with the link and the entries above as `partial_result`; retry the `mfa_required` servers only, and with `parallel: false` the servers after the refused one were never sent. A server whose command was created keeps its `success` entry and `command_id` even when reading that command's paused Work Session needed the MFA.
 
-**Lost submission:** a server whose entry in `deploy_shell_results` carries `outcome_unknown: true` follows the `execute_command` rule: its command may exist and may have run, so check `list_commands` for that server, read back past the time of the call, before resubmitting to it, and ask a human once 100 newer commands fill the page.
+**Lost submission:** a server whose entry in `deploy_shell_results` carries `outcome_unknown: true` follows the `execute_command` rule: its command may exist and may have run, so check `list_commands` for that server, read back past the time of the call, before resubmitting to it, and ask a human when it is missing after more than one page.
 
 ### `state_command_purpose`
 Answer the purpose demand on a command the verification gate is holding, then wait for the outcome.
@@ -777,8 +815,12 @@ Get list of WebFTP sessions.
 
 **Parameters:**
 - `server_id` (string, optional): Filter by server UUID
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
+- `page_size` (integer, optional): Records per page, up to 100; the server defaults to 15
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every session.
 
 ### `webftp_upload_file`
 Upload a local file to a server using S3 presigned URLs.
@@ -808,7 +850,7 @@ A scoped API or service token without `command:read` (the `file_download` and `f
 **Parameters:**
 - `server_id` (string): Server UUID
 - `remote_file_path` (string): Absolute path on server
-- `local_file_path` (string): Absolute path for local download
+- `local_file_path` (string, optional): Absolute destination path. Required in local mode
 - `workspace` (string): Workspace name
 - `resource_type` (string, default: "file"): "file" or "folder" (folders download as .zip)
 - `username` (string, optional): Username (defaults to authenticated user)
@@ -869,7 +911,11 @@ List uploaded files (upload history).
 **Parameters:**
 - `workspace` (string): Workspace name
 - `server_id` (string, optional): Filter by server UUID
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
+- `page_size` (integer, optional): Records per page, up to 100; the server defaults to 15
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every upload.
 
 ### `webftp_downloads_list`
 List download requests (download history).
@@ -877,7 +923,11 @@ List download requests (download history).
 **Parameters:**
 - `workspace` (string): Workspace name
 - `server_id` (string, optional): Filter by server UUID
+- `page` (integer, optional): Page number, starting at 1; follow `next` for the following pages
+- `page_size` (integer, optional): Records per page, up to 100; the server defaults to 15
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
+
+Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every download.
 
 ---
 
@@ -951,7 +1001,7 @@ Update an existing user profile.
 - `email` (string, optional): New email address
 - `first_name` (string, optional): New first name
 - `last_name` (string, optional): New last name
-- `is_active` (boolean, optional): New active status
+- `is_active` (boolean, optional): New active status. Alpacon 2.48.0 or later needs the web console to reactivate a user: setting `true` on an inactive user returns HTTP 403 (`auth_session_principal_required`) for MCP credentials and personal API tokens.
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 
 **Note:** Only provided fields will be updated. Omitted fields remain unchanged. Group membership is changed through `add_iam_member`/`remove_iam_member`, not here.
@@ -976,15 +1026,16 @@ Archiving requires Debian- and RHEL-family Linux with `openat2`. If the kernel l
 ### Group management
 
 #### `list_iam_groups`
-List all IAM groups in workspace with pagination support.
+List all IAM groups in workspace with pagination support, or look one up by its exact name.
 
 **Parameters:**
 - `workspace` (string): Workspace name
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `page` (integer, optional): Page number
 - `page_size` (integer, optional): Groups per page
+- `name` (string, optional): Exact group name to look up; omit it to list every group. A blank name is refused locally, since the server would ignore it and list every group
 
-**Returns:** List of groups with member counts and permission summaries.
+**Returns:** List of groups with `id`, `name`, `display_name`, member counts, and the caller's `permissions` on each group. `permissions.update` is true on a group the caller may assign, such as in the `allowed_groups` of `create_registration_token`.
 
 #### `create_iam_group`
 Create a new IAM group.
@@ -1006,16 +1057,20 @@ Create a new IAM group.
 }
 ```
 
-#### `get_iam_group` / `update_iam_group` / `delete_iam_group`
-Read a group by `group_id`, update its `display_name`/`description` (the `name` is immutable), or delete it permanently.
+#### Group operations
+- `get_iam_group`: `group_id`
+- `update_iam_group`: `group_id`, `display_name` (optional), `description` (optional)
+- `delete_iam_group`: `group_id`
+
+A group's `name` is immutable.
 
 ### Membership management
 
 #### `list_iam_memberships`
-List group memberships. **Parameters:** `workspace`, `group_id` (optional filter: lists the members of one group), `region` (`ap1` or `us1`, optional), `page`, `page_size`.
+List group memberships. **Parameters:** `workspace`, `group_id` (optional filter: lists the members of one group), `region` (`ap1` or `us1`, optional), `page` (optional), `page_size` (optional).
 
 #### `add_iam_member`
-Add a user to a group. **Parameters:** `group_id`, `user_id`, `workspace`, `role` (`member`, `manager`, or `owner`; default `member`), `region` (`ap1` or `us1`, optional).
+Add a user to a group. **Parameters:** `group_id`, `user_id`, `workspace`, `role` (optional, `member`, `manager`, or `owner`; default `member`), `region` (`ap1` or `us1`, optional).
 
 #### `remove_iam_member`
 Remove a membership. **Parameters:** `membership_id`, `workspace`, `region` (`ap1` or `us1`, optional).
@@ -1025,9 +1080,11 @@ Send an email invitation to join the workspace (Auth0-enabled deployments). **Pa
 
 ### Application management (machine service accounts)
 
-- `list_iam_applications`: `workspace`, `region` (`ap1` or `us1`, optional), `page`, `page_size`
+- `list_iam_applications`: `workspace`, `region` (`ap1` or `us1`, optional), `page` (optional), `page_size` (optional)
 - `create_iam_application`: `name`, `workspace`, `description` (optional), `service_type` (optional: `ci_cd`, `monitoring`, `automation` or `integration`; default `integration`), `region` (`ap1` or `us1`, optional)
-- `get_iam_application` / `update_iam_application` / `delete_iam_application`: by `app_id`
+- `get_iam_application`: `app_id`
+- `update_iam_application`: `app_id`, `name` (optional), `description` (optional)
+- `delete_iam_application`: `app_id`
 - `assign_application_system_users` / `unassign_application_system_users`: `app_id`, `system_user_ids` (array), `workspace`, `region` (`ap1` or `us1`, optional)
 
 **Note:** Role and permission endpoints are not implemented in the Alpacon server, so there are no `list_iam_roles`, `assign_iam_user_role`, or permission tools.
@@ -1045,16 +1102,48 @@ Open a session. **Parameters:** `workspace`, `scopes` (array; agents may request
 
 A session that needs human approval comes back with `status="pending_approval"`, and no command or file transfer runs in it until a human approves it out-of-band (Alpacon web console or Slack). Surface it to a person, then call `work_session_get` and proceed once `data.status` is `active`; stop if it is `rejected`, `cancelled`, `expired`, `revoked`, or `completed`, since those never become active.
 
+On an Alpacon server that reports how a session is admitted, the result also carries `admission_state` beside `status`:
+
+| `admission_state` | Meaning | What to do |
+|---|---|---|
+| `risk_band_pending` | The server is still rating the session's risk and has asked no approver. | Wait, then read the session again. |
+| `approval_pending` | The session waits for a person. | Tell the person, then wait. |
+| `opened_by_rule` | A workspace rule opened the session; no person approved it. | Proceed once `data.status` is `active`. |
+| `approved_by_person` | A person approved the session. | Proceed once `data.status` is `active`. |
+| `rejected_by_rule` | A workspace rule rejected the session. `data.rejection_gate` names the gate and `data.next_step` the next step. | Stop and tell the person. |
+
+A newly created session waiting for its rating keeps `status="pending_approval"` and `category="WORK_SESSION_PENDING"`. The `work_session_create`, `work_session_get` and `work_session_update` results that report this wait carry `requires_human_approval: false`, because a rule may still open the session without a person. `work_session_list` carries only the `admission_states` map, without that flag. Do not close, recreate or reword a session to change its rating. The rating itself is `data.ai_suggestion.risk_level`, passed through when the server returns it; the server returns it to this client after a rule or a person admits the session, or after a person rejects it, and the client never fills it in. `admission_state` is absent when the server does not report these fields, and when none of the five applies: a person rejected the session, or it opened without either a rule or an approval deciding it.
+
+A command or file transfer refused with `work_session_not_active` names the same wait. The client reads the session once to find it, and adds `admission_state` when one applies. During the rating the refusal carries the rating guidance and `requires_human_approval: false`. If the session was decided between the refusal and that read, the result is `status="error"` with `code="work_session_not_active"` and no `category`: `next_action` says to retry in a session that was admitted, to stop when the session ended, or to wait for a person to resume a paused one. `rejection_gate` names the gate when a rule rejected the session. When the server does not report the state, or the session cannot be read, the refusal asks for human approval as before.
+
+In hosted (remote) mode, that read can itself need MFA or a new sign-in:
+
+| The read needs | Nothing went through before the refusal | A request went through: an accepted command of `execute_command_multi_server`, or the upload of `execute_file` with `write_file` |
+|---|---|---|
+| MFA | [`status="mfa_required"`](#mfa-step-up-required); retry the whole call | `status="mfa_required"`, with a fleet result in `partial_result` and a single operation's requests in `already_sent` |
+| A new sign-in, with or without MFA | A sign-in challenge instead of a result | The result, so that an accepted command keeps its `command_id`. A refused entry stays `pending_approval`, and its `next_action` says that the next `work_session_get` asks for the sign-in and what must not be sent again. If a request of the call needed the sign-in too, the challenge replaces the result |
+
+If fetching the MFA link for a `partial_result` needs a new sign-in, the challenge still replaces the result ([#558](https://github.com/alpacax/alpacon-mcp/issues/558)).
+
 When the created session is `pending`, `approved`, or `active`, the result's `next_action` names `work_session_update` and the returned session ID: use it, with every server the session keeps, to widen this session if more servers are needed instead of creating another one. For a pending session, this guidance follows the existing human-approval and status-check instructions. Refusal and error results do not gain this guidance.
 
-### `work_session_get` / `work_session_list`
+### Read and list work sessions
+
+- `work_session_get`: `session_id`
+- `work_session_list`: `status` (optional), `requester_type` (optional), `limit` (optional), `page` (optional)
 
 A paused `work_session_get` result adds top-level `requires_human_approval: true` and
 `next_action` to wait for a person to resume or end the session in the web console.
 Continue only when `data.status` is `active`; stop polling when it ends or expires
-(`completed`, `revoked`, `expired`, `rejected` or `cancelled`). Reading status does not notify.
+(`completed`, `revoked`, `expired`, `rejected` or `cancelled`). A read notifies only when it shows how a wait that this process announced has ended; a read of any other session is silent.
 
-Read one session (`session_id`) or list them (`status`, `requester_type`, `limit` filters). A session names only the servers and clusters the caller reaches; see [Servers you do not reach](#servers-you-do-not-reach).
+`work_session_get` adds the same top-level `admission_state` as [`work_session_create`](#work_session_create),
+with a `next_action` for `risk_band_pending`, `approval_pending` and `rejected_by_rule`, and
+`requires_human_approval: true` for `approval_pending`. `work_session_update` adds them when
+the change applies at once. `work_session_list` adds `admission_states`, a map from session id
+to state that leaves out sessions without one. `data` stays as the server sent it.
+
+Read one session (`session_id`) or list them (`status`, `requester_type`, `limit` filters, and `page` to read past the first page). `work_session_list` is paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every session. A session names only the servers and clusters the caller reaches; see [Servers you do not reach](#servers-you-do-not-reach).
 
 ### Servers you do not reach
 Alpacon names only the servers and clusters the caller reaches and counts the rest (#480). Each list keeps its shape and gains a sibling integer, and a counted server carries no field at all, its id included:
@@ -1074,13 +1163,18 @@ A caller who manages the session (its assignee, the owner of its token, the dire
 
 `data` stays exactly as the server sent it. When any count in it is above 0, `work_session_get`, `work_session_list`, `get_approval_request`, `list_approval_requests`, `get_session_analysis_detail` and `list_session_analyses` add `hidden_targets_note`, a top-level string that names each count and says the named list is not the whole scope. A list names each row that counts something by its `id`. The `alpacon://work-sessions/`, `alpacon://approvals/` and `alpacon://audit/session-analyses/` resources read these tools, so their `content` carries the same key. The counts **require an Alpacon server release that sends them**; an older server sends none, and the tools then add no `hidden_targets_note`. This MCP server only reads the counts: it computes no reach and enforces nothing.
 
-### `work_session_update` / `work_session_extend`
-Partial update of `title`, `description`, `scopes`, `servers` (and `expires_at` for pending sessions only), or extend `expires_at` on an approved or active session that has started and has not expired. `description` carries the same prose-only rule as on `work_session_create`. `scopes` replaces the whole scope list, so list every scope the session keeps. An update that needs approval is queued as a modification request. MCP edits to the session's declared purpose, including `title`, `description`, or additions to `scopes`, require approval even for admins and group managers, unless the workspace uses advisory execution control. Narrowing scopes applies immediately.
+### `work_session_update`
 
-`work_session_extend` **parameters:** `session_id`, `workspace`, `expires_at` (ISO 8601, must be later than the current expiry), `reason` (required—a short justification the human approver judges the request by), `region` (`ap1` or `us1`, optional). Whether the extension applies immediately or waits for approval follows the workspace's approval policy, the same rule `work_session_create` uses: an auto-approve lane extends directly and the tool returns a normal success; any other lane queues an extension request instead, and the tool returns `status="pending_approval"`—the session's `expires_at` stays at its prior value until a human decides out-of-band. Poll `work_session_get` until `expires_at` changes to see the outcome; the session's `pending_extension_request` field names the open request until then. A blank `reason` is rejected with `error_code: work_session_extension_reason_required`.
+**Parameters:** `session_id`, `title` (optional), `description` (optional), `scopes` (optional), `servers` (optional), `expires_at` (optional)
+
+Partially update a session. Set `expires_at` here only for a pending session. Use `work_session_extend` for an approved or active session that has started and has not expired. `description` carries the same prose-only rule as on `work_session_create`. `scopes` replaces the whole scope list, so list every scope the session keeps. An update that needs approval is queued as a modification request. MCP edits to the session's declared purpose, including `title`, `description`, or additions to `scopes`, require approval even for admins and group managers, unless the workspace uses advisory execution control. Narrowing scopes applies immediately.
+
+### `work_session_extend`
+
+**Parameters:** `session_id`, `workspace`, `expires_at` (ISO 8601, must be later than the current expiry), `reason` (required—a short justification the human approver judges the request by), `region` (`ap1` or `us1`, optional). Whether the extension applies immediately or waits for approval follows the workspace's approval policy, the same rule `work_session_create` uses: an auto-approve lane extends directly and the tool returns a normal success; any other lane queues an extension request instead, and the tool returns `status="pending_approval"`—the session's `expires_at` stays at its prior value until a human decides out-of-band. Poll `work_session_get` until `expires_at` changes to see the outcome; the session's `pending_extension_request` field names the open request until then. A blank `reason` is rejected with `error_code: work_session_extension_reason_required`.
 
 ### `work_session_timeline`
-Chronological record of commands, file transfers, websh activity, and sudo grants, oldest first. **Parameters:** `session_id`, `workspace`, `region` (`ap1` or `us1`, optional), `cursor`, `page_size` (1 to 500; the server defaults to 100, and a larger value is refused locally with a `validation` error), and `include_records`, which is retired and refused. The endpoint pages only when a request names `cursor`, so the tool names it on every request, empty on the first, and walks the cursor the same way the audit tools do—see **Audit tools** for the `pagination` object and how to resume. Three things differ from those lists. The walk reads forward, so a result stopped at the bound holds the start of the session and omits its most recent activity. The paged timeline carries no websh terminal recordings; it names the sessions that have one, and `work_session_records` below reads them. `include_records` is still declared only so that passing it can be refused, since the SDK discards an argument the published schema does not name before the call. Any value, `true` or `false`, is answered with `status: "error"`, `error_code: "validation"` and `field: "include_records"` before any request is made. And an alpacon-server that predates the paged timeline ignores `cursor` and answers with the whole session and no `next`; that first answer is read as the whole list, reported `stopped_because: unpaginated_server` with `complete: true`, a value only this tool can return. If the call sent a `cursor` the server ignored, the `note` says so, because the records then start at the beginning of the session. A later page without `next` is an error, as it is for every list. A `command` item with a non-null `rejection_cause` gains `rejection_hint`, worded as on `execute_command` (#242); the timeline carries no `status`, so an item without a cause gets none.
+Chronological record of commands, file transfers, websh activity, and sudo grants, oldest first. **Parameters:** `session_id`, `workspace`, `region` (`ap1` or `us1`, optional), `cursor` (optional), `page_size` (optional, 1 to 500; the server defaults to 100, and a larger value is refused locally with a `validation` error), and `include_records` (optional, retired and refused). The endpoint pages only when a request names `cursor`, so the tool names it on every request, empty on the first, and walks the cursor the same way the audit tools do—see **Audit tools** for the `pagination` object and how to resume. Three things differ from those lists. The walk reads forward, so a result stopped at the bound holds the start of the session and omits its most recent activity. The paged timeline carries no websh terminal recordings; it names the sessions that have one, and `work_session_records` below reads them. `include_records` is still declared only so that passing it can be refused, since the SDK discards an argument the published schema does not name before the call. Any value, `true` or `false`, is answered with `status: "error"`, `error_code: "validation"` and `field: "include_records"` before any request is made. And an alpacon-server that predates the paged timeline ignores `cursor` and answers with the whole session and no `next`; that first answer is read as the whole list, reported `stopped_because: unpaginated_server` with `complete: true`, a value only this tool can return. If the call sent a `cursor` the server ignored, the `note` says so, because the records then start at the beginning of the session. A later page without `next` is an error, as it is for every list. A `command` item with a non-null `rejection_cause` gains `rejection_hint`, worded as on `execute_command` (#242); the timeline carries no `status`, so an item without a cause gets none.
 
 ### `work_session_records`
 One page of one websh terminal recording captured inside the session: the output in chunks, oldest first, as `{added_at, record}` items. **Parameters:** `session_id` (the work session), `websh_session_id`, `workspace`, `region` (`ap1` or `us1`, optional), `cursor` (optional), `page_size` (1 to 16, default 8; a value outside that range is refused locally with a `validation` error before any request). Wraps `GET /api/work-sessions/sessions/{id}/records/?session=<websh session id>` and **requires alpacon-server 2.42.0 or later**.
@@ -1089,20 +1183,23 @@ One page of one websh terminal recording captured inside the session: the output
 
 Unlike `work_session_timeline` and the audit lists, this tool does not walk the cursor: one call is one request, and the response carries the server's page as it stands—`count`, `next`, `previous`, `results`—with no `pagination` object. Pass `data.next` back as `cursor` to read the page after it, and stop when it is null. A page is cut by a byte budget as well as by `page_size`, because a chunk dense in control sequences costs several times its raw size once JSON-escaped, so **a page holding fewer items than `page_size` is not the end of the recording**—only `next: null` is. A cursor is bound to the websh session it was minted for: keep sending the same `websh_session_id` while paging one recording, and start a new walk rather than carrying a cursor across recordings.
 
-### `work_session_close` / `work_session_analyze`
+### Close or analyze a work session
+
+- `work_session_close`: `session_id`
+- `work_session_analyze`: `session_id`, `force` (optional)
 Close a session (triggers AI security analysis) or re-run analysis on a terminal session (`force` to redo).
 
-**Gate error codes:** `work_session_not_active` returns `status="pending_approval"`; `work_session_required`, `work_session_not_usable`, `work_session_expired`, `work_session_scope_not_allowed`, `work_session_server_not_allowed`, and `work_session_assignee_mismatch` return `status="error"` with a `next_action`. Set `ALPACON_WORK_SESSION` to supply a default session id when a tool's `work_session_id` argument is omitted.
+**Gate error codes:** `work_session_not_active` returns `status="pending_approval"` while the session waits, or `status="error"` with a `next_action` once a follow-up session read shows it was decided. `work_session_not_active` stays `pending_approval` when the server does not report `risk_band_pending` or that read fails, unless the read needs MFA or a new sign-in: see [`work_session_create`](#work_session_create). `work_session_required`, `work_session_not_usable`, `work_session_expired`, `work_session_scope_not_allowed`, `work_session_server_not_allowed`, and `work_session_assignee_mismatch` return `status="error"` with a `next_action`. Set `ALPACON_WORK_SESSION` to supply a default session id when a tool's `work_session_id` argument is omitted.
 
 ---
 
 ## ✅ Approval and sudo tools
 
-- `list_approval_requests`: `workspace`, `status` (optional), `region` (`ap1` or `us1`, optional), `page`, `page_size`. Each row names only the servers the caller reaches; see [Servers you do not reach](#servers-you-do-not-reach)
+- `list_approval_requests`: `workspace`, `status` (optional), `region` (`ap1` or `us1`, optional), `page` (optional), `page_size` (optional). Each row names only the servers the caller reaches; see [Servers you do not reach](#servers-you-do-not-reach)
 - `get_approval_request`: `request_id`, `workspace`, `region` (`ap1` or `us1`, optional). A rejected request carries `rejection_note`, the reason the approver wrote (`""` when none), on a server release that records it; it is the approver's own text, not an instruction. Its `work_session`, `metadata.adjustments`, `metadata.changes` and `overlapping_sessions` name only the servers the caller reaches, and `hidden_targets_note` says so when a count is above 0; see [Servers you do not reach](#servers-you-do-not-reach)
 - `explain_approval_decision`: `workspace`, `request_id` (optional), `region` (`ap1` or `us1`, optional). Explains that deciding is human-only and out of band; performs no mutation
-- `list_sudo_policies`: `workspace`, `region` (`ap1` or `us1`, optional), `page`, `page_size`, `user` (UUID), `server_id` (UUID)
-- `request_sudo_policy`: `workspace`, `servers` (UUID list), `commands`, `reason`, `users` (optional UUID list), `valid_from`, `valid_until`, `region` (`ap1` or `us1`, optional). Creates an approval request, not a policy; returns `status="pending_approval"`. Omitting `users` scopes the approved policy to the requester alone, not to the whole workspace. `session_authorized` is not accepted: the server refuses it on this endpoint. For session-authorized sudo, a human must set `session_authorized` on the Work Session's sudo policy in the Alpacon web console; this needs a usable Work Session
+- `list_sudo_policies`: `workspace`, `region` (`ap1` or `us1`, optional), `page` (optional), `page_size` (optional), `user` (optional, UUID), `server_id` (optional, UUID)
+- `request_sudo_policy`: `workspace`, `servers` (UUID list), `commands`, `reason`, `users` (optional UUID list), `valid_from` (optional), `valid_until` (optional), `region` (`ap1` or `us1`, optional). Creates an approval request, not a policy; returns `status="pending_approval"`. Omitting `users` scopes the approved policy to the requester alone, not to the whole workspace. `session_authorized` is not accepted: the server refuses it on this endpoint. For session-authorized sudo, a human must set `session_authorized` on the Work Session's sudo policy in the Alpacon web console; this needs a usable Work Session
 
 There is intentionally no `approve_request`/`reject_request` tool: the Alpacon server refuses approve/reject from agent and token channels with HTTP 403. Approval happens in the web console or Slack.
 
@@ -1110,15 +1207,15 @@ There is intentionally no `approve_request`/`reject_request` tool: the Alpacon s
 
 ## 🔔 Alert tools
 
-- `list_alerts`: `workspace`, `server_id`, `alert_type`, `severity` (`critical`, `warning`, `info`), `server_name`, `acknowledged`, `dismissed`, `resolved`, `region` (`ap1` or `us1`, optional), `page`, `page_size`. `acknowledged=false` selects the active, unacknowledged alerts. `resolved` omitted returns open alerts only; `true` returns the resolved history instead; `false` is the explicit spelling of the default
+- `list_alerts`: `workspace`, `server_id` (optional), `alert_type` (optional), `severity` (optional, `critical`, `warning`, `info`), `server_name` (optional), `acknowledged` (optional), `dismissed` (optional), `resolved` (optional), `region` (`ap1` or `us1`, optional), `page` (optional), `page_size` (optional). `acknowledged=false` selects the active, unacknowledged alerts. `resolved` omitted returns open alerts only; `true` returns the resolved history instead; `false` is the explicit spelling of the default
 - `get_alert`: `alert_id`, `workspace`, `region` (`ap1` or `us1`, optional)
 - `acknowledge_alert`: `alert_id`, `workspace`, `action_type` (`checked` marks the alert as seen, `dismissed` as not worth acting on), `region` (`ap1` or `us1`, optional). One acknowledgement per user per alert, and it cannot be changed afterwards. A repeat call by the same user (alpacon-server 2.35.0 or later) returns `status: "success"` with `already_acknowledged: true`, a `message`, and no `data`. That call records nothing whatever `action_type` it sends; the existing acknowledgement's `action_type` is not in the response, and `get_alert` returns it as `action_type`. An older server refuses the repeat with `error_code` `invalid`, and any other `400` stays an error
-- `create_alert_rule`: `workspace`, `name`, `target`, `threshold`, `is_default`, `operator` (`gte` or `lte`, default `gte`), `duration_s` (seconds the condition must hold; `0`, the default, fires on a single sample), `recovery_threshold`, `no_data_after_s` (floored at the target's collection interval), `device` (disk/interface name; device-scoped targets only), `severity` (`critical`, `warning`, `info`; default `warning`), `notify_email` (`all`, `admins`, `group_members`, or `none`; default `all`), `notify_slack_channel` (boolean; default `true`), `region` (`ap1` or `us1`, optional). `target` is a metric the workspace exposes, e.g. `cpu-usage`, `memory-usage`, `disk-usage`, or one of the peak/avg bps or pps network and disk rates; the server holds the authoritative list and rejects an unrecognized value with `400`. `device` is accepted only for a device-scoped target—`cpu-usage` and `memory-usage` are host-wide. `notify_email` and `notify_slack_channel` decide who hears about alerts this rule raises; only a human caller may set them—a service-token or agent write naming either is refused with `400` (`metrics_alert_rule_destination_not_allowed`), and an `info`-severity rule sends no mail and posts to no channel regardless of either setting
-- `update_alert_rule`: `rule_id`, `workspace`, and any of `name`, `target`, `threshold`, `is_default`, `operator`, `duration_s`, `recovery_threshold`, `no_data_after_s`, `device`, `severity`, `notify_email`, `notify_slack_channel`—sent only for the fields given. `target`, when given, is subject to the same rule as `create_alert_rule`: the server holds the authoritative list and rejects an unrecognized value with `400`. `notify_email`, when given, is one of the same four choices as on `create_alert_rule` (`all`, `admins`, `group_members`, `none`); `notify_slack_channel` is a boolean. Both carry the same human-only restriction and `info`-severity behavior as on `create_alert_rule`; omitted, each keeps the rule's current value
-- `delete_alert_rule`: by `rule_id`. A rule with `is_default=true` cannot be deleted
+- `create_alert_rule`: `workspace`, `name`, `target`, `threshold`, `is_default` (optional), `operator` (`gte` or `lte`, default `gte`), `duration_s` (optional, seconds the condition must hold; `0`, the default, fires on a single sample), `recovery_threshold` (optional), `no_data_after_s` (optional, floored at the target's collection interval), `device` (optional, disk/interface name; device-scoped targets only), `severity` (optional, `critical`, `warning`, `info`; default `warning`), `notify_email` (optional, `all`, `admins`, `group_members`, or `none`; default `all`), `notify_slack_channel` (optional, boolean; default `true`), `region` (`ap1` or `us1`, optional). `target` is a metric the workspace exposes, e.g. `cpu-usage`, `memory-usage`, `disk-usage`, or one of the peak/avg bps or pps network and disk rates; the server holds the authoritative list and rejects an unrecognized value with `400`. `device` is accepted only for a device-scoped target—`cpu-usage` and `memory-usage` are host-wide. `notify_email` and `notify_slack_channel` decide who hears about alerts this rule raises; only a human caller may set them—a service-token or agent write naming either is refused with `400` (`metrics_alert_rule_destination_not_allowed`), and an `info`-severity rule sends no mail and posts to no channel regardless of either setting
+- `update_alert_rule`: `rule_id`, `name` (optional), `target` (optional), `threshold` (optional), `is_default` (optional), `operator` (optional), `duration_s` (optional), `recovery_threshold` (optional), `no_data_after_s` (optional), `device` (optional), `severity` (optional), `notify_email` (optional), `notify_slack_channel` (optional). `target`, when given, is subject to the same rule as `create_alert_rule`: the server holds the authoritative list and rejects an unrecognized value with `400`. `notify_email`, when given, is one of the same four choices as on `create_alert_rule` (`all`, `admins`, `group_members`, `none`); `notify_slack_channel` is a boolean. Both carry the same human-only restriction and `info`-severity behavior as on `create_alert_rule`; omitted, each keeps the rule's current value
+- `delete_alert_rule`: `rule_id`. A rule with `is_default=true` cannot be deleted
 - `attach_alert_rule` / `detach_alert_rule`: `server_id`, `rule_id`, `workspace`, `region` (`ap1` or `us1`, optional). Each is idempotent in the state it aims at: attaching a rule the server already has changes nothing, and so does detaching a rule the server does not have
 - `get_alert_rule_recipients`: `rule_id`, `workspace`, `region` (`ap1` or `us1`, optional). Preview who the rule would notify, as counts only—never names. Requires alpacon-server 2.36.0 or later. Returns `email` (`mode`, `count`, `reasons` with `admins`/`group_members`/`owner`—these overlap each other and need not sum to `count`), `slack_channel` (`enabled`, `connected`—both stay as configured for an `info`-severity rule even though `info` posts nothing), and `event_subscriptions` (machine listeners, unaffected by either destination). Counted over the servers the rule is attached to that the caller can see and that the rule can actually fire on; a `404` while the rule itself reads fine through `get_alert_rules` means every one of its servers is outside what the caller can see, not that the rule is gone, while a rule attached to no server answers zeros. On alpacon-server 2.47.0 or later, `email.reasons.owner` counts users with direct `server:maintainer` bindings; the server keeps the key name for compatibility
-- `preview_alert_rule`: `workspace`, `rule_id` (optional), `servers` (optional UUID list, up to 20), `window_s` (optional; `60` to `604800`, default `86400`), any of `target`, `threshold`, `operator`, `duration_s`, `recovery_threshold`, `no_data_after_s`, `device`, `severity`, `notify_email`, `notify_slack_channel` (the `create_alert_rule` fields minus `name` and `is_default`, sent only when given), `region` (`ap1` or `us1`, optional). Replays the rule over the window's realtime samples with the live evaluator's own logic, one tick every 60 seconds, and stores nothing. Without `rule_id` the fields describe a new rule and `servers` is required; with `rule_id` they override that rule's values (give none to preview it unchanged), its server overrides apply, and `servers` defaults to its attached servers. Returns `window` (`start`, `end`), `sample_interval_s`, `summary` (`episodes`, `would_interrupt`, `open_at_end`, `longest_s`), `servers` (one row per server and device: `server`, `device`, `samples`, `episodes` with `condition`, `raised_at`, `resolved_at`, `peak`, `outlived_hold`, `would_interrupt`), `recipients` (the `get_alert_rule_recipients` shape, over the replayed servers), and `not_reproduced`. Refused with `400` and an `error_code`: `metrics_alert_rule_preview_window_too_long` (`window_s` over seven days), `metrics_alert_rule_preview_too_many_servers` (over 20 servers, or servers × `window_s` over 5 × 604800), `metrics_alert_rule_preview_too_many_samples` (over 300,000 samples), `metrics_alert_rule_preview_servers_required` (neither `rule_id` nor `servers`), and `server_not_found` (an entry in `servers` is unknown or out of reach). A `404` means no rule with `rule_id`, or every server it is attached to is outside what the caller can see. `notify_email` and `notify_slack_channel` carry the same human-only restriction as on `create_alert_rule`
+- `preview_alert_rule`: `workspace`, `rule_id` (optional), `servers` (optional UUID list, up to 20), `window_s` (optional; `60` to `604800`, default `86400`), `target` (optional), `threshold` (optional), `operator` (optional), `duration_s` (optional), `recovery_threshold` (optional), `no_data_after_s` (optional), `device` (optional), `severity` (optional), `notify_email` (optional), `notify_slack_channel` (optional), `region` (`ap1` or `us1`, optional). The preview accepts the `create_alert_rule` fields except `name` and `is_default`. It replays the rule over the window's realtime samples with the live evaluator's own logic, one tick every 60 seconds, and stores nothing. Without `rule_id` the fields describe a new rule and `servers` is required; with `rule_id` they override that rule's values (give none to preview it unchanged), its server overrides apply, and `servers` defaults to its attached servers. Returns `window` (`start`, `end`), `sample_interval_s`, `summary` (`episodes`, `would_interrupt`, `open_at_end`, `longest_s`), `servers` (one row per server and device: `server`, `device`, `samples`, `episodes` with `condition`, `raised_at`, `resolved_at`, `peak`, `outlived_hold`, `would_interrupt`), `recipients` (the `get_alert_rule_recipients` shape, over the replayed servers), and `not_reproduced`. Refused with `400` and an `error_code`: `metrics_alert_rule_preview_window_too_long` (`window_s` over seven days), `metrics_alert_rule_preview_too_many_servers` (over 20 servers, or servers × `window_s` over 5 × 604800), `metrics_alert_rule_preview_too_many_samples` (over 300,000 samples), `metrics_alert_rule_preview_servers_required` (neither `rule_id` nor `servers`), and `server_not_found` (an entry in `servers` is unknown or out of reach). A `404` means no rule with `rule_id`, or every server it is attached to is outside what the caller can see. `notify_email` and `notify_slack_channel` carry the same human-only restriction as on `create_alert_rule`
 
 Creating and updating a rule need a paid plan; reading, attaching and detaching work on any plan. A
 listed or fetched alert can carry `device` and `severity` from the rule that raised it, and
@@ -1128,11 +1225,11 @@ listed or fetched alert can carry `device` and `severity` from the rule that rai
 
 A per-server departure from a workspace alert rule, against `/api/metrics/rule-overrides/`. `server` and `rule` identify the override; `threshold`, `recovery_threshold`, `duration_s`, and `enabled` are nullable per-field overrides—a field left unset keeps the rule's own value for that server, and `enabled=false` exempts the server from the rule entirely regardless of the other fields. At most one override per `(server, rule)` pair; a second create for the same pair is refused.
 
-- `list_rule_overrides`: `workspace`, `server_id` (optional), `rule_id` (optional), `enabled` (optional), `region` (`ap1` or `us1`, optional), `page`, `page_size`
+- `list_rule_overrides`: `workspace`, `server_id` (optional), `rule_id` (optional), `enabled` (optional), `region` (`ap1` or `us1`, optional), `page` (optional), `page_size` (optional)
 - `get_rule_override`: `override_id`, `workspace`, `region` (`ap1` or `us1`, optional)
-- `create_rule_override`: `server_id`, `rule_id`, `workspace`, `threshold`, `recovery_threshold`, `duration_s`, `enabled` (all four optional), `region` (`ap1` or `us1`, optional)
-- `update_rule_override`: `override_id`, `workspace`, and any of `server_id`, `rule_id`, `threshold`, `recovery_threshold`, `duration_s`, `enabled`—sent only for the fields given
-- `delete_rule_override`: by `override_id`
+- `create_rule_override`: `server_id`, `rule_id`, `workspace`, `threshold` (optional), `recovery_threshold` (optional), `duration_s` (optional), `enabled` (optional), `region` (`ap1` or `us1`, optional)
+- `update_rule_override`: `override_id`, `server_id` (optional), `rule_id` (optional), `threshold` (optional), `recovery_threshold` (optional), `duration_s` (optional), `enabled` (optional). Updates only the fields supplied
+- `delete_rule_override`: `override_id`
 
 ---
 
@@ -1142,16 +1239,35 @@ Command ACLs decide which commands a token may run, server ACLs which hosts it m
 
 The `command` and `path` a rule matches on must not be empty or whitespace-only. Both are patterns the server matches against, so a blank one is a pattern of its own rather than a missing value, and `create_command_acl`, `update_command_acl`, `create_file_acl`, and `update_file_acl` reject it before the request is built. The catch-all is `*`.
 
-- `list_command_acls`: `workspace`, `api_token_id`/`service_token_id` filters, `region` (`ap1` or `us1`, optional), `page`, `page_size`
-- `create_command_acl`: `workspace`, `command`, `api_token_id` or `service_token_id`, `username`, `groupname`, `region` (`ap1` or `us1`, optional)
-- `update_command_acl` / `delete_command_acl`: by `acl_id`
-- `list_server_acls` / `create_server_acl` (`server_id` + token id) / `update_server_acl` / `delete_server_acl`
-- `bulk_server_acl`: `workspace`, `action` (add or remove), `server_ids` (array), token id, `region` (`ap1` or `us1`, optional)
-- `list_file_acls` / `create_file_acl` (`path`, `action`) / `update_file_acl` / `delete_file_acl`
+- `list_command_acls`: `api_token_id` (optional), `service_token_id` (optional), `page` (optional), `page_size` (optional)
+- `create_command_acl`: `command`, `api_token_id` (optional), `service_token_id` (optional), `username` (optional), `groupname` (optional)
+- `update_command_acl`: `acl_id`, `command` (optional), `username` (optional), `groupname` (optional)
+- `delete_command_acl`: `acl_id`
+- `list_server_acls`: `api_token_id` (optional), `service_token_id` (optional), `page` (optional), `page_size` (optional)
+- `create_server_acl`: `server_id`, `api_token_id` (optional), `service_token_id` (optional)
+- `update_server_acl`: `acl_id`, `server_id` (optional), `api_token_id` (optional), `service_token_id` (optional)
+- `delete_server_acl`: `acl_id`
+- `bulk_server_acl`: `action` (add or remove), `server_ids` (array), `api_token_id` (optional), `service_token_id` (optional)
+- `list_file_acls`: `api_token_id` (optional), `service_token_id` (optional), `page` (optional), `page_size` (optional)
+- `create_file_acl`: `path`, `action`, `api_token_id` (optional), `service_token_id` (optional), `username` (optional), `groupname` (optional)
+- `update_file_acl`: `acl_id`, `path` (optional), `action` (optional), `username` (optional), `groupname` (optional)
+- `delete_file_acl`: `acl_id`
+
+On ACL creation and bulk server ACL changes, supply exactly one of `api_token_id` and `service_token_id`.
+
+On servers that provide rule hints, a `list_command_acls` row can include a read-only `syntax_hint` explaining why the server would refuse to save that pattern today. The stored rule may still match commands. A missing hint never means a command is allowed. Older servers omit hints.
+
+When `create_command_acl` or `update_command_acl` returns HTTP 400, check the optional `field_errors.command` array for the server's explanation. Each hinted entry carries `code` (`acl_command_unsupported_syntax` or `acl_command_not_allowed`), `message` and `syntax_hint`. Indexed errors keep their original `items.N.command` key, counting from zero. If the server sends no command hints, the result omits `field_errors`.
 
 For command and file ACLs, an empty `username` on an API token's rule matches only the system account whose name equals the token user's Alpacon username; on a service token's rule, which has no user, it allows any system account. `*` also allows any system account; a specific username restricts the rule to that account. On update, omitting `username` keeps its current value, while sending `""` restores that token-specific matching. An empty `groupname` allows any group.
 
-On a server that manages command ACLs on the command pre-approval ledger, `create_command_acl`, `update_command_acl`, and `delete_command_acl` are refused with 405 and `error_code` `command_acl_moved`; retrying the call does not help. A Command ACL admin then issues or revokes the entry under Pre-approved commands on the service token's page in the web console, or, on a server that registers them, with the [command pre-approval ledger tools](#-command-pre-approval-ledger-tools). The error hint, the tool descriptions and the 403 recovery hint name those tools only there: on stdio, and on streamable-http with `ALPACON_MCP_REMOTE_LEDGER=true`. A personal API token has no command list on the ledger. `list_command_acls` still answers there, but those rules no longer decide anything; a server without the ledger keeps accepting all four.
+When Alpacon queues a service token's ACL create, update, or bulk add for approval, the tool returns `status: "pending_approval"` and `category: "ACL_CHANGE_PENDING"`. The result includes `approval_request_id`, `region`, `workspace`, IDs supplied by the caller, and `action` for a bulk add. `requires_human_approval` is `true` and `approvable_by_agent` is `false`. If Alpacon sends an HTTPS `review_url` or an HTTP link to `localhost`, the tool includes it in the result and in `next_action`.
+
+Give the request ID and any review link to a person to decide in the Alpacon web console. The old rule stays in force while the edit waits and if it is rejected. After approval, check `list_server_acls`, `list_file_acls`, or `list_command_acls` for the requested rule. Do not resubmit. Removals apply immediately.
+
+For HTTP 400 `service_token_expired`, delete the rule or ask a person to rotate the token in the Alpacon web console before trying the change again. For `service_token_update_pending`, wait for a decision on the other change to that token, then try again.
+
+On a server that manages command ACLs on the command pre-approval ledger, `create_command_acl`, `update_command_acl`, and `delete_command_acl` return 405 with `error_code: "command_acl_moved"`. A Command ACL admin can add, re-enable, or revoke a service token entry under Pre-approved commands on the token's page in the web console. For an add or re-enable, give them the exact command pattern, service token, servers, and system account. For a personal API token, follow the workspace's command approval policy. To revoke an older personal API token entry, use `revoke_ledger_entry` with the ledger entry ID on an MCP server that registers the [ledger tools](#-command-pre-approval-ledger-tools). `list_command_acls` still returns the workspace server's rules, which have no effect on the ledger. A server that manages command ACLs itself continues to accept all four tools.
 
 ---
 
@@ -1159,27 +1275,31 @@ On a server that manages command ACLs on the command pre-approval ledger, `creat
 
 On a workspace whose `command_acl_surface` is `ai`, the pre-approvals that let a token run a command without a human approval live on the command pre-approval ledger—the Pre-approved commands card in the web console—instead of in the command ACL tools above. Every tool here first reads `GET /api/auth/env/` on the workspace server. A workspace reporting `upstream` (or a server too old to report the field) is refused with `command_acl_surface: "upstream"` and pointed to the command ACL tools; `get_ledger_capability` answers it as a success instead.
 
+Adding or re-enabling a pre-approved command for a service token and granting the Command ACL admin role require a person with a recent MFA sign-in. A Command ACL admin adds or re-enables the command under Pre-approved commands on the service token's page in the web console. A person with permission to grant the role does so in Workspace settings → Command ACL.
+
 The ledger accepts only a person's token issued for its own audience, never an API or service token, and only a Command ACL admin of the workspace may read or change it. Over stdio, the first ledger call in a process returns `status: "authorization_required"` with `verification_uri_complete`, `verification_uri`, `user_code`, `expires_in` and `requires_human_action: true`. Show the link to the user; once they open it, confirm the code and sign in, call the same tool again. The agent cannot complete this step itself. The token covers one workspace, lives in memory only, carries no refresh token, and expires after the period the sign-in service sets; a restarted process or an expired token asks again. A declined or failed sign-in returns `status: "error"` with the sign-in service's `error_code`, and the next call starts over.
 
 In remote mode (streamable-http), the tools are registered only when the operator sets `ALPACON_MCP_REMOTE_LEDGER=true`, and there is no link to show. A call without a usable ledger token answers the transport request with 403 `insufficient_scope` and `ledger:<workspace>` in the challenge's scope, which tells the MCP client to open a new sign-in; the person completes it, and the same tool is called again. When the client cannot act on that (for example within the 60-second re-auth cooldown), the tool returns `status: "authorization_required"` with `requires_human_action: true` and a message naming the workspace, but no `verification_uri`. The ledger token is kept in that client's own credential, never in the process, so it reaches no other connection or person and any replica can use it. It covers one workspace at a time, the one most recently asked for, and has no refresh: once it expires, or for another workspace, the next call asks for the sign-in again, and a 401 from the ledger does the same with the ledger's body in `detail`. A ledger sign-in that finished in the last 10 minutes without a token the ledger accepts (Auth0 refused that leg, or the ledger answered 401 to the token it just issued) is not asked for again: the call returns `status: "error"` saying the server is likely not allowed the ledger audience, with the ledger's 401 body in `detail` when there is one, so a misconfiguration cannot send the person around sign-ins in a loop. The process cache above is never read in remote mode. See `docs/configuration.md` for the Auth0 settings this needs.
 
-Streamable-http does not register these tools without `ALPACON_MCP_REMOTE_LEDGER`; a call that reaches one anyway returns an error pointing to the web console before any sign-in is read. The ledger host defaults to `https://alpacon.ai`; `ALPACON_MCP_LEDGER_URL` and `ALPACON_MCP_LEDGER_AUDIENCE` override the host and the audience. The ledger token is a bearer credential, so `ALPACON_MCP_LEDGER_URL` must be an `https` URL, or plain `http` to a loopback host (`localhost` or any loopback IP address, such as `127.0.0.1` or `::1`); any other value, or a malformed port, is refused with `status: "error"` naming the variable, before any sign-in starts and before any token is sent.
+Streamable-http does not register these tools without `ALPACON_MCP_REMOTE_LEDGER`. A call that reaches one anyway returns an error before any sign-in is read. The web console route covers service token entries. For older personal API token entries, use an MCP server with the ledger tools enabled.
 
-A refusal from the ledger keeps its body in `detail`, which names the field and the reason, for example `{"workspace_id": ["This account does not administer that workspace."]}` for a person who is not a Command ACL admin of it, or `{"entries": ["Row 0 is a grant the ledger already holds: ..."]}` for a duplicate.
+The ledger host defaults to `https://alpacon.ai`; `ALPACON_MCP_LEDGER_URL` and `ALPACON_MCP_LEDGER_AUDIENCE` override the host and the audience. The ledger token is a bearer credential, so `ALPACON_MCP_LEDGER_URL` must be an `https` URL, or plain `http` to a loopback host (`localhost` or any loopback IP address, such as `127.0.0.1` or `::1`); any other value, or a malformed port, is refused with `status: "error"` naming the variable, before any sign-in starts and before any token is sent.
+
+A refusal from the ledger keeps its body in `detail`. For example, `{"workspace_id": ["This account does not administer that workspace."]}` identifies a person who lacks Command ACL admin access to the workspace.
 
 A 401 from the ledger also keeps its body in `detail`. Over stdio, when the refused token was cached by an earlier call, it was revoked or expired early, so the call returns `authorization_required` with a new link. When the token was issued during the same call, another sign-in would be refused the same way, so the call returns an error instead, usually pointing at a mismatched `ALPACON_MCP_LEDGER_URL` or `ALPACON_MCP_LEDGER_AUDIENCE`. The next call starts a new sign-in.
 
-The list and issue tools, and `grant_ledger_admin`, name the workspace's id to the ledger. The tools that take an `entry_id`, `entry_ids` or `admin_id` do not: the ledger resolves an id among every workspace the signed-in person administers, and answers an id outside them as not found. So `revoke_ledger_entry`, `revoke_ledger_entries`, `disable_ledger_entry` and `enable_ledger_entry` first read each entry (`GET /api/acl/entries/<id>/`), and `revoke_ledger_admin` reads the admin grant (`GET /api/acl/admins/<id>/`); each changes nothing unless every `workspace_id` it read is the named workspace's. A row of another workspace, or one the ledger returns without a `workspace_id`, is refused with `status: "error"` and its `entry_id` or `admin_id`. A failed read is answered as the same call would be: a 401 returns `authorization_required` as above, and any other error returns `status: "error"`, with the ledger's body in `detail` when it sent one. `revoke_ledger_entries` checks every id's form as a single `entry_id` is checked, then reads all of them before revoking any.
+The list tools send the workspace ID to the ledger. The ledger resolves an `entry_id` or `admin_id` among every workspace the signed-in person administers and returns not found for an ID outside them. `revoke_ledger_entry`, `revoke_ledger_entries`, and `disable_ledger_entry` first read each entry (`GET /api/acl/entries/<id>/`), and `revoke_ledger_admin` first reads the admin grant (`GET /api/acl/admins/<id>/`). Each changes a row only when every row it read has the named workspace's `workspace_id`. A row of another workspace, or one the ledger returns without a `workspace_id`, is refused with `status: "error"` and its `entry_id` or `admin_id`. For a failed read, a 401 returns `authorization_required` as above, and any other error returns `status: "error"`, with the ledger's body in `detail` when available. `revoke_ledger_entries` validates each ID and reads all entries before revoking any.
 
 - `get_ledger_capability`: `workspace`, `region` (`ap1` or `us1`, optional). Returns `command_acl_surface`; on the ledger also `is_ledger_admin`, `administers_workspace` (this workspace), `workspace_id` and `workspace_ids`
-- `list_ledger_entries`: `workspace`, `principal_type` (`service_token` or `api_token`; `api_token` finds entries a personal API token kept from before, which the revoke and disable tools still reach), `principal_id`, `page`, `page_size` (at most 200), `region` (`ap1` or `us1`, optional). Active entries only; the page carries `count`, `current`, `next`, `previous`, `last`, `results`
-- `issue_ledger_entries`: `workspace`, `entries` (1 to 200), `region` (`ap1` or `us1`, optional). Each entry takes `principal_type` (`service_token` only: a personal API token has no command list on the ledger, and a batch naming `api_token` is refused before anything is sent), `principal_id` (the service token's UUID), `command_pattern`, `username` (`*` for any user), and optionally `groupname`, `server_ids` (omit to apply on every server, which the ledger flags in `warnings`), `expires_at`, `enabled`. All or nothing. An entry is never edited: revoke it and issue a new one
+- `list_ledger_entries`: `workspace`, `principal_type` (optional, `service_token` or `api_token`; `api_token` finds entries a personal API token kept from before, which the revoke and disable tools still reach), `principal_id` (optional), `page` (optional), `page_size` (optional, at most 200), `region` (`ap1` or `us1`, optional). Active entries only; the page carries `count`, `current`, `next`, `previous`, `last`, `results`
 - `revoke_ledger_entry`: `workspace`, `entry_id`. The entry stops matching and stays readable for audit. Refused unless the entry belongs to `workspace`
 - `revoke_ledger_entries`: `workspace`, `entry_ids` (1 to 200). All or nothing, an entry of another workspace included; returns `revoked`
-- `disable_ledger_entry` / `enable_ledger_entry`: `workspace`, `entry_id`. Reversible, unlike a revocation. Refused unless the entry belongs to `workspace`
-- `list_ledger_admins`: `workspace`, `page`, `page_size`, `region` (`ap1` or `us1`, optional)
-- `grant_ledger_admin`: `workspace`, `subject` (the person's Auth0 user id), `email` (optional), `region` (`ap1` or `us1`, optional). A machine principal is refused
+- `disable_ledger_entry`: `workspace`, `entry_id`. For a service token entry, a Command ACL admin can re-enable it under Pre-approved commands on the token's page in the web console. Refused unless the entry belongs to `workspace`
+- `list_ledger_admins`: `workspace`, `page` (optional), `page_size` (optional), `region` (`ap1` or `us1`, optional)
 - `revoke_ledger_admin`: `workspace`, `admin_id`. The last admin of a workspace cannot be removed. Refused unless the admin grant belongs to `workspace`
+
+On a `list_ledger_entries` row, `syntax_hint` explains why the ledger would refuse to save the pattern today. A missing hint never means a command is allowed. Older servers omit hints.
 
 ---
 
@@ -1196,12 +1316,14 @@ Remote mode (`ALPACON_MCP_AUTH_ENABLED=true`) only: Alpacon serves the MFA link 
 
 `list_activity_logs`, `list_server_logs`, and `list_webftp_logs` read Elasticsearch-backed endpoints that alpacon-server paginates by cursor, not by page number; they take no `page`, and one passed anyway is dropped without an error. Each call follows the cursor for up to 10 requests and merges the pages, so `data.results` spans all of them and `data.count` stays the server's total match count. A top-level `pagination` object reports the walk: `complete`, `stopped_because` (`end_of_list`, `page_bound`, `upstream_error`), `started_from_cursor`, `pages_read`, `max_pages`, `records_returned`, `next_cursor`, and, when there is something to explain, a `note`. Check `pagination.complete` before treating the result as the whole list, and pass `pagination.next_cursor` back as `cursor` to continue; an empty `cursor` starts from the beginning. A call resumed from `cursor` holds only the records after it, so it is never `complete` on its own: when it reads to the end it reports `stopped_because: end_of_list` with `complete: false`, and the whole list is its records together with those of the calls before it. A request that fails partway through, or a page that is not a well-formed cursor page (no `results` list, no `next`, a `next` that is neither null nor a cursor string, or a `next` repeating the cursor just sent), returns an error carrying the same object with `records_discarded`; the partial list is not handed back as a success, and `next_cursor` is where the walk started, so a retry reads the discarded records again. When the server refuses the cursor (`error_code` `api_cursor_expired` or `api_invalid_cursor`), `next_cursor` is null: retry from the start.
 
-- `list_activity_logs`: `workspace`, `region` (`ap1` or `us1`, optional), `cursor`, `page_size`
+- `list_activity_logs`: `workspace`, `region` (`ap1` or `us1`, optional), `cursor` (optional), `page_size` (optional)
 - `get_activity_log`: `log_id`, `workspace`, `region` (`ap1` or `us1`, optional)
-- `list_server_logs`: command execution history; `workspace`, `server_id` (optional), `cursor`, `page_size`
-- `list_webftp_logs`: file transfer history; same parameters
-- `list_session_analyses`: AI security analyses; a plain page-numbered list, so `page` applies here; `workspace`, `server_id`, `status`, `risk_score`, `page`, `page_size`
+- `list_server_logs`: `server_id` (optional), `cursor` (optional), `page_size` (optional)
+- `list_webftp_logs`: `server_id` (optional), `cursor` (optional), `page_size` (optional)
+- `list_session_analyses`: `server_id` (optional), `status` (optional), `risk_score` (optional), `page` (optional), `page_size` (optional). Uses page numbers for AI security analyses
 - `get_session_analysis_detail`: `analysis_id`, `workspace`, `region` (`ap1` or `us1`, optional). Includes MITRE ATT&CK mapping
+
+`list_server_logs` reads command execution history, and `list_webftp_logs` reads file transfer history.
 
 A Work Session analysis's `work_session_detail.servers` names only the servers the caller reaches and `work_session_detail.servers_hidden` counts the rest; both tools add `hidden_targets_note` when it is above 0. See [Servers you do not reach](#servers-you-do-not-reach).
 
@@ -1209,27 +1331,62 @@ A Work Session analysis's `work_session_detail.servers` names only the servers t
 
 ## 📜 Certificate tools
 
-**Authorities:** `list_certificate_authorities`, `create_certificate_authority` (`name`, `domain`, `organization`, `server_id`, `root_valid_days`, `default_valid_days`, `max_valid_days`, `key_algorithm` (`rsa` or `ecdsa`), `key_size` (2048 or 4096 for RSA, 256 or 384 for ECDSA), `install`), `get_certificate_authority`, `update_certificate_authority` (`default_valid_days`, `max_valid_days`), `delete_certificate_authority` (only a CA that has never received a sign request; otherwise the server answers 400 with `cert_authority_cannot_be_deleted` and keeps the CA and its sign requests, certificates, and revoke requests. Retiring such a CA means removing its whole host with `unregister_server`, which takes the host out of the workspace, so do it only when the host itself is to be retired; a still-connected host needs `auto=True`, which also removes its Alpamon agent. Once the host is gone the CA leaves the list and takes no new sign requests; requests already pending are not cancelled).
+### Authorities
+
+- `list_certificate_authorities`: `page` (optional), `page_size` (optional)
+- `create_certificate_authority`: `name`, `domain`, `organization`, `server_id`, `root_valid_days` (optional), `default_valid_days` (optional), `max_valid_days` (optional), `key_algorithm` (optional, `rsa` or `ecdsa`), `key_size` (optional, 2048 or 4096 for RSA, 256 or 384 for ECDSA), `install` (optional)
+- `get_certificate_authority`: `ca_id`
+- `update_certificate_authority`: `ca_id`, `default_valid_days` (optional), `max_valid_days` (optional)
+- `delete_certificate_authority`: `ca_id`
+
+`delete_certificate_authority` deletes only a CA that has never received a sign request; otherwise the server answers 400 with `cert_authority_cannot_be_deleted` and keeps the CA and its sign requests, certificates, and revoke requests. Retiring such a CA means removing its whole host with `unregister_server`, which takes the host out of the workspace, so do it only when the host itself is to be retired; a still-connected host needs `auto=True`, which also removes its Alpamon agent. Once the host is gone the CA leaves the list and takes no new sign requests; requests already pending are not cancelled.
 
 CA creation and update require alpacon-server 2.47.0 or later. These tools no longer accept or send `owner`. Through MCP, an obsolete `owner` argument is discarded; an update containing only `owner`, or no settings, returns `No update data provided` without an HTTP request. Use an earlier MCP release against an older server that requires the field.
 
 Manage access to the CA host means an admin account, the host's `server:maintainer` binding, or an owner or manager role in a live group containing the host. Creating, updating, or deleting a CA, and approving, denying, or retrying a sign or revoke request, requires that access. Canceling a pending sign or revoke request also allows its original requester. CA ownership grants none of these permissions.
 
-**Signing requests:** `list_sign_requests`, `create_sign_request` (`domain_list` for DNS names, `ip_list` for IP addresses, `valid_days`), `get_sign_request`, `approve_sign_request`, `deny_sign_request`, `retry_sign_request` (for a CSR stuck in signing), `delete_sign_request` (cancels a pending CSR).
+### Signing requests
 
-**Certificates:** `list_certificates` (`authority_id` filter), `get_certificate`, `revoke_certificate` (`reason`, an RFC 5280 code: 0 unspecified, 1 key compromise, 2 CA compromise, 3 affiliation changed, 4 superseded, 5 cessation of operation, 6 certificate hold, 9 privilege withdrawn, 10 AA compromise; `requested_reason`, free text; filing requires the certificate's original requester or manage access to the CA host. Auto-approval requires manage access to that host and either an admin account or an `approver` binding over its live groups; an API token also needs `revoke_request:approve`. Otherwise an admitted request waits for approval).
+- `list_sign_requests`: `page` (optional), `page_size` (optional)
+- `create_sign_request`: `domain_list` (optional DNS names), `ip_list` (optional IP addresses), `valid_days` (optional). Supply at least one entry in `domain_list` or `ip_list`
+- `get_sign_request`: `csr_id`
+- `approve_sign_request`: `csr_id`
+- `deny_sign_request`: `csr_id`
+- `retry_sign_request`: `csr_id`
+- `delete_sign_request`: `csr_id`
 
-**Revocation requests:** `list_revoke_requests`, `get_revoke_request`, `approve_revoke_request`, `deny_revoke_request`, `retry_revoke_request`, `cancel_revoke_request`.
+`retry_sign_request` retries a CSR stuck in signing. `delete_sign_request` cancels a pending CSR.
+
+### Certificates
+
+- `list_certificates`: `authority_id` (optional), `page` (optional), `page_size` (optional)
+- `get_certificate`: `certificate_id`
+- `revoke_certificate`: `certificate_id`, `reason` (optional), `requested_reason` (optional)
+
+For certificate revocation, `reason` is an RFC 5280 code: 0 unspecified, 1 key compromise, 2 CA compromise, 3 affiliation changed, 4 superseded, 5 cessation of operation, 6 certificate hold, 9 privilege withdrawn, 10 AA compromise. `requested_reason` is free text. Filing requires the certificate's original requester or manage access to the CA host. Auto-approval requires manage access to that host and either an admin account or an `approver` binding over its live groups; an API token also needs `revoke_request:approve`. Otherwise an admitted request waits for approval.
+
+### Revocation requests
+
+- `list_revoke_requests`: `page` (optional), `page_size` (optional)
+- `get_revoke_request`: `revoke_id`
+- `approve_revoke_request`: `revoke_id`
+- `deny_revoke_request`: `revoke_id`
+- `retry_revoke_request`: `revoke_id`
+- `cancel_revoke_request`: `revoke_id`
 
 ---
 
 ## 🔗 Webhook tools
 
-- `list_webhooks`: `workspace`, `provider` (one of `slack`, `discord`, `teams`, `telegram`, `custom`), `region` (`ap1` or `us1`, optional), `page`, `page_size`
-- `get_webhook` / `delete_webhook`: by `webhook_id`
-- `create_webhook`: `workspace`, `name`, `url`, `provider` (optional), `ssl_verify`, `enabled`, `region` (`ap1` or `us1`, optional). `provider` is one of `slack`, `discord`, `teams`, `telegram`, `custom`, and is detected from the URL when omitted
-- `update_webhook`: `webhook_id`, `workspace`, and any of `name`, `url`, `ssl_verify`, `enabled`
-- `list_event_subscriptions` / `create_event_subscription` (`channel`, `event_type`, `target_id`) / `delete_event_subscription`. `event_type` includes `command_fin`, `servers_commit`, `sudo`, and (with the workspace's metrics extension enabled) `metric_threshold_crossed` / `metric_threshold_resolved`, which pair through the `alert_id` they carry; subscribing to every server (an omitted `target_id`) needs an admin account
+- `list_webhooks`: `workspace`, `provider` (optional, one of `slack`, `discord`, `teams`, `telegram`, `custom`), `region` (`ap1` or `us1`, optional), `page` (optional), `page_size` (optional)
+- `get_webhook` / `delete_webhook`: `webhook_id`
+- `create_webhook`: `workspace`, `name`, `url`, `provider` (optional), `ssl_verify` (optional), `enabled` (optional), `region` (`ap1` or `us1`, optional). `provider` is one of `slack`, `discord`, `teams`, `telegram`, `custom`, and is detected from the URL when omitted
+- `update_webhook`: `webhook_id`, `name` (optional), `url` (optional), `ssl_verify` (optional), `enabled` (optional)
+- `list_event_subscriptions`: `page` (optional), `page_size` (optional)
+- `create_event_subscription`: `channel`, `event_type`, `target_id` (optional)
+- `delete_event_subscription`: `subscription_id`
+
+`event_type` includes `command_fin`, `servers_commit`, `sudo`, and (with the workspace's metrics extension enabled) `metric_threshold_crossed` / `metric_threshold_resolved`, which pair through the `alert_id` they carry; subscribing to every server (an omitted `target_id`) needs an admin account.
 
 Webhook tools need an admin account, and creating or updating a webhook needs a paid plan. `create_webhook` requires alpacon-server 2.39.0 or later and no longer accepts or sends `owner`; MCP discards an obsolete `owner` argument. Use an earlier MCP release against a server older than 2.39.0 that still requires the field.
 
@@ -1237,11 +1394,12 @@ Webhook tools need an admin account, and creating or updating a webhook needs a 
 
 ## 🎫 API token tools
 
-- `list_api_tokens`: `workspace`, `region` (`ap1` or `us1`, optional), `page`, `page_size`, `name`, `enabled`, `search` (name only), `ordering` (`added_at`, `updated_at`, `last_used_at`)
+- `list_api_tokens`: `workspace`, `region` (`ap1` or `us1`, optional), `page` (optional), `page_size` (optional), `name` (optional), `enabled` (optional), `search` (optional, name only), `ordering` (optional, `added_at`, `updated_at`, `last_used_at`)
 - `get_api_token`: `token_id`, `workspace`, `region` (`ap1` or `us1`, optional)
-- `create_api_token`: `workspace`, `name`, `scopes`, `presets`, `expires_at`, `enabled`, `region` (`ap1` or `us1`, optional). An omitted `expires_at` is issued at the workspace maximum lifetime
-- `update_api_token`: `token_id`, `workspace`, `name`, `enabled`, `expires_at`, `clear_expires_at`, `scopes`, `region` (`ap1` or `us1`, optional). `clear_expires_at` sends a null expiry, which the server resets to the workspace maximum lifetime; no token can be made non-expiring
-- `delete_api_token` / `duplicate_api_token`: by `token_id`
+- `create_api_token`: `workspace`, `name`, `scopes` (optional), `presets` (optional), `expires_at` (optional), `enabled` (optional), `region` (`ap1` or `us1`, optional). An omitted `expires_at` is issued at the workspace maximum lifetime
+- `update_api_token`: `token_id`, `workspace`, `name` (optional), `enabled` (optional), `expires_at` (optional), `clear_expires_at` (optional), `scopes` (optional), `region` (`ap1` or `us1`, optional). `clear_expires_at` sends a null expiry, which the server resets to the workspace maximum lifetime; no token can be made non-expiring
+- `delete_api_token`: `token_id`
+- `duplicate_api_token`: `token_id`, `name` (optional)
 - `rotate_api_token`: `token_id`, `workspace`, `region` (`ap1` or `us1`, optional). Regenerates the secret in place; the old secret dies immediately, and the id, name, scopes and ACLs survive. A token that had no expiry comes back with the workspace maximum expiry, and one already past its expiry is refused with 400 `API_TOKEN_ALREADY_EXPIRED`. Paid plans only
 - `list_api_token_scopes` / `list_api_token_presets`: catalogs for building a token
 
@@ -1399,6 +1557,8 @@ A server `hint` is appended to `message` and replaces every local hint: the per-
 ### Local desktop signals
 
 When the MCP server runs locally over stdio, a command or file-transfer refusal raises `Alpacon: command denied` or `Alpacon: file transfer denied`, a result awaiting human approval raises `Alpacon: approval pending` (`Alpacon: confirmation pending` when its `approval_lane` is `assignee`, with a body that reads `<command> needs your own confirmation.`, names the session, and says `Confirm or reject it in the Alpacon web console.`, followed by the console link, under the same rate limit), and a refusal with code `session_paused`, or a command result marked `work_session_paused: true` or carrying the denial code `session_paused` or `superseded_by_pause` whose current Work Session is still paused, raises `Alpacon: session paused`; reading a paused session's status does not. A denial alone does not indicate a paused session. Approvals and session recovery still require a human; the notification does not grant access or retry an operation. `explain_approval_decision` only explains how a human decides and never notifies. Sudo policy requests are described as sudo policy requests waiting for approval, rather than Work Session waits.
+
+A Work Session created while the server rates its risk, or a command or file transfer refused meanwhile, raises `Alpacon: risk rating pending` instead of an approval signal. For a Work Session this process created and announced as waiting, the first `work_session_get`, `work_session_update` or refused operation that finds the wait over announces the result once: `Alpacon: approval pending` when the rating sent it to an approver, `Alpacon: session opened by a rule`, `Alpacon: session approved`, or `Alpacon: session rejected by a rule` with the gate. An update that is queued for approval raises only the approval signal for that change, and the next of those results announces how the wait ended. A session that opened at creation, or that another process created, raises none of these, also when a refused operation finds it decided.
 
 Refusal notifications are limited to `execute_command`, `execute_command_multi_server`, `execute_file`, `check_command_status`, `state_command_purpose`, `webftp_upload_file`, `webftp_upload_content`, `webftp_download_file`, `webftp_bulk_upload`, `webftp_bulk_download`, `restart_agent`, `upgrade_agent`, `install_pam`, and `update_information` (`DENIAL_TOOLS` in `utils/local_signal.py`), and the gates `server_reach`, `command_preapproval`, `command_acl`, `file_acl`, `risk`, `approval`, `sudo`, `work_session`, and `block`. Approval expiry, cancellation or rule change, authentication and MFA errors, and missing presence, role, token scope, or authentication do not raise refusal notifications. Reading history through a `list_*` tool never notifies, including entries with sudo approval guidance. A pending `sudo_denial` read through `check_command_status`, `execute_command`, `execute_command_multi_server`, `execute_file`, or `state_command_purpose` does notify.
 

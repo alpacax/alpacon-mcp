@@ -11,6 +11,7 @@ from typing import TypeGuard
 import httpx
 
 from utils.auth import decode_claims_unverified
+from utils.auth0_denial import auth0_denial_message
 from utils.common import error_response
 from utils.device_id import installation_device_id
 from utils.ledger_grant import (
@@ -271,12 +272,19 @@ class LedgerAuthorizer:
         logger.warning(
             'Device authorization ended - status: %s, error: %s', status, error
         )
-        return error_response(
+        message = (
             'Authorization for the command pre-approval ledger was not granted. '
-            'Call the tool again to get a new link.',
+            'Call the tool again to get a new link.'
+        )
+        detail = body.get('error_description')
+        if error == 'access_denied' and (guidance := auth0_denial_message(detail)):
+            message = guidance
+            detail = None
+        return error_response(
+            message,
             status_code=status,
             error_code=error,
-            detail=body.get('error_description'),
+            detail=detail,
         )
 
 

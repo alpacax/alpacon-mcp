@@ -11,7 +11,8 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
 from server import mcp
-from tools.command_tools import DO_NOT_RESUBMIT, execute_command
+from tools.command.results import DO_NOT_RESUBMIT
+from tools.command_tools import execute_command
 from tools.events_tools import list_events
 from tools.iam_tools import (
     create_iam_user,
@@ -305,6 +306,14 @@ class TestIAMToolsEndToEnd:
             assert result['hint'] == (
                 'This action requires a signed-in session. Use the Alpacon web console.'
             )
+
+    async def test_update_iam_user_describes_console_only_reactivation(self):
+        tools = {tool.name: tool for tool in await mcp.list_tools()}
+        description = tools['update_iam_user'].description
+        assert description is not None
+        assert 'Alpacon 2.48.0 or later needs the web console' in description
+        assert 'is_active=true' in description
+        assert 'HTTP 403' in description
 
     async def test_delete_iam_user_describes_host_archive_limits(self):
         tools = {tool.name: tool for tool in await mcp.list_tools()}

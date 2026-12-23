@@ -2,19 +2,36 @@
 
 import ast
 import importlib
+import inspect
 from pathlib import Path
 from types import FunctionType
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 
+from server import mcp
 from tools.alert_tools import update_alert_rule
 from tools.cert_tools import (
     delete_certificate_authority,
     get_certificate_authority,
 )
-from tools.server_tools import list_servers
-from tools.webftp_tools import webftp_download_file, webftp_upload_file
+from tools.command_tools import list_commands
+from tools.events_tools import list_events, search_events
+from tools.server_tools import list_server_notes, list_servers
+from tools.system_info_tools import (
+    list_system_groups,
+    list_system_packages,
+    list_system_users,
+)
+from tools.webftp_tools import (
+    webftp_download_file,
+    webftp_downloads_list,
+    webftp_sessions_list,
+    webftp_upload_file,
+    webftp_uploads_list,
+)
+from tools.work_session_tools import work_session_list
 from utils.decorators import _PAGINATION_FIELDS, with_token_validation
 from utils.error_handler import validate_region_format
 
@@ -746,8 +763,9 @@ class TestPathIdentifierValidation:
         tools_dir = Path(__file__).resolve().parent.parent / 'tools'
         unchecked: set[str] = set()
 
-        for module in sorted(tools_dir.glob('*.py')):
+        for module in sorted(tools_dir.rglob('*.py')):
             tree = ast.parse(module.read_text(encoding='utf-8'), str(module))
+            module_path = module.relative_to(tools_dir).as_posix()
 
             # Anything assigned at module level, or a string imported from utils, is
             # fixed at import, so it is never a value the client sent. Only the
@@ -774,8 +792,8 @@ class TestPathIdentifierValidation:
                         if resolved is not None:
                             constants[target.id] = resolved
 
-            def report(what, module=module, unchecked=unchecked):
-                unchecked.add(f'{module.name}: {what}')
+            def report(what, module_path=module_path, unchecked=unchecked):
+                unchecked.add(f'{module_path}: {what}')
 
             def check_name(node, report=report, module_names=module_names):
                 name = root_name(node)
@@ -810,7 +828,7 @@ class TestPathIdentifierValidation:
                         for arg in value.args:
                             check_name(arg)
                     elif (
-                        f'{module.name}: {ast.unparse(value)}' in self.ENDPOINT_CHOICES
+                        f'{module_path}: {ast.unparse(value)}' in self.ENDPOINT_CHOICES
                     ):
                         continue
                     else:
@@ -828,7 +846,7 @@ class TestPathIdentifierValidation:
         tools_dir = Path(__file__).resolve().parent.parent / 'tools'
         declared = set()
 
-        for module in sorted(tools_dir.glob('*.py')):
+        for module in sorted(tools_dir.rglob('*.py')):
             tree = ast.parse(module.read_text(encoding='utf-8'), str(module))
             for node in ast.walk(tree):
                 if not isinstance(node, ast.AsyncFunctionDef | ast.FunctionDef):
@@ -1091,6 +1109,29 @@ class TestPaginationValidation:
         assert result['status'] == 'error'
         assert result['field'] == 'page_size'
 
+    @pytest.mark.parametrize('page', [0, -1, True, '2'])
+    @pytest.mark.asyncio
+    @patch('utils.decorators.validate_token', return_value='fake-token')
+    async def test_invalid_page_rejected(self, mock_token, page):
+        func = _make_decorated_func(extra_params=['page'])
+        result = await func(workspace='demo', region='ap1', page=page)
+        assert result['status'] == 'error'
+        assert result['field'] == 'page'
+
+    @pytest.mark.asyncio
+    @patch('utils.decorators.validate_token', return_value='fake-token')
+    async def test_positive_page_passes(self, mock_token):
+        func = _make_decorated_func(extra_params=['page'])
+        result = await func(workspace='demo', region='ap1', page=3)
+        assert result['status'] == 'success'
+
+    @pytest.mark.asyncio
+    @patch('utils.decorators.validate_token', return_value='fake-token')
+    async def test_omitted_page_passes(self, mock_token):
+        func = _make_decorated_func(extra_params=['page'])
+        result = await func(workspace='demo', region='ap1')
+        assert result['status'] == 'success'
+
 
 # ---------------------------------------------------------------------------
 # Catch-all requirement
@@ -1129,3 +1170,61 @@ class TestRegionFormat:
     @pytest.mark.parametrize('region', [None, 0, 1, True, ['ap1'], b'ap1'])
     def test_non_string_region_is_rejected(self, region):
         assert validate_region_format(region) is False
+
+
+@pytest.mark.parametrize(
+    'tool',
+    [
+        work_session_list,
+        list_commands,
+        list_events,
+        search_events,
+        list_system_packages,
+        list_system_users,
+        list_system_groups,
+        list_server_notes,
+        webftp_sessions_list,
+        webftp_uploads_list,
+        webftp_downloads_list,
+    ],
+)
+def test_paging_arguments_follow_region_so_positional_calls_keep_working(tool):
+    names = list(inspect.signature(tool).parameters)
+
+    assert names.index('region') < names.index('page')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('bad_page', [True, '2', 2.0])
+@pytest.mark.parametrize(
+    'tool',
+    [
+        'work_session_list',
+        'list_commands',
+        'list_events',
+        'search_events',
+        'list_system_packages',
+        'list_system_users',
+        'list_system_groups',
+        'list_server_notes',
+        'webftp_sessions_list',
+        'webftp_uploads_list',
+        'webftp_downloads_list',
+    ],
+)
+async def test_a_page_that_is_not_an_integer_is_refused_before_any_request(
+    tool, bad_page
+):
+    arguments = {'workspace': 'w', 'region': 'ap1', 'page': bad_page}
+    if tool == 'search_events':
+        arguments['search_query'] = 'disk'
+    elif tool.startswith('list_system_') or tool == 'list_server_notes':
+        arguments['server_id'] = SERVER_ID
+
+    with patch(
+        'utils.http_client.AlpaconHTTPClient.request', new_callable=AsyncMock
+    ) as request:
+        with pytest.raises(ToolError, match=r'1 validation error .*\npage\n'):
+            await mcp.call_tool(tool, arguments)
+
+    request.assert_not_awaited()

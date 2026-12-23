@@ -25,18 +25,19 @@ Alpacon is reached only through its MCP tools. Clients name them differently (`l
 Personal API tokens, MCP OAuth and browser callers use an active, approved Work Session for command execution and REST file-transfer creation. The Alpacon server enforces this requirement; personal-token enforcement requires a server release that supports it. This MCP server adds no local authorization check. Service tokens retain their endpoint-specific authorization rules.
 
 1. Reuse a session of yours that covers the task (`work_session_list`; one with a `*_hidden` count above 0 is someone else's), or open one with `work_session_create`: the `scopes` (`command`; add `webftp` for transfers and for `execute_file` with `write_file` or `read_from_server`; `sudo` only to elevate), every target server UUID, `expires_at`, and a `description` that tells the approver which servers, what action, and what will not be touched. To run as another OS account such as `root`, set `target_account_username` here and pass the same account as `username` on each command.
-2. If it returns `status="pending_approval"`, tell the person the session waits for approval, then poll `work_session_get` until `data.status` is `active`. Stop on `rejected`, `cancelled`, `expired`, `revoked`, or `completed`.
+2. If it returns `status="pending_approval"`, tell the person the session waits for approval—or, when `admission_state` is `risk_band_pending`, that the server is rating its risk and has asked no approver yet—then poll `work_session_get` until `data.status` is `active`. Stop on `rejected`, `cancelled`, `expired`, `revoked`, or `completed`.
 3. Pass its id as `work_session_id` on every command and transfer. When the task is done, close a session you opened for it with `work_session_close`; leave a session you reused open.
 
 Give each non-routine command a `purpose` naming a fact about this host. A `status="purpose_required"` result is not an approval request: the command is already held under its `command_id`. Answer it with `state_command_purpose` within the deadline; if the deadline passes, read the command with `check_command_status` and do not resubmit it. Send a script or heredoc through `execute_file`, not `execute_command`. For container work, embed the program in a verified shell script and send it through stdin; see [files.md](references/files.md#multi-step-work-inside-a-container).
 
 ## Approvals belong to people
 
-A person approves Work Sessions, held commands, sudo, and sudo policy requests, in the Alpacon web console or Slack. No tool approves these, and the agent must not try. When a result has `status="pending_approval"`, show the person what is waiting and where it is decided, then act on its `category`:
+A person approves Work Sessions, held commands, sudo, and sudo policy requests, in the Alpacon web console or Slack. No tool approves these, and the agent must not try. When a result has `status="pending_approval"`, show the person what is waiting and where it is decided—or, for a session whose `admission_state` is `risk_band_pending`, that the server is rating its risk and has asked no approver yet—then act on its `category`:
 
 - `COMMAND_AWAITING_APPROVAL`: the command runs on its own once approved. Read its result with `check_command_status` and the `command_id`. Do not submit it again, through `execute_command` or `execute_file`; a second submission may run it twice.
 - `WORK_SESSION_PENDING`, `WORK_SESSION_MOD_PENDING`, `WORK_SESSION_EXTENSION_PENDING`: poll `work_session_get` until the session shows the decision. Do not send the create, update, or extension again.
 - `SUDO_POLICY_REQUEST_PENDING`: rerun the sudo command once the policy request is approved. Do not file the request again.
+- `ACL_CHANGE_PENDING`: give the `approval_request_id` and `review_url`, if present, to a person to decide in the Alpacon web console. The old rule stays in force until the edit is approved. After approval, verify the result with the ACL list tool named in `next_action`. Do not resend the change.
 
 When a refusal says the workspace does not allow this agent (`error_code="work_session_agent_not_allowed"`, `missing="allowed_agent"`, usually on `work_session_create`), stop and tell the person: only a workspace admin can change it, and retrying or another route will not succeed.
 
@@ -48,7 +49,7 @@ Before a call to a tool marked destructive, such as a delete, deny, cancellation
 
 ## A write whose outcome is unknown
 
-An error carrying `outcome_unknown: true` means the request may have reached the server and may have run. Do not resend it. For a command, check `list_commands` for that server, and resubmit only if it is not there. `list_commands` returns the newest 20 by default, so raise `limit` until the oldest entry predates the call; it returns at most 100, so when 100 newer commands fill the page, or the history cannot settle it, ask a person to check before resubmitting. For another write, read the object back first, for a Work Session with `work_session_list`. A command that timed out while waiting is different: it has a `command_id`, so read it with `check_command_status`.
+An error carrying `outcome_unknown: true` means the request may have reached the server and may have run. Do not resend it. For a command, check `list_commands` for that server, and resubmit only if it is not there. `list_commands` returns the newest 20 by default, so set one `limit` (at most 100), start at page 1 and follow `next` with `page`, keeping that `limit`, until the oldest entry predates the call; a command missing after more than one page proves nothing, since rows move between page reads, so ask a person to check before resubmitting. For another write, read the object back first, for a Work Session with `work_session_list`. A command that timed out while waiting is different: it has a `command_id`, so read it with `check_command_status`.
 
 ## When to read the references
 

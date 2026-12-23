@@ -12,6 +12,7 @@ import pytest
 import server
 import tools.resources as res
 import utils.declared_agent as declared_agent
+from utils.recovery_hints import get_recovery_hints
 
 ALL_MODULES = set(server.TOOLSET_REGISTRY.values())
 
@@ -223,6 +224,18 @@ class TestRunWiring:
 
         assert f'{server.TOOLS_PACKAGE}.server_tools' in imported
         assert f'{server.TOOLS_PACKAGE}.mfa_tools' not in imported
+
+    @pytest.mark.parametrize('selected', [False, True])
+    def test_command_hints_follow_ledger_toolset(self, stdio_run, selected):
+        server.run('stdio', toolsets='commands,ledger' if selected else 'commands')
+
+        hints = get_recovery_hints(403, tool_name='execute_command')
+
+        assert ('list_ledger_entries' in hints['related_tools']) is selected
+        assert (
+            any('list_ledger_entries' in hint for hint in hints['recovery_hints'])
+            is selected
+        )
 
 
 class TestMfaModules:

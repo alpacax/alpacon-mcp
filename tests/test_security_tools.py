@@ -48,6 +48,23 @@ async def test_username_schema_distinguishes_api_and_service_tokens(tool_name):
 
 class TestListCommandAcls:
     @pytest.mark.asyncio
+    async def test_list_preserves_optional_syntax_hint(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.get.return_value = {
+            'results': [
+                {'command': 'date && id', 'syntax_hint': 'Use one command.'},
+                {'command': 'date'},
+            ]
+        }
+
+        result = await list_command_acls(workspace='testworkspace', region='ap1')
+
+        marked, unmarked = result['data']['results']
+        assert marked['syntax_hint'] == 'Use one command.'
+        assert 'syntax_hint' not in unmarked
+
+    @pytest.mark.asyncio
     async def test_list_no_filter(self, mock_http_client, mock_token_manager):
         mock_http_client.get.return_value = {'results': [], 'count': 0}
 
@@ -373,6 +390,37 @@ class TestUpdateCommandAcl:
 
 class TestDeleteCommandAcl:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'body',
+        [
+            '{"code": "command_acl_moved"}',
+            '{"code": "command_acl_moved", "hint": "Command ACLs are managed on the ledger."}',
+        ],
+    )
+    async def test_delete_command_acl_moved_explains_revocation(
+        self, body, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.delete.return_value = {
+            **HTTP_ERROR_ENVELOPE,
+            'status_code': HTTPStatus.METHOD_NOT_ALLOWED,
+            'response': body,
+        }
+
+        result = await delete_command_acl(
+            acl_id='acl-1', workspace='testworkspace', region='ap1'
+        )
+
+        assert result['error_code'] == 'command_acl_moved'
+        assert 'revoke the entry' in result['message']
+        assert 'add or re-enable' not in result['message']
+        tool = next(
+            tool for tool in await mcp.list_tools() if tool.name == 'delete_command_acl'
+        )
+        description = tool.description or ''
+        assert 'revoke the entry' in description
+        assert 'add or re-enable' not in description
+
+    @pytest.mark.asyncio
     async def test_delete_success(self, mock_http_client, mock_token_manager):
         mock_http_client.delete.return_value = {}
 
@@ -542,6 +590,25 @@ class TestCreateServerAcl:
 
 
 class TestUpdateServerAcl:
+    @pytest.mark.asyncio
+    async def test_token_refusal_keeps_one_period(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.patch.return_value = {
+            **HTTP_ERROR_ENVELOPE,
+            'status_code': HTTPStatus.BAD_REQUEST,
+            'response': '{"code":"service_token_update_pending","source":null}',
+            'message': 'The service token is locked.',
+        }
+
+        result = await update_server_acl(
+            acl_id='acl-1', workspace='testworkspace', server_id=SERVER_ID, region='ap1'
+        )
+
+        assert result['message'].startswith(
+            'The service token is locked. Another change'
+        )
+
     @pytest.mark.asyncio
     async def test_update_server(self, mock_http_client, mock_token_manager):
         mock_http_client.patch.return_value = {

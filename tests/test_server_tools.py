@@ -34,6 +34,8 @@ SECOND_SERVER_ID = '550e8400-e29b-41d4-a716-446655440456'
 MISSING_SERVER_ID = '99999999-9999-9999-9999-999999999999'
 MENTIONED_USER_ID = '550e8400-e29b-41d4-a716-446655440999'
 REGISTRATION_TOKEN_ID = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890'
+GROUP_ID = '11111111-1111-1111-1111-111111111111'
+SECOND_GROUP_ID = '22222222-2222-2222-2222-222222222222'
 
 mock_http_client = http_client_fixture('tools.server_tools')
 
@@ -51,7 +53,7 @@ def sample_server():
         'memory': 4096,
         'storage': 50,
         'created_at': '2024-01-01T00:00:00Z',
-        'tags': ['web', 'production'],
+        'tags': {'env': 'production', 'cloud:region': 'us-east-1'},
     }
 
 
@@ -69,7 +71,7 @@ def sample_servers_list():
                 'ip': '192.168.1.10',
                 'status': 'running',
                 'os': 'Ubuntu 20.04',
-                'tags': ['web', 'production'],
+                'tags': {'env': 'production', 'cloud:region': 'us-east-1'},
             },
             {
                 'id': SECOND_SERVER_ID,
@@ -77,7 +79,7 @@ def sample_servers_list():
                 'ip': '192.168.1.11',
                 'status': 'running',
                 'os': 'Ubuntu 20.04',
-                'tags': ['database', 'production'],
+                'tags': {},
             },
         ],
     }
@@ -119,6 +121,8 @@ class TestListServers:
         assert result['status'] == 'success'
         assert result['data'] == sample_servers_list
         assert len(result['data']['results']) == 2
+        assert result['data']['results'][0]['tags']['cloud:region'] == 'us-east-1'
+        assert result['data']['results'][1]['tags'] == {}
 
         mock_http_client.get.assert_called_once_with(
             region='ap1',
@@ -127,6 +131,58 @@ class TestListServers:
             token='test-token',
             params={},
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('tags', 'query'),
+        [
+            (['env:production'], 'env:production'),
+            (['empty:'], 'empty:'),
+            (
+                ['env:production', 'cloud:region:us-east-1'],
+                'env:production,cloud:region:us-east-1',
+            ),
+        ],
+    )
+    async def test_list_servers_sends_one_tag_parameter(
+        self, mock_http_client, mock_token_manager, tags, query
+    ):
+        mock_http_client.get.return_value = {'count': 0, 'results': []}
+
+        result = await list_servers(
+            workspace='testworkspace', tags=tags, page=2, page_size=10
+        )
+
+        assert result['status'] == 'success'
+        assert mock_http_client.get.call_args.kwargs['params'] == {
+            'tag': query,
+            'page': 2,
+            'page_size': 10,
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'tags', [[], ['env'], [':prod'], ['cloud:region:'], ['env:prod', 'team:a,b']]
+    )
+    async def test_list_servers_rejects_invalid_tags(
+        self, mock_http_client, mock_token_manager, tags
+    ):
+        result = await list_servers(workspace='testworkspace', tags=tags)
+
+        assert result['error_code'] == 'validation'
+        assert result['field'] == 'tags'
+        mock_http_client.get.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_list_servers_describes_tag_filter(self):
+        parameter, description = await published_rule('list_servers', 'tags')
+
+        assert 'key:value' in parameter
+        assert 'tags as a key-value map ({} if untagged)' in description
+        assert 'tag=env:prod,cloud:region:us1' in description
+        assert 'requires a server that supports colons in filter keys' in description
+        assert 'Older servers split at the first colon' in description
+        assert 'key cloud with value region:us1' in description
 
     @pytest.mark.asyncio
     async def test_list_servers_pagination(
@@ -305,6 +361,10 @@ class TestGetServer:
 
         assert result['status'] == 'success'
         assert result['data'] == sample_server
+        assert result['data']['tags'] == {
+            'env': 'production',
+            'cloud:region': 'us-east-1',
+        }
         assert result['server_id'] == SERVER_ID
 
         # Must address the server directly: the list endpoint ignores an 'id'
@@ -475,8 +535,9 @@ class TestServerNotes:
         mock_http_client.get.assert_called_once_with(
             region='ap1',
             workspace='testworkspace',
-            endpoint=f'/api/servers/notes/?server={SERVER_ID}',
+            endpoint='/api/servers/notes/',
             token='test-token',
+            params={'server': SERVER_ID},
         )
 
     @pytest.mark.asyncio
@@ -597,6 +658,38 @@ class TestServerNotes:
         assert result['status'] == 'error'
         assert 'No token found' in result['message']
         mock_http_client.post.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_list_server_notes_sends_page_and_page_size_as_params(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.get.return_value = {'count': 40, 'results': []}
+
+        result = await list_server_notes(
+            server_id=SERVER_ID, workspace='testworkspace', page=2, page_size=20
+        )
+
+        assert result['status'] == 'success'
+        mock_http_client.get.assert_called_once_with(
+            region='ap1',
+            workspace='testworkspace',
+            endpoint='/api/servers/notes/',
+            token='test-token',
+            params={'page': 2, 'page_size': 20, 'server': SERVER_ID},
+        )
+
+    @pytest.mark.parametrize('page_size', [0, -1])
+    @pytest.mark.asyncio
+    async def test_list_server_notes_rejects_a_non_positive_page_size(
+        self, page_size, mock_http_client, mock_token_manager
+    ):
+        result = await list_server_notes(
+            server_id=SERVER_ID, workspace='testworkspace', page_size=page_size
+        )
+
+        assert result['status'] == 'error'
+        assert result['field'] == 'page_size'
+        mock_http_client.get.assert_not_called()
 
 
 class TestParameterValidation:
@@ -1122,7 +1215,7 @@ class TestCreateRegistrationToken:
         self, mock_http_client, mock_token_manager
     ):
         """Creates a registration token with required name."""
-        created_token = {'id': 'tok-123', 'name': 'my-token', 'token': 'abc123xyz'}
+        created_token = {'id': 'tok-123', 'name': 'my-token', 'key': 'abc123xyz'}
         mock_http_client.post.return_value = created_token
 
         result = await create_registration_token(
@@ -1168,6 +1261,73 @@ class TestCreateRegistrationToken:
                 'description': 'For production servers',
             },
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('allowed_groups', [[GROUP_ID, SECOND_GROUP_ID], []])
+    async def test_create_registration_token_sends_allowed_groups_as_given(
+        self, mock_http_client, mock_token_manager, allowed_groups
+    ):
+        """An explicit empty list is sent too, for the server to judge."""
+        mock_http_client.post.return_value = {'id': 'tok-123', 'name': 'my-token'}
+
+        result = await create_registration_token(
+            workspace='testworkspace',
+            name='my-token',
+            allowed_groups=allowed_groups,
+            region='ap1',
+        )
+
+        assert result['status'] == 'success'
+        mock_http_client.post.assert_called_once_with(
+            region='ap1',
+            workspace='testworkspace',
+            endpoint='/api/servers/registration-tokens/',
+            token='test-token',
+            data={'name': 'my-token', 'allowed_groups': allowed_groups},
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'allowed_groups, refused',
+        [
+            (['web-admins'], 'web-admins'),
+            ([GROUP_ID, 'web-admins'], 'web-admins'),
+            ([GROUP_ID, ''], ''),
+        ],
+    )
+    async def test_create_registration_token_refuses_a_malformed_group_id(
+        self, mock_http_client, mock_token_manager, allowed_groups, refused
+    ):
+        result = await create_registration_token(
+            workspace='testworkspace',
+            name='my-token',
+            allowed_groups=allowed_groups,
+            region='ap1',
+        )
+
+        assert result['status'] == 'error'
+        assert result['error_code'] == 'validation'
+        assert result['field'] == 'allowed_groups'
+        assert result['value'] == refused
+        mock_http_client.post.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_create_registration_token_reports_the_no_access_path_refusal(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.post.return_value = {
+            'error': 'HTTP Error',
+            'status_code': HTTPStatus.BAD_REQUEST,
+            'response': '{"code":"registration_token_no_access_path"}',
+        }
+
+        result = await create_registration_token(
+            workspace='testworkspace', name='my-token', allowed_groups=[], region='ap1'
+        )
+
+        assert result['status'] == 'error'
+        assert result['status_code'] == HTTPStatus.BAD_REQUEST
+        assert result['error_code'] == 'registration_token_no_access_path'
 
     @pytest.mark.asyncio
     async def test_create_registration_token_no_token(
@@ -1247,7 +1407,8 @@ class TestGetRegistrationGuide:
         """Returns installation guide for the specified platform and token."""
         guide = {
             'platform': 'debian',
-            'commands': ['curl -s https://install.sh | bash'],
+            'install_commands': ['curl -s https://install.sh | bash'],
+            'register_command': "sudo alpamon register --token '<REGISTRATION_TOKEN>'",
         }
         mock_http_client.post.return_value = guide
 
@@ -1267,7 +1428,7 @@ class TestGetRegistrationGuide:
             token='test-token',
             data={
                 'platform': 'debian',
-                'token': REGISTRATION_TOKEN_ID,
+                'registration_token': REGISTRATION_TOKEN_ID,
             },
             params={'response_type': 'json'},
         )
@@ -1277,7 +1438,10 @@ class TestGetRegistrationGuide:
         self, mock_http_client, mock_token_manager
     ):
         """Includes server_name in POST body when provided."""
-        mock_http_client.post.return_value = {'platform': 'rhel', 'commands': []}
+        mock_http_client.post.return_value = {
+            'platform': 'rhel',
+            'install_commands': [],
+        }
 
         await get_registration_guide(
             workspace='testworkspace',
@@ -1294,7 +1458,7 @@ class TestGetRegistrationGuide:
             token='test-token',
             data={
                 'platform': 'rhel',
-                'token': REGISTRATION_TOKEN_ID,
+                'registration_token': REGISTRATION_TOKEN_ID,
                 'server_name': 'my-new-server',
             },
             params={'response_type': 'json'},
@@ -1339,7 +1503,10 @@ class TestGetRegistrationGuide:
         self, mock_http_client, mock_token_manager
     ):
         """Passes the suse platform through to the API."""
-        mock_http_client.post.return_value = {'platform': 'suse', 'commands': []}
+        mock_http_client.post.return_value = {
+            'platform': 'suse',
+            'install_commands': [],
+        }
 
         result = await get_registration_guide(
             workspace='testworkspace',
@@ -1357,7 +1524,7 @@ class TestGetRegistrationGuide:
             token='test-token',
             data={
                 'platform': 'suse',
-                'token': REGISTRATION_TOKEN_ID,
+                'registration_token': REGISTRATION_TOKEN_ID,
             },
             params={'response_type': 'json'},
         )
@@ -1452,6 +1619,19 @@ async def test_registration_guide_argument_rule_lives_on_the_parameter(
     # Then the parameter states the rule and the tool no longer does
     assert phrase in on_parameter
     assert gone not in on_tool
+
+
+@pytest.mark.asyncio
+async def test_allowed_groups_guidance_is_published():
+    on_parameter, on_tool = await published_rule(
+        'create_registration_token', 'allowed_groups'
+    )
+
+    assert 'non-admin must name at least one group' in on_parameter
+    assert 'list_iam_groups' in on_parameter
+    assert '`permissions.update` is true' in on_parameter
+    assert '`api_token_scope_missing`, ask the user' in on_parameter
+    assert 'ask the user which one' in on_tool
 
 
 if __name__ == '__main__':

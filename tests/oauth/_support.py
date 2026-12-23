@@ -6,6 +6,7 @@ from http import HTTPStatus
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
+import pytest
 from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
@@ -64,6 +65,85 @@ OAUTH_ENV = {
 }
 
 REPORT_ONLY = {'ALPACON_MCP_REDIRECT_URI_REPORT_ONLY': 'true'}
+
+_OTHER_DEVICES = 'You signed out other devices. Sign in again to approve this one.'
+_DELIVERY_FAILURE = (
+    'Please verify your email address. We could not send the verification email '
+    'just now, so please try again shortly.'
+)
+_VERIFY_EMAIL_GUIDANCE = (
+    "Your email address isn't verified yet. Verify it, then sign in to "
+    'Alpacon again from your MCP client.'
+)
+AUTH0_DENIALS = [
+    pytest.param(
+        {'error_description': 'signed_out'},
+        "You've been signed out. Sign in again in your browser, then sign in to "
+        'Alpacon again from your MCP client.',
+        id='signed_out',
+    ),
+    pytest.param(
+        {'error_description': _OTHER_DEVICES},
+        'You signed out other devices. Sign in again in your browser, then sign in '
+        'to Alpacon again from your MCP client.',
+        id='other_devices',
+    ),
+    pytest.param(
+        {'error_description': _OTHER_DEVICES + ' More'},
+        None,
+        id='other_devices_suffix',
+    ),
+    pytest.param(
+        {'error_description': 'Sign in with your original sign-in method.'},
+        'This email is already used by another Alpacon account. Sign in again '
+        'from your MCP client the way you first signed up, such as with Google '
+        'or a password.',
+        id='original_method',
+    ),
+    pytest.param(
+        {'error_description': _DELIVERY_FAILURE},
+        "We couldn't send the verification email. Sign in again from your MCP "
+        'client shortly.',
+        id='delivery_failure',
+    ),
+    pytest.param(
+        {'error_description': _DELIVERY_FAILURE + ' '},
+        _VERIFY_EMAIL_GUIDANCE,
+        id='delivery_failure_trailing_space',
+    ),
+    pytest.param(
+        {'error_description': 'Please verify your email address.'},
+        _VERIFY_EMAIL_GUIDANCE,
+        id='verify_email',
+    ),
+    pytest.param(
+        {'error_description': 'Please verify your email address. a@example.com'},
+        _VERIFY_EMAIL_GUIDANCE,
+        id='verify_email_prefix',
+    ),
+    pytest.param(
+        {'error_description': 'Please verify your email address'},
+        None,
+        id='verify_email_missing_period',
+    ),
+    pytest.param({'error_description': 'Signed_out'}, None, id='case'),
+    pytest.param({'error_description': ' signed_out '}, None, id='whitespace'),
+    pytest.param(
+        {'error_description': 'signed_out later'}, None, id='signed_out_suffix'
+    ),
+    pytest.param(
+        {'error_description': 'Sign in with your original sign-in method. More'},
+        None,
+        id='original_method_suffix',
+    ),
+    pytest.param(
+        {'error_description': 'Sign in with your original sign-in method'},
+        None,
+        id='original_method_missing_period',
+    ),
+    pytest.param({'error_description': 'User denied'}, None, id='with_description'),
+    pytest.param({}, None, id='without_description'),
+]
 
 # RFC 7636 appendix B's challenge—43 characters, so it clears the format check
 PKCE_CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'

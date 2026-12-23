@@ -5,7 +5,12 @@ from typing import Annotated
 from pydantic import Field
 
 from utils.api_call import http_call_response
-from utils.common import build_list_params, exclude_none
+from utils.common import (
+    PAGE_DESCRIPTION,
+    PAGE_SIZE_DESCRIPTION,
+    build_list_params,
+    exclude_none,
+)
 from utils.decorators import mcp_tool_handler
 from utils.error_handler import format_validation_error, uuid_field_error
 from utils.http_client import http_client
@@ -20,6 +25,10 @@ _FORCE_DESCRIPTION = (
     'that live work down.'
 )
 _PAGE_SIZE_DESCRIPTION = 'Servers per page, up to 100; the server defaults to 15.'
+_TAGS_DESCRIPTION = (
+    'Supply one or more key:value strings, one per list item. All must match. '
+    'Use a nonempty key and no commas. A condition with multiple colons cannot end in a colon.'
+)
 _NOTE_PINNED_DESCRIPTION = (
     'A server holds at most three pinned notes; only the server can enforce that limit.'
 )
@@ -41,6 +50,16 @@ _PURGE_DESCRIPTION = (
 _PLATFORM_DESCRIPTION = f'One of {_PLATFORM_LIST_STR}.'
 _SERVER_NAME_DESCRIPTION = 'Pre-names the host.'
 _STAR_STATUS_DESCRIPTION = 'True pins the server, False unpins it.'
+_ALLOWED_GROUPS_DESCRIPTION = (
+    'IAM group UUIDs that servers registered with the token join. A non-admin must '
+    'name at least one group they may assign: list_iam_groups gives the ids, in '
+    'rows whose `permissions.update` is true; read every page before deciding '
+    'that none or only one qualifies. At least one named group must also let them '
+    'reach the new servers; on `registration_token_no_access_path`, ask the user '
+    'for a group that meets both conditions. If list_iam_groups is refused with '
+    '`api_token_scope_missing`, ask the user for the group UUID. Without a group, '
+    'which only an admin may choose, those servers are reachable by admins only.'
+)
 
 # Mirrors Note.content max_length; a longer body is a guaranteed 400.
 NOTE_CONTENT_MAX_LENGTH = 512
@@ -50,10 +69,16 @@ _NOTE_CONTENT_DESCRIPTION = f'At most {NOTE_CONTENT_MAX_LENGTH} characters.'
 
 @mcp_tool_handler(
     description=(
-        'List all servers in a workspace. Returns server names, UUIDs, status, OS, and connection info. '
+        'List servers in a workspace. Returns names, UUIDs, status, OS, connection info '
+        'and tags as a key-value map ({} if untagged). '
+        'Pass tags=["env:prod", "cloud:region:us1"] to require both conditions. '
+        'The tool sends one comma-separated parameter, tag=env:prod,cloud:region:us1. '
+        'Matching the key cloud:region with value us1 requires a server that supports colons in filter keys. '
+        'It also matches the key cloud with value region:us1. Older servers split at the first colon '
+        'and match only the latter. Check the returned tags for the exact key. '
         'Use this to discover available servers and obtain server IDs required by other tools. '
         'Results are paginated: compare the response `count` against the number of `results` '
-        'and follow the `next` page number to see every server. '
+        'and follow the `next` page number with the same filters to see every match. '
         'Related: get_server (single server details), get_server_overview (full system info).'
     ),
     annotations=READ_ONLY,
@@ -67,6 +92,7 @@ async def list_servers(
     region: str = '',
     page: int | None = None,
     page_size: Annotated[int | None, Field(description=_PAGE_SIZE_DESCRIPTION)] = None,
+    tags: Annotated[list[str] | None, Field(description=_TAGS_DESCRIPTION)] = None,
     **kwargs: str,
 ) -> ToolResponse:
     """Get list of servers.
@@ -76,6 +102,7 @@ async def list_servers(
         region: Region (ap1, us1). Auto-detected if not provided
         page: Page number for pagination (optional)
         page_size: Number of results per page, up to 100 (optional)
+        tags: Require every key:value condition on each page (optional)
 
     Returns:
         Server list response
@@ -84,6 +111,19 @@ async def list_servers(
     token = kwargs.get('token')
 
     params = build_list_params(page=page, page_size=page_size)
+    if tags is not None:
+        if not tags:
+            return format_validation_error('tags', tags, _TAGS_DESCRIPTION)
+        for condition in tags:
+            key, separator, value = condition.partition(':')
+            if (
+                not key.strip()
+                or not separator
+                or ',' in condition
+                or value.endswith(':')
+            ):
+                return format_validation_error('tags', condition, _TAGS_DESCRIPTION)
+        params['tag'] = ','.join(tags)
 
     return await http_call_response(
         http_client.get,
@@ -99,6 +139,8 @@ async def list_servers(
 @mcp_tool_handler(
     description=(
         'Get detailed information about a specific server by its UUID. Returns hostname, IP address, OS, agent version, and online status. '
+        'Read tags as a key-value map ({} if untagged). Keys may contain colons. '
+        'Use list_servers with tags=["env:prod"] to filter by tag. '
         "Carries `offline_alert_enabled`, the server's own offline-alert toggle (see update_server). "
         'Use this when you need full details about a single server rather than the summary list. '
         'Related: list_servers (find server UUID first), get_server_overview (includes hardware and OS details).'
@@ -196,13 +238,22 @@ async def get_collection_profile(
     description=(
         'List documentation notes attached to a server. Returns note content, author, and timestamps. '
         'Use this to review existing server documentation or operational records. '
+        'Results are paginated: compare the response `count` against the number of `results` '
+        'and follow the `next` page number to see every note. '
         'Related: create_server_note (add new notes).'
     ),
     annotations=READ_ONLY,
     meta={'anthropic/searchHint': 'server notes documentation'},
 )
 async def list_server_notes(
-    server_id: ServerId, workspace: str, region: str = '', **kwargs: str
+    server_id: ServerId,
+    workspace: str,
+    region: str = '',
+    page: Annotated[
+        int | None, Field(strict=True, description=PAGE_DESCRIPTION)
+    ] = None,
+    page_size: Annotated[int | None, Field(description=PAGE_SIZE_DESCRIPTION)] = None,
+    **kwargs: str,
 ) -> ToolResponse:
     """Get list of notes for a specific server.
 
@@ -217,13 +268,15 @@ async def list_server_notes(
     # Get token (injected by decorator)
     token = kwargs.get('token')
 
-    # Make async call to server notes endpoint with server filter
+    params = build_list_params(page=page, page_size=page_size, server=server_id)
+
     return await http_call_response(
         http_client.get,
         region=region,
         workspace=workspace,
-        endpoint=f'/api/servers/notes/?server={server_id}',
+        endpoint='/api/servers/notes/',
         token=token,
+        params=params,
         default_message='Failed to list server notes',
         server_id=server_id,
     )
@@ -648,7 +701,7 @@ async def star_server(
 @mcp_tool_handler(
     description=(
         'List Alpamon registration tokens issued in this workspace—credentials '
-        'embedded in the install script to authenticate a host on first run. '
+        'the install script uses to authenticate a host on first run. '
         'Returns token IDs, names, and creation metadata. Use before issuing new '
         'tokens or rotating compromised ones. '
         'Related: create_registration_token, delete_registration_token, get_registration_guide.'
@@ -692,10 +745,13 @@ async def list_registration_tokens(
 @mcp_tool_handler(
     description=(
         'Mint a new Alpamon registration token for installing the agent on a new '
-        'host. The returned token is embedded in the install script '
-        '(get_registration_guide). Name the token per cohort/batch '
-        '(e.g., `prod-web-2026-q2`) for clean rotation later. '
-        'Related: list_registration_tokens, delete_registration_token, get_registration_guide.'
+        'host. The response is the only place its `key` appears: save it, because '
+        'the `register_command` from get_registration_guide carries '
+        '`<REGISTRATION_TOKEN>` in its place. Name the token per cohort/batch '
+        '(e.g., `prod-web-2026-q2`) for clean rotation later. `allowed_groups` '
+        'decides who can reach the new servers: when several groups qualify, ask '
+        'the user which one instead of picking. '
+        'Related: list_iam_groups (find group IDs), list_registration_tokens, delete_registration_token, get_registration_guide.'
     ),
     annotations=ADDITIVE,
     meta={
@@ -706,13 +762,24 @@ async def create_registration_token(
     workspace: str,
     name: str,
     description: str | None = None,
+    allowed_groups: Annotated[
+        list[str] | None, Field(description=_ALLOWED_GROUPS_DESCRIPTION)
+    ] = None,
     region: str = '',
     **kwargs: str,
 ) -> ToolResponse:
     """Create a server registration token."""
     token = kwargs.get('token')
 
-    data: dict[str, object] = {'name': name, **exclude_none(description=description)}
+    for group_id in allowed_groups or []:
+        err = uuid_field_error('allowed_groups', group_id)
+        if err:
+            return err
+
+    data: dict[str, object] = {
+        'name': name,
+        **exclude_none(description=description, allowed_groups=allowed_groups),
+    }
 
     return await http_call_response(
         http_client.post,
@@ -760,7 +827,9 @@ async def delete_registration_token(
     description=(
         'Get the platform-specific Alpamon install script for a registration token. '
         'Returns the exact shell commands an Operator runs on the target host to '
-        "bring it under Alpacon's control plane. "
+        "bring it under Alpacon's control plane. `register_command` carries "
+        '`<REGISTRATION_TOKEN>`, never the key: replace it with the `key` that '
+        'create_registration_token returned. '
         'Related: list_registration_tokens (get token ID), create_registration_token.'
     ),
     annotations=READ_ONLY,
@@ -791,7 +860,7 @@ async def get_registration_guide(
 
     data: dict[str, object] = {
         'platform': platform,
-        'token': token_id,
+        'registration_token': token_id,
         **exclude_none(server_name=server_name),
     }
 

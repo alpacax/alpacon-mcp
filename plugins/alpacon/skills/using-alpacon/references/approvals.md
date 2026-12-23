@@ -2,15 +2,16 @@
 
 ## Who decides
 
-A person decides every access approval: Work Sessions and changes to them, held commands, sudo, and sudo policy requests. They decide in the Alpacon web console or in Slack. No MCP tool approves or rejects these, and a `pending_approval` result carries `approvable_by_agent: false`. Tell the person what waits and where, then follow the result's `next_action`.
+A person decides every access approval: Work Sessions and changes to them, held commands, sudo, and sudo policy requests. They decide in the Alpacon web console or in Slack. No MCP tool approves or rejects these, and a `pending_approval` result carries `approvable_by_agent: false`. Tell the person what waits and where—or, for a session whose `admission_state` is `risk_band_pending`, that the server is rating its risk and has asked no approver yet—then follow the result's `next_action`.
 
 ## Next step by `category`
 
 The `category` on a `pending_approval` result says what is waiting, and the right next step differs:
 
-- `WORK_SESSION_PENDING`: the session is not active yet. Poll `work_session_get` until `data.status` is `active`, then go on. Do not open another session. See [work-sessions.md](work-sessions.md).
+- `WORK_SESSION_PENDING`: the session is not active yet; `admission_state`, when the server reports it, says what it waits for. Poll `work_session_get` until `data.status` is `active`, then go on. Do not open another session. See [work-sessions.md](work-sessions.md).
 - `WORK_SESSION_MOD_PENDING`: a modification request from `work_session_update` waits. The session keeps its old settings meanwhile. Poll `work_session_get` until `pending_modification_request` clears, then check that the servers and scopes you asked for are there before relying on them. Do not send the update again, even when `next_action` says to retry.
 - `WORK_SESSION_EXTENSION_PENDING`: a `work_session_extend` waits. The session keeps its old `expires_at`. Poll `work_session_get` until `expires_at` changes; do not send the extension again, which files a second request. A rejected extension leaves `expires_at` as it was, so if it stays unchanged, ask the person whether the extension was decided.
+- `ACL_CHANGE_PENDING`: give the `approval_request_id` and `review_url`, if present, to a person to decide in the Alpacon web console. The old rule stays in force while an edit waits and if it is rejected. After approval, check the ACL list tool named in `next_action`. Do not resend the change.
 - `COMMAND_AWAITING_APPROVAL`: the command is held, and it runs on its own once approved. Keep its `command_id` and read the result with `check_command_status`. Do not run the command again, through `execute_command` or `execute_file`: a second submission needs its own approval and may run the command twice. When the result also carries `approval_lane: "assignee"`, the person you work for confirms it themselves in the Alpacon web console: tell them so, and do not wait for an approver or point them to Slack.
 - `SUDO_POLICY_REQUEST_PENDING`: a `request_sudo_policy` request waits for an admin. Once it is approved, rerun the sudo command. Do not file the request again, which only creates a duplicate.
 - `APPROVAL_DECISION_HUMAN_ONLY`: `explain_approval_decision` returns this. It is a fixed explanation, not a live request; there is nothing to wait for.
@@ -31,11 +32,11 @@ Do not prefix a command with `sudo` unless it needs root and the Work Session ha
 Categories inside `sudo_denial`:
 
 - `SUDO_APPROVAL_REQUIRED`: an approval request was created. Rerun after a reviewer approves it, following `wait_hint` when `held` is present.
-- `SUDO_INTENT_DEVIATION`: the command was judged off-purpose for the session, and a request was created. Wait for the reviewer. If the session description understated the work it was always meant to cover, you may restate that purpose in prose with `work_session_update(description=...)`; never put command text there. The change itself is queued for approval, even for an admin or group manager, unless the workspace uses advisory execution control, so a reworded purpose is not a way around the reviewer.
+- `SUDO_INTENT_DEVIATION`: the command was judged off-purpose for the session, and a request was created. Wait for the reviewer. If the session description understated the work it was always meant to cover, you may restate that purpose in prose with `work_session_update(session_id, workspace, description=...)`; never put command text there. The change itself is queued for approval, even for an admin or group manager, unless the workspace uses advisory execution control, so a reworded purpose is not a way around the reviewer.
 - `SUDO_PRESENCE_REQUIRED`: a person must complete a fresh MFA check. Rerun after they do.
 - `SUDO_NO_WORKSESSION_POLICY`: no session-authorized sudo policy on the session covers this command. A person must set `session_authorized` on a Work Session sudo policy in the web console. `request_sudo_policy` cannot ask for a session-authorized policy, so it does not unblock this command. Rerun once the policy is live.
 - `SUDO_POLICY_MFA_REQUIRED`: a policy covers the command but cannot be used without a person present. A person must change the policy in the web console; nothing is waiting until they do.
-- `WORK_SESSION_SCOPE_NOT_ALLOWED`: the session lacks the `sudo` scope. Add it with `work_session_update(scopes=[...])`, keeping the existing scopes; the addition is queued for approval, even for an admin, unless the workspace uses advisory execution control.
+- `WORK_SESSION_SCOPE_NOT_ALLOWED`: the session lacks the `sudo` scope. Add it with `work_session_update(session_id, workspace, scopes=[...])`, keeping the existing scopes; the addition is queued for approval, even for an admin, unless the workspace uses advisory execution control.
 
 Hard denials (`sudo_hint` only) include `SUDO_RISK_DENIED`, `SUDO_COMMAND_NOT_AUTHORIZED`, `SUDO_SESSION_MISSING`, `SUDO_NO_AUTHORITY`, and `WORKSPACE_SUDO_WITH_MFA_DISABLED`.
 

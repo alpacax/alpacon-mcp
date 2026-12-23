@@ -177,7 +177,7 @@ On first use, Claude Code opens your browser to sign in. Verify with `claude mcp
 Claude Code, Codex, Copilot CLI, and Cursor can install the hosted server as a plugin instead of a bare URL. Besides the connection, the plugin carries the rules for using the tools, which a bare URL cannot:
 
 - `.mcp.json`: names `https://mcp.alpacon.io/mcp` over HTTP. The server stays hosted; nothing runs on your machine, and the first tool call opens the browser sign-in.
-- `using-alpacon` skill: teaches the agent that `server_id` is a UUID from `list_servers`, that commands run inside a Work Session, that a `pending_approval` result waits for a person (and that a held command runs on its own once approved), and that a write with `outcome_unknown: true` is checked before it is retried. Reference files it loads on demand hold the details.
+- `using-alpacon` skill: teaches the agent that `server_id` is a UUID from `list_servers`, that commands run inside a Work Session, that a `pending_approval` result waits for a person, or for the server to rate a new session's risk (and that a held command runs on its own once approved), and that a write with `outcome_unknown: true` is checked before it is retried. Reference files it loads on demand hold the details.
 - Vulnerability skills: `vuln-diagnose` reads the installed version on each server and reports it `affected`, `not_affected`, or `unknown`; `vuln-remediate` runs one reviewed recipe with `execute_file`, one server at a time, and stops at the first run that does not reach the fixed version; `vuln-verify` checks the fixed version is installed and lists services and kernels still running old code. `vuln-patch` chains the three; a request that names no CVE takes its pending security updates path on Debian and Ubuntu, which lists the security updates a server has pending, kept-back kernel updates and held packages included, and applies only the ones the person chooses. `vuln-mitigate` is for servers that cannot be patched yet: it writes one config-tested PHP-FPM drop-in from the vendor advisory, one server at a time, and lists the services that must reload for it to apply; the vulnerability stays present. None of them runs a restart or reboot itself; a package's own upgrade script may still restart its service.
 - Exposure skill: `exposure-check` reads, as an ordinary account, the TCP listeners bound beyond loopback, the Docker daemon's TCP hosts and socket mode, and the endpoints the person lists, and reports each server `exposed`, `not_exposed`, or `unknown`; presets cover the Docker API and MinIO. A factory default login runs only after its own agreement, because the attempt lands in the service's access log; its credential goes in the command's `env`, never in the command text. It changes no configuration, though a WebSocket probe the service accepts can start a session there, and a socket bound to every interface is reported as what the host listens on, not as proof of internet reachability.
 - Compromise log skill: `compromise-log-check` searches the log files on each server, rotated and compressed copies included, for the request pattern a vendor advisory, or another source the person names, publishes, as an ordinary account, and reports each server `matched`, `not_matched`, or `unknown`. A log it cannot read, or one that does not reach back to the start date, is `unknown`, never `not_matched`. What comes back is each file's status, change time and counts, what precedes the request on its first and last request lines, and the first matching lines, cut off after the status and without query strings; a match is the advisory's pattern, not proof of compromise. The search runs with `execute_file`, which leaves one script in the account's directory on each server.
@@ -492,13 +492,17 @@ Personal API tokens and OAuth/browser callers use an active, approved Work Sessi
 - **list_server_acls** / **create_server_acl** / **update_server_acl** / **delete_server_acl** / **bulk_server_acl**: Which servers a token may reach
 - **list_file_acls** / **create_file_acl** / **update_file_acl** / **delete_file_acl**: Which paths a token may transfer
 
+When Alpacon queues a service token's ACL change, the tool returns `pending_approval` with `category: "ACL_CHANGE_PENDING"`. Give the `approval_request_id` and `review_url`, if present, to a person to decide in the Alpacon web console. The old rule stays in force while an edit waits. Removals apply immediately. After approval, check the matching list tool. Do not send the change again.
+
 ### 📜 Command pre-approval ledger
 - **get_ledger_capability**: Whether the workspace uses the ledger, and whether you are a Command ACL admin of it
-- **list_ledger_entries** / **issue_ledger_entries**: Pre-approved commands a token may run without a human approval
-- **revoke_ledger_entry** / **revoke_ledger_entries** / **disable_ledger_entry** / **enable_ledger_entry**: Withdraw or pause an entry
-- **list_ledger_admins** / **grant_ledger_admin** / **revoke_ledger_admin**: Who may change the ledger
+- **list_ledger_entries**: Pre-approved commands a token may run without a human approval
+- **revoke_ledger_entry** / **revoke_ledger_entries** / **disable_ledger_entry**: Withdraw or pause an entry
+- **list_ledger_admins** / **revoke_ledger_admin**: List or remove Command ACL admins
 
 These are served over stdio, and in remote mode once the operator enables them, and need a separate browser sign-in on first use; see `docs/api-reference.md`.
+
+For a service token, ask a Command ACL admin with a recent MFA sign-in to add or re-enable a command under Pre-approved commands on the token's page in the web console. Give them the exact command pattern, service token, servers, and system account. To revoke an older personal API token entry, use `revoke_ledger_entry` with its ledger entry ID. A person with permission to grant the role does so in Workspace settings → Command ACL after a recent MFA sign-in.
 
 ### 🔑 MFA
 - **show_mfa**: Show the user an Authenticate button for a fresh MFA check, in a client that renders MCP Apps
@@ -547,7 +551,7 @@ These tools need a JWT/OAuth session (hosted server), a browser session, or a lo
 - **list_iam_users**: List workspace IAM users with pagination
 - **get_iam_user**: Get detailed user information
 - **create_iam_user**: Create a new IAM user
-- **update_iam_user**: Update a user's email, name, or active status
+- **update_iam_user**: Update a user's email, name, or active status. Alpacon 2.48.0 or later needs the web console to reactivate a user; MCP credentials and personal API tokens receive HTTP 403
 - **delete_iam_user**: Remove a user from the workspace. Alpacon 2.50.0 requires a signed-in session for deletion, with or without `archive_home`. MCP credentials and personal API tokens receive HTTP 403. Sign in to the Alpacon web console to delete the user. Alpacon 2.50.0 with Alpamon 2.9.2 or later keeps the home directory by default. An authorized deletion can request an archive on Debian- and RHEL-family Linux with `openat2`. Older servers or agents may archive homes by default.
 - **invite_workspace_user**: Send an email invitation to join the workspace
 
