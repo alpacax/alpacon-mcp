@@ -17,7 +17,7 @@ Send any script, heredoc, or `bash /path/to/file` line through `execute_file`, n
 
 ### Multi-step work inside a container
 
-`execute_file` runs a verified file on the host; it cannot attach its content as stdin to a separate command. Keep the container command and the complete embedded program in one reviewed shell script. For example, use this as `content` with `path="/tmp/container-work.sh"`, `interpreter="/bin/bash"`, `write_file=true`, `args=["--dry-run"]`, and `reuse_days=7`. Replace `POD` and `CONTAINER` and implement the operation before submission; this example only prints the mode.
+`execute_file` runs a verified file on the host; it cannot attach its content as stdin to a separate command. Keep the container command and the complete embedded program in one reviewed shell script. For example, use this as `content` with an absolute `path` in the run account's home directory (`"/root/container-work.sh"` only when it runs as root, `"/home/<account>/container-work.sh"` otherwise, never `/tmp` or `/var/tmp`), `interpreter="/bin/bash"`, `write_file=true`, `args=["--dry-run"]`, and `reuse_days=7`. Replace `POD` and `CONTAINER` and implement the operation before submission; this example only prints the mode.
 
 ```bash
 #!/bin/bash
