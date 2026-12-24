@@ -172,13 +172,14 @@ _NEWEST_GRANT_NOTE = (
     'approved can stop on another.'
 )
 
-#: The sudo_grant_reason of an expired grant whose request was cancelled.
+#: The sudo_grant_reason of an expired grant whose request was cancelled, by a
+#: person or by a stricter retry that replaced it.
 _CANCELLED = 'approval_cancelled'
 
 _CANCELLED_GRANT_HINT = (
-    'The approval request is no longer pending, since the requester cancelled '
-    'it, so no one can decide it. Do not wait; ask the user whether to '
-    're-submit the command, which may request a new approval.'
+    'The approval request is no longer pending, since it was cancelled or a '
+    'newer request replaced it, so no one can decide it. Do not wait; ask the '
+    'user whether to re-submit the command, which may request a new approval.'
 )
 
 _UNBOUND_GRANT_HINT = (
