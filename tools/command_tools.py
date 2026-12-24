@@ -30,7 +30,7 @@ from tools.command.submission import (
     _submit_file_execution,
 )
 from tools.command.sudo_denial import _attach_sudo_denial
-from utils.command_rejection import attach_rejection
+from utils.command_rejection import attach_rejection, refused_for_secret
 from utils.common import (
     FILE_EXEC_INLINE_CREDENTIAL_HINT,
     FILE_EXEC_REFUSAL_HINTS,
@@ -502,6 +502,17 @@ async def execute_file(
         response['message'] = response['message'].replace(
             INLINE_CREDENTIAL_HINT, FILE_EXEC_INLINE_CREDENTIAL_HINT
         )
+    if write_file and (
+        response.get('error_code') == 'command_inline_credential'
+        or refused_for_secret(response.get('details'))
+    ):
+        advice = (
+            f'The copy this call wrote is still at {path} on the host. If the script '
+            'holds the secret, pass the corrected content with overwrite=true to '
+            'replace that copy, or delete it.'
+        )
+        next_action = response.get('next_action')  # set when the session is paused
+        response['next_action'] = f'{next_action} {advice}' if next_action else advice
     response['file'] = file_echo
     return response
 
