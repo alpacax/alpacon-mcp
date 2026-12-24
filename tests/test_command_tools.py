@@ -1477,15 +1477,140 @@ class TestRejectionCause:
     @pytest.mark.asyncio
     async def test_an_unknown_cause_falls_back_to_its_gate(self, mock_token_manager):
         result = await self._run(
-            _rejected_row(rejection_cause='risk_new_reason', rejection_gate='risk')
+            _rejected_row(
+                rejection_cause='acl_new_reason', rejection_gate='command_acl'
+            )
         )
 
-        assert result['rejection_cause'] == 'risk_new_reason'
-        assert result['rejection_hint'].startswith(REFUSAL_GATE_HINT['risk'])
+        assert result['rejection_cause'] == 'acl_new_reason'
+        assert result['rejection_hint'].startswith(REFUSAL_GATE_HINT['command_acl'])
         assert (
             'Resubmitting the same command gets the same answer'
             in (result['rejection_hint'])
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('tool', ['execute_command', 'list_commands'])
+    @pytest.mark.parametrize(
+        ('fields', 'refused_by'),
+        [
+            (
+                {
+                    'rejection_cause': 'risk_denied',
+                    'rejection_gate': 'risk',
+                    'result': 'Command rejected by AI verification',
+                },
+                'The risk assessor refused this command.',
+            ),
+            (
+                {
+                    'rejection_cause': 'risk_denied',
+                    'rejection_gate': 'risk',
+                    'denial_code': 'command_secret_exposed',
+                    'result': 'This command carries a secret in plain text.',
+                },
+                'The risk assessor refused this command.',
+            ),
+            (
+                {
+                    'rejection_cause': 'risk_denied',
+                    'rejection_gate': 'risk',
+                    'result': 'It would write in a read-only session.',
+                },
+                'The risk assessor refused this command.',
+            ),
+            (
+                {'rejection_cause': 'a_new_cause', 'rejection_gate': 'risk'},
+                'The risk assessor refused this command.',
+            ),
+            (
+                {'rejection_cause': 'a_new_cause', 'rejection_gate': 'approval'},
+                'The approval step refused this command.',
+            ),
+            (
+                {'rejection_cause': 'a_new_cause', 'rejection_gate': 'presence'},
+                'This command needed a recent MFA step-up by a human.',
+            ),
+        ],
+        ids=[
+            'risk',
+            'secret exposed',
+            'read-only write',
+            'new risk cause',
+            'new approval cause',
+            'new presence cause',
+        ],
+    )
+    async def test_a_rejected_command_waits_for_nobody(
+        self, tool, fields, refused_by, mock_http_client, mock_token_manager
+    ):
+        row = _rejected_row(**fields)
+        if tool == 'execute_command':
+            result = await self._run(row)
+            assert result['message'].endswith(result['rejection_hint'])
+        else:
+            mock_http_client.get.return_value = {'count': 1, 'results': [row]}
+            listed = await list_commands(workspace='testworkspace', region='ap1')
+            (result,) = listed['data']['results']
+
+        assert result['rejection_hint'] == (
+            f'{refused_by} Tell the user. The command did not run, and no decision is '
+            'pending. Its `result`, which check_command_status also returns, says '
+            'why. Resubmitting the same command gets the same answer.'
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('gate', [None, *REFUSAL_GATE_HINT, 'other'])
+    @pytest.mark.parametrize(
+        'cause',
+        [
+            None,
+            'command_acl_denied',
+            'command_acl_unavailable',
+            'risk_denied',
+            'risk_unavailable',
+            'approval_policy_denied',
+            'approval_rejected',
+            'approval_expired',
+            'approval_cancelled',
+            'work_session_terminated',
+            'account_bound_to_other_person',
+            'unsigned_file',
+            'signature_invalid',
+            'a_new_cause',
+        ],
+    )
+    async def test_no_rejection_promises_a_decision(
+        self, cause, gate, mock_token_manager
+    ):
+        result = await self._run(
+            _rejected_row(rejection_cause=cause, rejection_gate=gate)
+        )
+
+        text = json.dumps(result).lower()
+        assert 'reviewer' not in text
+        assert 'wait for' not in text
+        assert 'another member' not in text
+
+    @pytest.mark.asyncio
+    async def test_a_held_command_still_waits_for_its_decision(
+        self, mock_token_manager
+    ):
+        result = await self._run(
+            {
+                'id': 'cmd-r1',
+                'status': 'awaiting_approval',
+                'handled_at': None,
+                'rejection_cause': None,
+                'rejection_gate': None,
+            }
+        )
+
+        assert result['status'] == 'pending_approval'
+        assert result['requires_human_approval'] is True
+        assert 'Wait for approval' in result['next_action']
+        assert 'rejection_hint' not in result
+        assert 'no decision is pending' not in json.dumps(result)
 
     @pytest.mark.asyncio
     async def test_an_unknown_cause_and_gate_gets_the_generic_hint(
@@ -1495,7 +1620,10 @@ class TestRejectionCause:
             _rejected_row(rejection_cause='brand_new', rejection_gate='brand_new_gate')
         )
 
-        assert 'A gate refused this command before it ran' in result['rejection_hint']
+        assert (
+            'A gate refused this command. The command did not run'
+            in result['rejection_hint']
+        )
 
     @pytest.mark.asyncio
     async def test_a_denied_command_without_a_cause_keeps_todays_error(
@@ -1534,7 +1662,8 @@ class TestRejectionCause:
         result = await self._run(_rejected_row(rejection_cause=cause))
 
         assert (
-            'A gate refused this command before it ran' not in result['rejection_hint']
+            'A gate refused this command. The command did not run'
+            not in result['rejection_hint']
         )
         assert 'retry' not in result['rejection_hint'].lower()
 
@@ -1598,7 +1727,8 @@ _PARSER_HINT = (
     'allows by name. The unchanged line gets the same answer.'
 )
 _ACL_HINT = (
-    f'{REFUSAL_GATE_HINT["command_acl"]} '
+    f'{REFUSAL_GATE_HINT["command_acl"]} The command did not run, and no decision is '
+    'pending. Its `result`, which check_command_status also returns, says why. '
     'Resubmitting the same command gets the same answer.'
 )
 
@@ -1691,6 +1821,34 @@ class TestParserRefusal:
         (entry,) = result['data']['results']
         assert 'rejection_hint' not in entry
         assert 'rejection_cause' not in entry
+
+
+class TestUnmaskableCredentialRefusal:
+    """No approval overrides this refusal, so no text sends the user to a reviewer."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('status', ['rejected', 'denied'])
+    async def test_says_no_approval_allows_it(self, status, mock_token_manager):
+        reason = 'Pass it through an environment variable or a file instead.'
+        row = _rejected_row(
+            rejection_cause='risk_denied',
+            rejection_gate='risk',
+            denial_code='command_credential_unmaskable',
+            result=reason,
+            status=status,
+        )
+
+        result = await TestParserRefusal._run(row)
+
+        hint = (
+            'The command did not run: it holds a credential that Alpacon cannot '
+            "safely hide, and no approval can allow it as written. The row's "
+            '`result` says what to change before you send it again.'
+        )
+        assert result['status'] == 'error'
+        assert result['rejection_hint'] == hint
+        assert result['message'] == f'Command failed with status: {status}. {hint}'
+        assert result['details']['result'] == reason
 
 
 class TestRefusedRowWithHandledAt:
@@ -2499,3 +2657,28 @@ class TestAssigneeLane:
         assert result['rejection_cause'] == 'approval_rule_changed'
         assert result['rejection_hint'] == expected
         assert result['message'] == f'Command failed with status: rejected. {expected}'
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('lane', ['assignee', 'single_approver', None])
+    async def test_a_held_command_carries_the_server_hint(
+        self, lane, mock_http_client, mock_token_manager
+    ):
+        fields = {} if lane is None else {'approval_lane': lane}
+        hint = 'Run the command on its own line first.'
+
+        for read in (self._execute, self._check):
+            plain = await read(self._held(**fields))
+            hinted = await read(self._held(**fields, hint=hint))
+
+            assert 'hint' not in plain
+            assert hinted == {**plain, 'hint': hint}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('lane', ['assignee', None])
+    @pytest.mark.parametrize('hint', [None, '', '  ', ['Run it first.'], 7])
+    async def test_a_missing_or_malformed_hint_changes_nothing(
+        self, hint, lane, mock_http_client, mock_token_manager
+    ):
+        plain = await self._execute(self._held(approval_lane=lane))
+
+        assert await self._execute(self._held(approval_lane=lane, hint=hint)) == plain

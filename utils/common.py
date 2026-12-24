@@ -493,8 +493,7 @@ REFUSAL_GATE_HINT: dict[str, str] = {
         'yourself; wait for the human to do it.'
     ),
     'risk': (
-        'The risk assessor refused this. Tell the user; a human reviewer decides '
-        'whether it may run.'
+        'The risk assessor refused this, and no decision is pending. Tell the user.'
     ),
     'sudo': (
         'The sudo policy refused this. A human must change the Work Session sudo '

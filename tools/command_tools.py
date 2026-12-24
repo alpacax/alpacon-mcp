@@ -34,7 +34,7 @@ from tools.command.submission import (
     _submit_file_execution,
 )
 from tools.command.sudo_denial import _attach_sudo_denial
-from utils.command_rejection import attach_rejection
+from utils.command_rejection import attach_rejection, refused_for_secret
 from utils.common import (
     FILE_EXEC_INLINE_CREDENTIAL_HINT,
     FILE_EXEC_REFUSAL_HINTS,
@@ -519,6 +519,17 @@ async def execute_file(
         response['message'] = response['message'].replace(
             INLINE_CREDENTIAL_HINT, FILE_EXEC_INLINE_CREDENTIAL_HINT
         )
+    if write_file and (
+        response.get('error_code') == 'command_inline_credential'
+        or refused_for_secret(response.get('details'))
+    ):
+        advice = (
+            f'The copy this call wrote is still at {path} on the host. If the script '
+            'holds the secret, pass the corrected content with overwrite=true to '
+            'replace that copy, or delete it.'
+        )
+        next_action = response.get('next_action')  # set when the session is paused
+        response['next_action'] = f'{next_action} {advice}' if next_action else advice
     response['file'] = file_echo
     return response
 
@@ -593,7 +604,7 @@ async def state_command_purpose(
 
 
 @mcp_tool_handler(
-    description="Read one command's current state and result by command_id, in a single call that never waits. Returns the result once the command has finished, or the same status results execute_command gives: pending_approval while a human must approve it, purpose_required while the gate asks what it is for, an error when it was refused, and otherwise a success whose message says it has not finished, with a next_action to check again. A stuck status means the agent has not reported for over 10 minutes; the command may still finish, so it is not a failure. When to use: after execute_command with wait=false, after an execute_command call that timed out, for a command id from an execute_command_multi_server result, or to follow a command held for approval or a sudo_denial whose held names an open approval, until data.sudo_grant_status settles; once the grant settles, moves to another submission or its request is cancelled, the sudo_denial's next_action says whether to re-submit. This only reads: it does not resubmit, cancel or approve anything, and a resubmission runs the command again. Related: execute_command (submit; wait=false returns the id at once), execute_command_multi_server (each accepted server entry carries command_id), list_commands (browse history when no id is known), state_command_purpose (answer a purpose demand).",
+    description="Read one command's current state and result by command_id, in a single call that never waits. Returns the result once the command has finished, or the same status results execute_command gives: pending_approval while a human must approve it, purpose_required while the gate asks what it is for, an error when it was refused, and otherwise a success whose message says it has not finished, with a next_action to check again. A stuck status means the agent has not reported a result in time; the command may still finish, so it is not a failure. When to use: after execute_command with wait=false, after an execute_command call that timed out, for a command id from an execute_command_multi_server result, or to follow a command held for approval or a sudo_denial whose held names an open approval, until data.sudo_grant_status settles; once the grant settles, moves to another submission or its request is cancelled, the sudo_denial's next_action says whether to re-submit. This only reads: it does not resubmit, cancel or approve anything, and a resubmission runs the command again. Related: execute_command (submit; wait=false returns the id at once), execute_command_multi_server (each accepted server entry carries command_id), list_commands (browse history when no id is known), state_command_purpose (answer a purpose demand).",
     annotations=READ_ONLY,
     meta={
         'anthropic/searchHint': 'command status result check poll command_id detached'

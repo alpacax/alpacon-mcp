@@ -354,6 +354,12 @@ async def _settled_response(
     return response
 
 
+def _attach_wait_hint(response: ToolResponse, result: _CommandRecord) -> None:
+    """Pass on the server's advice for a held command; an older server sends none."""
+    if isinstance(hint := result.get('hint'), str) and hint.strip():
+        response['hint'] = hint
+
+
 def _settled_row_response(
     result: _CommandRecord,
     *,
@@ -459,6 +465,7 @@ def _settled_row_response(
                 # Set after the builder, whose category default it replaces.
                 response['next_action'] = _ASSIGNEE_CONFIRMATION_NEXT_ACTION
                 response['approval_lane'] = 'assignee'
+                _attach_wait_hint(response, result)
                 # The file-lane hint speaks of approvers, so it is left off.
                 return remember_console_link(response, result)
             else:
@@ -475,6 +482,7 @@ def _settled_row_response(
                     workspace=workspace,
                     **echo,
                 )
+            _attach_wait_hint(response, result)
             _attach_file_execution_suggestion(
                 response,
                 result,
@@ -681,9 +689,9 @@ async def _command_status_response(
     status = result.get('status')
     if status == 'stuck':
         message = (
-            'The agent has not reported this command for over 10 minutes; it may '
-            f'still finish. Check again later. {DO_NOT_RESUBMIT}: a resubmission '
-            'runs it again.'
+            'The agent has not reported a result in time; the command may still '
+            f'finish. Check again later. {DO_NOT_RESUBMIT}: a resubmission runs it '
+            'again.'
         )
     elif isinstance(status, str) and status in _COMMAND_IN_PROGRESS:
         message = f'Command still {status}; check again shortly.'
