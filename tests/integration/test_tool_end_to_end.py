@@ -307,6 +307,14 @@ class TestIAMToolsEndToEnd:
                 'This action requires a signed-in session. Use the Alpacon web console.'
             )
 
+    async def test_update_iam_user_describes_console_only_reactivation(self):
+        tools = {tool.name: tool for tool in await mcp.list_tools()}
+        description = tools['update_iam_user'].description
+        assert description is not None
+        assert 'Alpacon 2.48.0 or later needs the web console' in description
+        assert 'is_active=true' in description
+        assert 'HTTP 403' in description
+
     async def test_delete_iam_user_describes_host_archive_limits(self):
         tools = {tool.name: tool for tool in await mcp.list_tools()}
         description = tools['delete_iam_user'].description

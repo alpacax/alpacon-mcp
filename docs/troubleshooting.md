@@ -284,6 +284,7 @@ print(result)
 **Common API issues:**
 - **401 Unauthorized**: Invalid or expired token
 - **403 Forbidden**: Token lacks required permissions
+- **403 with `error_code` `agent_blocked` or `workspace_agents_blocked`**: A person blocked this AI agent, or every AI agent in the workspace. Stop and tell the person you are working for; retrying will not succeed
 - **404 Not Found**: Server ID doesn't exist or incorrect endpoint
 - **500 Internal Error**: Alpacon API server issue
 

@@ -5,7 +5,7 @@ import json
 import os
 import platform
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from typing import Literal, NamedTuple, TypeGuard, assert_never, get_args
@@ -446,6 +446,15 @@ _ERROR_CODE_HINT: dict[str, str] = {
     'work_session_extension_reason_required': WORK_SESSION_EXTENSION_REASON_REQUIRED_HINT,
 }
 
+#: A 403 with either code: a person blocked this AI agent, or every AI agent in the
+#: workspace. Nothing this server sends clears it, so a loop that gets one ends with it.
+_AGENT_BLOCK_CODES = frozenset({'agent_blocked', 'workspace_agents_blocked'})
+
+AGENT_BLOCK_TERMINATED_MESSAGE = (
+    'Command terminated because this AI agent was blocked. Stop and tell the person '
+    'you are working for; do not retry.'
+)
+
 #: Guidance by the class of control that refused (`gate`, #242), for a refusal
 #: whose code has no entry above. Each names whom to ask or where to wait, never
 #: a tool that creates what is missing. `plan` and `rate` stay with the 402 and
@@ -490,6 +499,10 @@ REFUSAL_GATE_HINT: dict[str, str] = {
     'sudo': (
         'The sudo policy refused this. A human must change the Work Session sudo '
         'policy in the Alpacon web console; you cannot grant it yourself.'
+    ),
+    'block': (
+        'A person has blocked AI agent access. Stop and tell the person you are '
+        'working for. Retrying will not succeed.'
     ),
 }
 
@@ -950,7 +963,7 @@ def unwrap_http_result(
     code = http_error_code(result)
     outcome = (
         _refusal_outcome(body, status_code, code, id_context)
-        if rendering.read_outcome
+        if rendering.read_outcome or _is_agent_block(status_code, code)
         else {}
     )
     has_call = 'next_tool_call' in outcome
@@ -1024,6 +1037,9 @@ def unwrap_http_result(
     server_reason = False
     if has_call:
         message = rendering.typed_message or default_message
+    elif rendering.typed_message and _is_agent_block(status_code, code):
+        # The default may name a next call, and a block leaves none to make.
+        message = rendering.typed_message
     elif code in COMMAND_ENV_REFUSAL_HINTS and body is not None:
         names = body.get('refused_keys')
         if (
@@ -1196,6 +1212,9 @@ def _apply_refusal_outcome(
 
 
 def has_refusal_outcome_fields(result: Mapping[str, object]) -> bool:
+    """Whether a refusal says what happens next; a block does by its code alone."""
+    if _is_agent_block(result.get('status_code'), http_error_code(result)):
+        return True
     body = _parse_error_body(result)
     return (
         body is not None
@@ -1297,6 +1316,39 @@ def http_error_code(result: Mapping[str, object]) -> str | None:
         return None
     code = body.get('code')
     return code if isinstance(code, str) else None
+
+
+def _is_agent_block(status_code: object, code: object) -> bool:
+    return status_code == HTTPStatus.FORBIDDEN and code in _AGENT_BLOCK_CODES
+
+
+def refuses_blocked_agent(refusal: ToolErrorResponse) -> bool:
+    """Whether an `unwrap_http_result` refusal says a person blocked this AI agent."""
+    return _is_agent_block(refusal.get('status_code'), refusal.get('error_code'))
+
+
+def agent_block_refusal(
+    results: Iterable[object], **id_context: object
+) -> ToolErrorResponse | None:
+    """The first refusal in a batch that says a person blocked this AI agent.
+
+    A tool that joins several requests returns it as its own result, so a
+    client reads a block in one place."""
+    for result in results:
+        refusal = unwrap_http_result(
+            result, default_message='Request refused', **id_context
+        )
+        if refusal and refuses_blocked_agent(refusal):
+            return refusal
+    return None
+
+
+def terminated_by_agent_block(command: Mapping[str, object]) -> bool:
+    """Whether a command row ended because the AI agent that ran it was blocked."""
+    return (
+        command.get('error_phase') == 'terminated'
+        and command.get('denial_code') == 'agent_blocked'
+    )
 
 
 class UnexpectedResponseShapeError(ValueError):

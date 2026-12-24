@@ -85,6 +85,17 @@ _CAUSE_NOT_RECORDED_HINT = (
     'list_approval_requests for its approval.'
 )
 
+#: The denial_code of a rejected or denied row refused for its shell syntax. The
+#: row's `result` names the form and often what to write instead; a denied row
+#: may have none.
+_PARSER_REFUSAL_CODE = 'command_rejected_by_parser'
+
+_PARSER_REFUSAL_HINT = (
+    'This line was refused for its shell syntax. If `result` names a '
+    'replacement, rewrite the line that way, or run it as a script a rule '
+    'allows by name. The unchanged line gets the same answer.'
+)
+
 _UNKNOWN_CAUSE_HINT = (
     'A gate refused this command before it ran. Tell the user and ask a '
     f'workspace admin. {_SAME_ANSWER}'
@@ -103,12 +114,18 @@ def approver_note(record: Mapping[str, JsonValue]) -> str | None:
 
 
 def rejection_hint(record: Mapping[str, JsonValue]) -> str | None:
-    """Guidance for a rejected command row: approver's note first, then by cause,
-    then by gate, else generic.
-    None for a row that was not rejected."""
+    """Guidance for a refused command row: a shell syntax refusal first, then the
+    approver's note, then by cause, then by gate, else generic.
+    None for a row that was not refused."""
+    status = record.get('status')
+    if (
+        status in ('rejected', 'denied')
+        and record.get('denial_code') == _PARSER_REFUSAL_CODE
+    ):
+        return _PARSER_REFUSAL_HINT
     cause = record.get('rejection_cause')
     if not isinstance(cause, str) or not cause:
-        return _CAUSE_NOT_RECORDED_HINT if record.get('status') == 'rejected' else None
+        return _CAUSE_NOT_RECORDED_HINT if status == 'rejected' else None
     if approver_note(record) is not None:
         return _APPROVER_NOTE_HINT
     if hint := _REJECTION_CAUSE_HINT.get(cause):

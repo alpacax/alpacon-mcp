@@ -25,13 +25,16 @@ from tools.command.submission import (
 from tools.command.sudo_denial import _attach_sudo_denial
 from utils.command_rejection import attach_rejection
 from utils.common import (
+    AGENT_BLOCK_TERMINATED_MESSAGE,
     COMMAND_ENV_REFUSAL_HINTS,
     PAUSE_DENIAL_CODES,
     error_response,
     has_refusal_outcome_fields,
     legacy_command_poll_details,
     pending_approval_response,
+    refuses_blocked_agent,
     success_response,
+    terminated_by_agent_block,
     unwrap_http_result,
     validate_response,
 )
@@ -370,6 +373,17 @@ def _settled_row_response(
 ) -> ToolResponse | None:
     status = result.get('status', '')
 
+    if terminated_by_agent_block(result):
+        return error_response(
+            AGENT_BLOCK_TERMINATED_MESSAGE,
+            denial_code=result.get('denial_code'),
+            command_id=command_id,
+            region=region,
+            workspace=workspace,
+            details=result,
+            **echo,
+        )
+
     if (
         status in _COMMAND_REFUSED
         and isinstance(
@@ -410,7 +424,8 @@ def _settled_row_response(
 
     # handled_at is set once the agent reports the result (status then
     # becomes 'success'/'failed'); the Command API has no 'finished_at'.
-    if result.get('handled_at') is not None:
+    # The server also sets it when it rejects a command, which never ran.
+    if result.get('handled_at') is not None and status not in _COMMAND_REFUSED:
         response = success_response(
             data=result,
             command_id=command_id,
@@ -555,6 +570,8 @@ async def _poll_command_result(
                     **echo,
                 )
             ):
+                if refuses_blocked_agent(refusal):
+                    return refusal
                 if refusal['status'] == 'error' and 'next_tool_call' not in refusal:
                     hints = [
                         (
