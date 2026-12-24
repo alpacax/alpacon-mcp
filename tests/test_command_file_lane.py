@@ -11,6 +11,7 @@ from tools.command.file_lane import (
     _FILE_PHASE_HINTS,
     _file_phase_hint,
     _rerun_coordinates,
+    _script_ran_hint,
 )
 from tools.command_tools import (
     check_command_status,
@@ -783,3 +784,94 @@ class TestUseFileExecutionRefusal:
             'file_exec_unsupported_agent'
             in descriptions['execute_command_multi_server']
         )
+
+
+class TestFinishedScriptPointsAtExecuteFile:
+    """A script run on the shell lane without a hold still names execute_file."""
+
+    @pytest.mark.parametrize(
+        'command',
+        [
+            "bash -s <<'EOF'\nset -e\ndf -h\nEOF",
+            "bash -c 'set -e\nfor s in a b; do\n  systemctl is-active $s\ndone'",
+            r"bash -c \#!/bin/bash$'\n'set\ -u",
+            'echo ZGYgLWg= | base64 -d | bash',
+            'echo ZGYgLWg= | base64 --decode > /var/tmp/x.sh && bash /var/tmp/x.sh',
+        ],
+    )
+    def test_script_body_names_write_file(self, command):
+        hint = _script_ran_hint(command)
+        assert hint is not None
+        assert 'write_file=true' in hint
+        assert 'webftp' in hint
+
+    @pytest.mark.parametrize(
+        ('command', 'path'),
+        [
+            ('bash /tmp/x.sh --days 14', '/tmp/x.sh'),
+            ("cd /srv && sudo bash -x '/srv/x.sh'", '/srv/x.sh'),
+            ('chmod +x /tmp/x.sh && /tmp/x.sh', '/tmp/x.sh'),
+        ],
+    )
+    def test_script_path_names_read_from_server(self, command, path):
+        hint = _script_ran_hint(command)
+        assert hint is not None
+        assert f'path="{path}" and read_from_server=true' in hint
+
+    @pytest.mark.parametrize(
+        'command',
+        [
+            'systemctl status nginx',
+            "bash -c 'df -h | tail -1'",
+            "kubectl get secret db -o jsonpath='{.data.pw}' | base64 -d",
+            'echo LS0t | base64 -d > /etc/ssl/site.pem',
+            "psql -c 'select 1\nfrom t\nwhere x'",
+            'cat /tmp/x.sh',
+            'docker exec web bash /app/x.sh',
+        ],
+    )
+    def test_other_commands_get_no_hint(self, command):
+        assert _script_ran_hint(command) is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('extra', 'hinted'),
+        [({}, True), ({'data': 'stdin'}, False), ({'env': {'A': 'b'}}, False)],
+    )
+    async def test_execute_command_attaches_the_hint(
+        self, mock_token_manager, extra, hinted
+    ):
+        with (
+            patch('tools.command_tools._submit_command') as mock_submit,
+            patch('tools.command.results._get_command_result') as mock_poll,
+        ):
+            mock_submit.return_value = {'id': 'cmd-s1'}
+            mock_poll.return_value = {
+                'id': 'cmd-s1',
+                'status': 'success',
+                'success': True,
+                'exit_code': 0,
+                'result': 'done',
+                'handled_at': '2024-01-01T00:00:01Z',
+            }
+
+            result = await execute_command(
+                server_id=VALID_SERVER_ID,
+                command='bash /tmp/x.sh',
+                workspace='testworkspace',
+                timeout=10,
+                **extra,
+            )
+
+        assert result['status'] == 'success'
+        assert ('script_hint' in result) is hinted
+
+    @pytest.mark.asyncio
+    async def test_upload_tools_name_execute_file(self):
+        descriptions = await tool_descriptions()
+        for tool in (
+            'webftp_upload_file',
+            'webftp_upload_content',
+            'webftp_bulk_upload',
+        ):
+            assert 'execute_file' in descriptions[tool]

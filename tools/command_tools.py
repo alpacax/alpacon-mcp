@@ -5,7 +5,11 @@ from typing import Annotated
 
 from pydantic import Field, Strict
 
-from tools.command.file_lane import _attach_file_phase_hint, _attach_use_file_execution
+from tools.command.file_lane import (
+    _attach_file_phase_hint,
+    _attach_use_file_execution,
+    _script_ran_hint,
+)
 from tools.command.host_file import (
     FILE_CONTENT_MAX_BYTES,
     _read_file_from_host,
@@ -315,6 +319,16 @@ async def execute_command(
             arguments['groupname'] = groupname
         if work_session_id is not None:
             arguments['work_session_id'] = work_session_id
+    # execute_file takes neither stdin nor env, so such a run could not move.
+    if (
+        response.get('status') == 'success'
+        and wait
+        and shell == 'system'
+        and not data
+        and not env
+        and (hint := _script_ran_hint(command))
+    ):
+        response['script_hint'] = hint
     return response
 
 

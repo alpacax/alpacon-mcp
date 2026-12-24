@@ -96,6 +96,47 @@ _SCRIPT_BODY_HINT = (
     '(Commands) before you send the script. No MCP tool cancels it.'
 )
 
+#: Attached to a finished shell-lane command that carried or ran a script. The
+#: server suggests execute_file only while a command is held, so one approved
+#: without a hold would otherwise teach the caller nothing.
+_SCRIPT_BODY_RAN_HINT = (
+    'This command line carried a script. Next time, send the script with '
+    'execute_file and write_file=true, which writes it to the host and runs it '
+    'in one call.'
+)
+_SCRIPT_PATH_RAN_HINT = (
+    'This command line ran a script by its path. Next time, run it with '
+    'execute_file, path="{path}" and read_from_server=true.'
+)
+_SCRIPT_RAN_WHY = (
+    ' The reviewer can then read the script, and an approver can let an '
+    'unchanged script run again without review. The Work Session needs the '
+    'command and webftp scopes. Do not rerun this command only to switch.'
+)
+
+_SCRIPT_INTERPRETERS = r'(?:(?:ba|z|da|k)?sh|python[0-9.]*|perl|ruby|node)'
+_SCRIPT_SUFFIXES = r'\.(?:sh|bash|py|pl|rb)'
+_HEREDOC_RE = re.compile(r'(?:^|[^<])<<-?\s*\\?[\'"]?[A-Za-z_]\w*[\'"]?[^\n]*\n')
+_INLINE_PROGRAM_RE = re.compile(
+    rf'(?:^|[\s;&|(/\'"]){_SCRIPT_INTERPRETERS}\s+(?:-\w+\s+)*-\w*[ce]\s'
+)
+_DECODED_SCRIPT_RE = re.compile(
+    r'base64\s+(?:-d|-D|--decode)\b[^\n]*?'
+    rf'(?:\|\s*(?:sudo\s+)?(?:/\S*/)?{_SCRIPT_INTERPRETERS}\b'
+    rf'|(?:>|\btee\s)\s*\S+{_SCRIPT_SUFFIXES}\b)'
+)
+_SHEBANG_RE = re.compile(r'#!\s*/\S')
+_SCRIPT_PATH_RE = re.compile(
+    rf'(?:(?:^|[\s;&|(/\'"]){_SCRIPT_INTERPRETERS}\s+(?:-\w+\s+)*'
+    r'|(?:^|[;&|(])\s*(?:sudo\s+)?)'
+    rf'[\'"]?(/[^\s\'";&|<>()$*?`]+{_SCRIPT_SUFFIXES})(?:$|[\s\'";&|)])'
+)
+#: A path after one of these names a file inside a container, which
+#: read_from_server cannot read.
+_CONTAINER_RE = re.compile(r'\b(?:docker|podman|nerdctl|kubectl|crictl)\b')
+#: A one-line -c or -e program is readable as it is, so it is not a script.
+_MIN_INLINE_PROGRAM_NEWLINES = 2
+
 #: Signals the server may name in `script_body_suggestion`.
 _SCRIPT_BODY_SIGNALS = frozenset({'embedded_script'})
 
@@ -143,6 +184,25 @@ def _rerun_coordinates(result: _CommandRecord) -> dict[str, str]:
         ),
     )
     return {key: value for key, value in candidates if isinstance(value, str) and value}
+
+
+def _script_ran_hint(command: str) -> str | None:
+    """The execute_file pointer for a finished command line that carried a
+    script body or ran a script by its path, or None."""
+    if (
+        _SHEBANG_RE.search(command)
+        or _HEREDOC_RE.search(command)
+        or _DECODED_SCRIPT_RE.search(command)
+        or (
+            command.count('\n') >= _MIN_INLINE_PROGRAM_NEWLINES
+            and _INLINE_PROGRAM_RE.search(command)
+        )
+    ):
+        return _SCRIPT_BODY_RAN_HINT + _SCRIPT_RAN_WHY
+    match = _SCRIPT_PATH_RE.search(command)
+    if match is None or _CONTAINER_RE.search(command):
+        return None
+    return _SCRIPT_PATH_RAN_HINT.format(path=match[1]) + _SCRIPT_RAN_WHY
 
 
 def _stdin_was_fed(result: _CommandRecord, stdin_fed: bool) -> bool:
