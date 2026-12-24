@@ -172,6 +172,9 @@ _NEWEST_GRANT_NOTE = (
     'approved can stop on another.'
 )
 
+#: The sudo_grant_reason of an expired grant whose request was cancelled.
+_CANCELLED = 'approval_cancelled'
+
 _CANCELLED_GRANT_HINT = (
     'The approval request is no longer pending, since the requester cancelled '
     'it, so no one can decide it. Do not wait; ask the user whether to '
@@ -311,13 +314,17 @@ def _attach_sudo_denial(
     settled = held = unbound = None
     if approvals and command_id:
         settled = _SETTLED_GRANT_HINTS.get(grant) if isinstance(grant, str) else None
+        if grant == 'expired' and record.get('sudo_grant_reason') == _CANCELLED:
+            settled = _CANCELLED_GRANT_HINT
         # A settled grant wins over a held the contract says it cannot carry.
         held = None if settled else _held_approval(record, command_id)
         if not settled and not held and 'sudo_grant_status' in record:
             if grant in (None, 'used'):
                 unbound = _UNBOUND_GRANT_HINT
             elif grant == 'pending_approval' and 'held' in record:
-                unbound = _CANCELLED_GRANT_HINT  # held is null only once cancelled
+                # A server that sends no sudo_grant_reason leaves a cancelled
+                # request's grant pending, with held null.
+                unbound = _CANCELLED_GRANT_HINT
     code = approvals[-1] if approvals else human[0]  # held names the newest grant
     # Only the category is disclosed—never the risk score or reasoning.
     sudo_denial = pending_approval_response(_SUDO_DENIAL_HINTS[code], category=code)

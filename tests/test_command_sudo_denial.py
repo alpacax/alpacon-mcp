@@ -466,10 +466,21 @@ class TestHeldSudoApproval:
         [['SUDO_APPROVAL_REQUIRED'], ['SUDO_RISK_DENIED', 'SUDO_APPROVAL_REQUIRED']],
         ids=['alone', 'beside a hard denial'],
     )
+    @pytest.mark.parametrize(
+        'grant',
+        [
+            {},
+            {
+                'sudo_grant_status': 'expired',
+                'sudo_grant_reason': 'approval_cancelled',
+            },
+        ],
+        ids=['an older server keeps it pending', 'the grant ended'],
+    )
     async def test_a_cancelled_request_stops_the_wait_and_asks_the_user(
-        self, codes, mock_http_client, mock_token_manager
+        self, grant, codes, mock_http_client, mock_token_manager
     ):
-        row = _sudo_held_row(held=None, result=_denial_lines(*codes))
+        row = _sudo_held_row(held=None, result=_denial_lines(*codes), **grant)
 
         result = await self._check(mock_http_client, row)
 
@@ -734,6 +745,27 @@ class TestHeldSudoApproval:
         assert denial['next_action'] == denial['message']
         assert result['sudo_hint'] == denial['message']
         assert 'held' not in denial
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('grant_status', 'reason'),
+        [
+            ('expired', 'approval_expired'),
+            ('expired', 'a_new_code'),
+            ('expired', None),
+            ('rejected', 'approval_cancelled'),
+        ],
+    )
+    async def test_another_reason_keeps_the_settled_hint(
+        self, grant_status, reason, mock_http_client, mock_token_manager
+    ):
+        row = _sudo_held_row(
+            held=None, sudo_grant_status=grant_status, sudo_grant_reason=reason
+        )
+
+        result = await self._check(mock_http_client, row)
+
+        assert result['sudo_denial']['message'] == _SETTLED_GRANT_HINTS[grant_status]
 
     @pytest.mark.asyncio
     async def test_a_settled_grant_after_several_pending_denials_warns_of_the_others(
