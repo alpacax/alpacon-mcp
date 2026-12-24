@@ -639,9 +639,9 @@ class TestExecuteFileRefusalRendering:
 
         assert result['status'] == 'error'
         copy = (
-            'The copy this call wrote, secret included, is still at /opt/deploy.sh on '
-            'the host: pass the corrected content with overwrite=true to replace it, '
-            'or delete it.'
+            'The copy this call wrote is still at /opt/deploy.sh on the host. If the '
+            'secret is in the script and not in args, pass the corrected content with '
+            'overwrite=true to replace that copy, or delete it.'
         )
         assert (result.get('next_action') == copy) is (says_copy and write_file)
 

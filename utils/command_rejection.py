@@ -139,8 +139,8 @@ _DENIAL_CODE_HINT: dict[str, str] = {
 _SECRET_REFUSAL_CODES = (CREDENTIAL_UNMASKABLE_CODE, 'command_secret_exposed')
 
 _UNKNOWN_CAUSE_HINT = (
-    'A gate refused this command before it ran, and no decision is pending. Tell '
-    f'the user and ask a workspace admin. {_SAME_ANSWER}'
+    f'A gate refused this command. {_NOT_PENDING} Tell the user and ask a workspace '
+    f'admin. {_SAME_ANSWER}'
 )
 
 

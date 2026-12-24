@@ -1620,7 +1620,10 @@ class TestRejectionCause:
             _rejected_row(rejection_cause='brand_new', rejection_gate='brand_new_gate')
         )
 
-        assert 'A gate refused this command before it ran' in result['rejection_hint']
+        assert (
+            'A gate refused this command. The command did not run'
+            in result['rejection_hint']
+        )
 
     @pytest.mark.asyncio
     async def test_a_denied_command_without_a_cause_keeps_todays_error(
@@ -1659,7 +1662,8 @@ class TestRejectionCause:
         result = await self._run(_rejected_row(rejection_cause=cause))
 
         assert (
-            'A gate refused this command before it ran' not in result['rejection_hint']
+            'A gate refused this command. The command did not run'
+            not in result['rejection_hint']
         )
         assert 'retry' not in result['rejection_hint'].lower()
 
