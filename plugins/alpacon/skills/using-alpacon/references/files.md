@@ -61,7 +61,7 @@ A command line that carries a credential is refused with `command_inline_credent
 
 `denial_code` `command_credential_unmaskable` in `details` means that the server cannot safely hide a credential on the line or in the file. No approval can allow it as written, so do not ask for one: change what `result` names.
 
-When `execute_file` with `write_file` is refused for a secret, the copy it wrote is still on the host. If the secret is in the script and not in `args`, replace that copy with the corrected content and `overwrite=true`, or delete it. `next_action` says so when the call itself returns the refusal; after a timeout, check the command's status and do the same.
+When `execute_file` with `write_file` is refused for a secret, the copy it wrote is still on the host. If the script holds the secret, replace that copy with the corrected content and `overwrite=true`, or delete it. `next_action` says so when the call itself returns the refusal; after a timeout, check the command's status and do the same.
 
 ## Move files with WebFTP
 

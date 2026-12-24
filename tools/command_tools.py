@@ -507,9 +507,9 @@ async def execute_file(
         or refused_for_secret(response.get('details'))
     ):
         advice = (
-            f'The copy this call wrote is still at {path} on the host. If the secret '
-            'is in the script and not in args, pass the corrected content with '
-            'overwrite=true to replace that copy, or delete it.'
+            f'The copy this call wrote is still at {path} on the host. If the script '
+            'holds the secret, pass the corrected content with overwrite=true to '
+            'replace that copy, or delete it.'
         )
         next_action = response.get('next_action')  # set when the session is paused
         response['next_action'] = f'{next_action} {advice}' if next_action else advice
