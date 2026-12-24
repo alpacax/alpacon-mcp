@@ -795,6 +795,8 @@ class TestFinishedScriptPointsAtExecuteFile:
             "bash -s <<'EOF'\nset -e\ndf -h\nEOF",
             "bash -c 'set -e\nfor s in a b; do\n  systemctl is-active $s\ndone'",
             r"bash -c \#!/bin/bash$'\n'set\ -u",
+            "bash -c 'echo one\necho two'",
+            "kubectl exec -i pod -- python - <<'PY'\nprint(1)\nPY",
             'echo ZGYgLWg= | base64 -d | bash',
             'echo ZGYgLWg= | base64 --decode > /var/tmp/x.sh && bash /var/tmp/x.sh',
         ],
@@ -804,19 +806,32 @@ class TestFinishedScriptPointsAtExecuteFile:
         assert hint is not None
         assert 'write_file=true' in hint
         assert 'webftp' in hint
+        assert 'sudo, ssh or container command included' in hint
+        assert 'Set interpreter to the absolute path' in hint
 
     @pytest.mark.parametrize(
-        ('command', 'path'),
+        ('command', 'expected'),
         [
-            ('bash /tmp/x.sh --days 14', '/tmp/x.sh'),
-            ("cd /srv && sudo bash -x '/srv/x.sh'", '/srv/x.sh'),
-            ('chmod +x /tmp/x.sh && /tmp/x.sh', '/tmp/x.sh'),
+            (
+                '/usr/bin/python3 /opt/job.py --days 14',
+                (
+                    'path="/opt/job.py", interpreter="/usr/bin/python3", '
+                    'args=["--days", "14"] and read_from_server=true'
+                ),
+            ),
+            (
+                'bash /tmp/x.sh',
+                (
+                    'path="/tmp/x.sh", interpreter set to the absolute path '
+                    "'command -v bash' prints on the host, args=[]"
+                ),
+            ),
         ],
     )
-    def test_script_path_names_read_from_server(self, command, path):
+    def test_script_path_keeps_interpreter_and_args(self, command, expected):
         hint = _script_ran_hint(command)
         assert hint is not None
-        assert f'path="{path}" and read_from_server=true' in hint
+        assert expected in hint
 
     @pytest.mark.parametrize(
         'command',
@@ -828,6 +843,12 @@ class TestFinishedScriptPointsAtExecuteFile:
             "psql -c 'select 1\nfrom t\nwhere x'",
             'cat /tmp/x.sh',
             'docker exec web bash /app/x.sh',
+            'ssh web-2 bash /srv/x.sh',
+            'bash -n /srv/x.sh',
+            'sudo bash /srv/x.sh',
+            'cd /srv && bash /srv/x.sh',
+            "bash /srv/x.sh 'a b'",
+            '/srv/x.sh',
         ],
     )
     def test_other_commands_get_no_hint(self, command):
@@ -865,6 +886,24 @@ class TestFinishedScriptPointsAtExecuteFile:
 
         assert result['status'] == 'success'
         assert ('script_hint' in result) is hinted
+
+    @pytest.mark.asyncio
+    async def test_a_denied_sudo_call_keeps_its_own_guidance(self, mock_token_manager):
+        with (
+            patch('tools.command_tools._submit_command') as mock_submit,
+            patch('tools.command_tools._settle_submission') as mock_settle,
+        ):
+            mock_submit.return_value = {'id': 'cmd-s2'}
+            for field in ('sudo_denial', 'sudo_hint'):
+                mock_settle.return_value = {'status': 'success', field: 'x'}
+
+                result = await execute_command(
+                    server_id=VALID_SERVER_ID,
+                    command='bash /tmp/x.sh',
+                    workspace='testworkspace',
+                )
+
+                assert 'script_hint' not in result
 
     @pytest.mark.asyncio
     async def test_upload_tools_name_execute_file(self):

@@ -319,9 +319,12 @@ async def execute_command(
             arguments['groupname'] = groupname
         if work_session_id is not None:
             arguments['work_session_id'] = work_session_id
-    # execute_file takes neither stdin nor env, so such a run could not move.
+    # execute_file takes neither stdin nor env, so such a run could not move. A
+    # result with a denied sudo call already says what to do next.
     if (
         response.get('status') == 'success'
+        and 'sudo_denial' not in response
+        and 'sudo_hint' not in response
         and wait
         and shell == 'system'
         and not data
