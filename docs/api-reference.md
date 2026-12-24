@@ -565,6 +565,11 @@ sends this only when the file lane would take the script and names no script pat
 `execute_file_suggestion` applies, that more specific form wins. A run fed `data` gets neither. The
 field needs an Alpacon server release that sends it; without it the `read_from_server` hint applies.
 
+**Advice from the server:** when the server sends a `hint` for a held command, such as how to rewrite a
+script line, the `pending_approval` response carries it unchanged in `hint`, beside the `message`. It
+is absent when the server sends none. `execute_file`, `state_command_purpose` and
+`check_command_status` carry it too, as does a command held for the assignee's confirmation.
+
 **Held for the assignee's confirmation:** when the command row's `approval_lane` is `assignee`, the
 decision belongs to the Work Session's assignee, the user the agent works for, and not to an approver.
 The response keeps `status: "pending_approval"`, `category: "COMMAND_AWAITING_APPROVAL"` and
