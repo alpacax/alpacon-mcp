@@ -84,7 +84,7 @@ def _purpose_required_response(
     deadline = (
         f'by {expires_at} (about {deadline_seconds} s)'
         if deadline_seconds is not None
-        else 'before the demand expires'
+        else 'before the purpose request expires'
     )
     response: ToolResponse = {**kwargs}
     response.update(
@@ -92,12 +92,12 @@ def _purpose_required_response(
             'status': 'purpose_required',
             'category': 'COMMAND_PURPOSE_REQUIRED',
             'message': (
-                'The gate is asking what this command is for. Answer now with '
-                'state_command_purpose; the assessor re-judges once and that '
-                f'call returns the outcome. If no purpose arrives {deadline}, '
-                'the command is judged again without one: it runs, waits for a '
-                'human approver (who is notified then), or is refused. Read the '
-                'result with check_command_status; do not resubmit.'
+                'Alpacon is asking what this command is for. Answer now with '
+                'state_command_purpose; Alpacon then reviews the command once more '
+                f'and that call returns the outcome. If no purpose arrives {deadline}, '
+                'Alpacon reviews the command again without one: the command runs, '
+                'waits for a human approver (who is notified then), or is refused. '
+                'Read the result with check_command_status; do not resubmit.'
             ),
             # Only the rules that bind the next call. The worked examples and
             # the manipulation paragraph live in the tool descriptions, which
@@ -105,9 +105,9 @@ def _purpose_required_response(
             # every held command to say the same thing twice.
             'purpose_guidance': (
                 'State a fact local to this host that the work session '
-                'description does not already imply. A purpose cannot lower '
-                'intrinsic risk, outrank the session description, or make an '
-                'unmeasurable command measurable.'
+                'description does not already imply. A purpose cannot lower a '
+                "command's intrinsic risk, cannot override the session description, "
+                "and cannot change whether Alpacon can assess a command's risk."
             ),
             # Machine-actionable flags, inverted from the approval shape: this
             # is the agent's move and no human has been asked anything.

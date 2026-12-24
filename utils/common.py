@@ -125,9 +125,9 @@ _NEXT_ACTION_BY_CATEGORY: dict[str, str] = {
         'You cannot grant it yourself.'
     ),
     'SUDO_INTENT_DEVIATION': (
-        'This command was judged off-purpose for the Work Session and an '
-        'approval request was created. Either wait for a human reviewer to '
-        'approve it out-of-band, or restate in prose what the session is '
+        "Alpacon found that the command falls outside the Work Session's stated "
+        'purpose, and an approval request was created. Either wait for a human '
+        'reviewer to approve it out-of-band, or restate in prose what the session is '
         'actually for with work_session_update(description=...). Never put the '
         'command text there. The description is a purpose statement for the '
         'approver and nothing in it is executed. ' + WORK_SESSION_PURPOSE_APPROVAL_HINT
@@ -215,9 +215,9 @@ FILE_EXEC_REFUSAL_HINTS: dict[str, str] = {
         'through execute_command instead. Retrying as-is fails the same way.'
     ),
     'file_exec_assessor_disabled': (
-        'This deployment has the command assessor disabled, so verified file '
-        'execution is unavailable here. Use execute_command instead; retrying '
-        'changes nothing.'
+        'AI review is turned off in this deployment, so verified file execution '
+        'is unavailable here. Use execute_command instead; retrying changes '
+        'nothing.'
     ),
     'file_exec_invalid_path': (
         'path and interpreter must both be absolute paths on the target host '
@@ -493,8 +493,8 @@ REFUSAL_GATE_HINT: dict[str, str] = {
         'yourself; wait for the human to do it.'
     ),
     'risk': (
-        'The risk assessor refused this. Tell the user; a human reviewer decides '
-        'whether it may run.'
+        "Alpacon's risk review refused this. Tell the user; a human reviewer "
+        'decides whether it may run.'
     ),
     'sudo': (
         'The sudo policy refused this. A human must change the Work Session sudo '

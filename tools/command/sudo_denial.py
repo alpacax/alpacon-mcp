@@ -49,8 +49,8 @@ _SUDO_DENIAL_HINTS: dict[str, str] = {
         'Re-run once it is set.'
     ),
     'SUDO_INTENT_DEVIATION': (
-        'sudo was denied: this command was judged off-purpose for the Work '
-        "Session's declared intent, and an approval request was created. Either "
+        'sudo was denied: Alpacon found that the command falls outside the Work '
+        "Session's stated purpose, and an approval request was created. Either "
         'wait for a reviewer, or—if the session description understates the work '
         'it was always meant to cover—restate that purpose in prose with '
         'work_session_update(description=...) and re-run. Never put the command '
