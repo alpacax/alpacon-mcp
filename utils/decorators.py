@@ -590,6 +590,9 @@ async def _attach_refused_session_wait(
         )
         for refusal in refusals:
             explain_refused_wait(refusal, session)
+            note = mfa_step_up.retry_note()
+            if note not in refusal['next_action']:  # explaining it replaced the text
+                refusal['next_action'] += f' {note}'
     except (UpstreamAuthError, MfaStepUpRequired):
         raise
     except Exception:
@@ -689,6 +692,8 @@ def with_error_handling[**P, R](
             resp = error_response(
                 f'Failed in {func_name}: {str(e)}', workspace=workspace, region=region
             )
+            if note := mfa_step_up.retry_note():
+                resp['next_action'] = note
             return enrich_error_response(resp, tool_name=func_name)
 
     @wraps(func)
@@ -753,6 +758,7 @@ def with_error_handling[**P, R](
             already_sent=call.sent,
             apps_declared=apps_declaration() == 'declared',
             partial_result=cast(JsonValue, result),
+            note=call.retry_note,
         )
         if retry == 'whole':
             elicited = mfa_elicitation.elicitation(step_up, previous)

@@ -43,6 +43,7 @@ class Refused:  # an http_client error envelope, for the caller to render
 @dataclass(frozen=True)
 class Failed:
     reason: str | None  # None when the host gave no reason
+    settled: bool = True  # False when an unreadable answer leaves the end unknown
 
 
 @dataclass(frozen=True)
@@ -141,7 +142,7 @@ async def await_transfer_success(
         try:
             transfer = validate_response(TRANSFER_STATE, status)
         except UnexpectedResponseShapeError as e:
-            return Failed(str(e))
+            return Failed(str(e), settled=False)
         match transfer.get('success'):
             case True:
                 return None

@@ -448,6 +448,7 @@ Install the MCP extension and add to settings:
 #### Command API (requires ACL permission)
 - **execute_command**: Execute a command on a server and wait for the result, or with `wait=false` return its `command_id` at once
 - **execute_file**: Run a script on a server as a verified file, optionally writing it there first or reading its bytes from there in the same call
+- **install_file**: Write a text file to a path that needs root, and show the approver its content first
 - **list_commands**: List recent command history
 - **check_command_status**: Read one command's state and result by `command_id` without waiting
 - **execute_command_multi_server**: Execute on multiple servers simultaneously

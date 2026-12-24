@@ -141,6 +141,22 @@ The call waits for the result—up to `timeout` seconds (default 300). `list_com
 
 For a command that may outlast the wait, pass `wait=False`: the call returns a `command_id` at once, and `check_command_status(command_id, workspace)` reads the result later without waiting. The same call recovers a command whose wait timed out; never resubmit it, since that runs it again.
 
+### A file at a path that needs root
+
+`install_file` sends the file's content with the command, so an approver can read it before deciding.
+
+```
+install_file(
+    server_id="7e3984de-49ab-4cc6-bcdf-21fbd35858b8",
+    source="/home/alice/backup.sh",
+    target="/usr/local/bin/backup.sh",
+    mode="755",
+    content="#!/bin/sh\ntar -czf /var/backups/app.tgz /srv/app\n",
+    username="alice",
+    workspace="production",
+)
+```
+
 ### A script, verified by digest
 
 Anything longer than a one-off line goes as a file. `write_file=True` writes the script to the host and submits the same bytes in one call; the agent runs the on-disk file only if it hashes to what the reviewer saw.

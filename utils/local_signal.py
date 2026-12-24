@@ -51,6 +51,7 @@ DENIAL_TOOLS = frozenset(
         'execute_command',
         'execute_command_multi_server',
         'execute_file',
+        'install_file',
         'check_command_status',
         'state_command_purpose',
         'webftp_upload_file',
@@ -69,6 +70,7 @@ SUDO_PENDING_TOOLS = frozenset(
         'execute_command',
         'execute_command_multi_server',
         'execute_file',
+        'install_file',
         'state_command_purpose',
         'check_command_status',
     }
