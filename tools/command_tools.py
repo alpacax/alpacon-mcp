@@ -39,6 +39,7 @@ from tools.command.submission import (
 from tools.command.sudo_denial import _attach_sudo_denial
 from tools.command.written_file import (
     add_existing_source_advice,
+    add_key_file_advice,
     add_written_advice,
     run_again,
 )
@@ -668,6 +669,7 @@ async def install_file(
         add_written_advice(response, source, again, installs=True)
     elif written is False:
         add_existing_source_advice(response, source)
+    add_key_file_advice(response, line)
     return response
 
 

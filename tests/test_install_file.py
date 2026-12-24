@@ -377,6 +377,64 @@ class TestServerRefusals:
         assert INLINE_CREDENTIAL_HINT not in result['message']
         assert result['message'].endswith(INSTALL_FILE_INLINE_CREDENTIAL_HINT)
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('code', ['command_credential_unmaskable', 'a_newer_code'])
+    @pytest.mark.parametrize(
+        ('arguments', 'transfer', 'about_the_copy'),
+        [
+            (
+                {'content': _CONTENT, 'overwrite': True},
+                {'success': True},
+                (
+                    f'The copy this call wrote, secret included, is still at {_SOURCE} '
+                    'on the host: pass the corrected content with overwrite=true to '
+                    'replace it, or delete it. '
+                ),
+            ),
+            (
+                {'content': _CONTENT},
+                {'success': False, 'message': f'{_SOURCE} already exists.'},
+                (
+                    f'The file already at {_SOURCE} was left as it is. If it holds '
+                    'other content, check whose file it is before you pass '
+                    'overwrite=true, or choose another source path. '
+                ),
+            ),
+            ({}, {'success': True}, ''),
+        ],
+        ids=['written', 'existing source', 'read from the host'],
+    )
+    async def test_a_file_that_is_itself_a_key(
+        self, host, arguments, transfer, about_the_copy, code
+    ):
+        host.on_host = _CONTENT.encode()
+        host.transfer = transfer
+        host.row.update(
+            {
+                'status': 'rejected',
+                'rejection_cause': 'risk_denied',
+                'rejection_gate': 'risk',
+                'denial_code': code,
+                'result': 'This file may have a private key.',
+            }
+        )
+
+        result = await _install(**arguments)
+
+        assert result['status'] == 'error'
+        assert 'marker' not in json.dumps(result)
+        advice = (
+            f'{about_the_copy}If the file is itself a key, run the install without its '
+            'content instead, through execute_command as the same account. The approver '
+            "then sees only the command and the file's SHA-256, not its content. The command: "
+            f'{_line(_CONTENT.encode())}'
+        )
+        if code == 'command_credential_unmaskable':
+            assert result['next_action'] == advice
+            assert 'reviewer' not in json.dumps(result)
+        else:
+            assert 'itself a key' not in json.dumps(result)
+
 
 class TestWorkSessionRefusals:
     @pytest.mark.asyncio

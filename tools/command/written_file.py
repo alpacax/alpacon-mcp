@@ -1,6 +1,7 @@
 """What to say about the file a call wrote, or may have written, on the host."""
 
 from utils import mfa_step_up
+from utils.command_rejection import CREDENTIAL_UNMASKABLE_CODE
 from utils.types import ToolResponse
 
 
@@ -46,13 +47,23 @@ def _failed(response: ToolResponse) -> bool:
     )
 
 
+def _holds_unmaskable_credential(response: ToolResponse) -> bool:
+    """Whether the server refused the command for a credential it cannot hide."""
+    row = response.get('details')
+    return isinstance(row, dict) and (
+        row.get('denial_code') == CREDENTIAL_UNMASKABLE_CODE
+    )
+
+
 def add_written_advice(
     response: ToolResponse, path: str, again: str, *, installs: bool = False
 ) -> None:
     """End next_action with `again`, the run_again text or '', unless the command
     ran, or with what to do about a credential in the file. An install that failed
     counts as not run."""
-    if response.get('error_code') == 'command_inline_credential':
+    if response.get('error_code') == 'command_inline_credential' or (
+        installs and _holds_unmaskable_credential(response)
+    ):
         add_next_action(
             response,
             f'The copy this call wrote, secret included, is still at {path} on the '
@@ -70,12 +81,27 @@ def add_written_advice(
 def add_existing_source_advice(response: ToolResponse, path: str) -> None:
     """End next_action with what to do about a source this call left as it was, when
     the install failed or its content has to change."""
-    if response.get('error_code') == 'command_inline_credential' or (
-        _failed(response) and 'sudo_hint' not in response
+    if (
+        response.get('error_code') == 'command_inline_credential'
+        or _holds_unmaskable_credential(response)
+        or (_failed(response) and 'sudo_hint' not in response)
     ):
         add_next_action(
             response,
             f'The file already at {path} was left as it is. If it holds other '
             'content, check whose file it is before you pass overwrite=true, or '
             'choose another source path.',
+        )
+
+
+def add_key_file_advice(response: ToolResponse, line: str) -> None:
+    """End next_action with how to install a file that is itself a key: with nothing
+    to take out of it, it goes through as an ordinary command, without its content."""
+    if _holds_unmaskable_credential(response):
+        add_next_action(
+            response,
+            'If the file is itself a key, run the install without its content instead, '
+            'through execute_command as the same account. The approver then sees only '
+            'the command and '
+            f"the file's SHA-256, not its content. The command: {line}",
         )

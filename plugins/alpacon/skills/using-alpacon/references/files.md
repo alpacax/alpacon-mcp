@@ -69,6 +69,8 @@ These come back as `error_code`. Nothing waits behind them, so fix the call or s
 
 A command line that carries a credential is refused with `command_inline_credential`. On `execute_command`, move the secret into the `env` argument. On `execute_file`, have the script read it at run time from a file or the host's environment, as the message says. If that call wrote the file (`write_file=true`, or `content` on `install_file`), the copy with the secret is still on the host: pass the corrected content with `overwrite=true`, or delete it.
 
+`denial_code` `command_credential_unmaskable` in `details` means that the server cannot safely hide a credential on the line or in the file. No approval can allow it as written, so do not ask for one: change what `result` names. If an `install_file` file is itself a key, such as a TLS private key, run the command in `next_action` through `execute_command`, and tell the person that the approver sees only the command and the file's SHA-256, not its content.
+
 ## Move files with WebFTP
 
 For personal API tokens and OAuth/browser callers, REST file-transfer creation needs the `webftp` scope on an active, approved Work Session and its id as `work_session_id`. The Alpacon server enforces this requirement; personal-token enforcement requires a server release that supports it. Service tokens retain their endpoint-specific authorization rules.

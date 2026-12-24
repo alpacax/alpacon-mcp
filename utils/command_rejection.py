@@ -96,6 +96,21 @@ _PARSER_REFUSAL_HINT = (
     'allows by name. The unchanged line gets the same answer.'
 )
 
+#: The denial_code of a refused row that holds a credential the server cannot hide,
+#: on the line or in the file sent with it. It comes with cause risk_denied.
+CREDENTIAL_UNMASKABLE_CODE = 'command_credential_unmaskable'
+
+_CREDENTIAL_UNMASKABLE_HINT = (
+    'The command did not run: it holds a credential that Alpacon cannot safely '
+    "hide, and no approval can allow it as written. The row's `result` says what to "
+    'change before you send it again.'
+)
+
+_DENIAL_CODE_HINT: dict[str, str] = {
+    _PARSER_REFUSAL_CODE: _PARSER_REFUSAL_HINT,
+    CREDENTIAL_UNMASKABLE_CODE: _CREDENTIAL_UNMASKABLE_HINT,
+}
+
 _UNKNOWN_CAUSE_HINT = (
     'A gate refused this command before it ran. Tell the user and ask a '
     f'workspace admin. {_SAME_ANSWER}'
@@ -114,15 +129,16 @@ def approver_note(record: Mapping[str, JsonValue]) -> str | None:
 
 
 def rejection_hint(record: Mapping[str, JsonValue]) -> str | None:
-    """Guidance for a refused command row: a shell syntax refusal first, then the
+    """Guidance for a refused command row: by denial code first, then the
     approver's note, then by cause, then by gate, else generic.
     None for a row that was not refused."""
     status = record.get('status')
     if (
         status in ('rejected', 'denied')
-        and record.get('denial_code') == _PARSER_REFUSAL_CODE
+        and isinstance(code := record.get('denial_code'), str)  # unhashable otherwise
+        and (code_hint := _DENIAL_CODE_HINT.get(code))
     ):
-        return _PARSER_REFUSAL_HINT
+        return code_hint
     cause = record.get('rejection_cause')
     if not isinstance(cause, str) or not cause:
         return _CAUSE_NOT_RECORDED_HINT if status == 'rejected' else None

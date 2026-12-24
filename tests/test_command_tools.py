@@ -1693,6 +1693,34 @@ class TestParserRefusal:
         assert 'rejection_cause' not in entry
 
 
+class TestUnmaskableCredentialRefusal:
+    """No approval overrides this refusal, so no text sends the user to a reviewer."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('status', ['rejected', 'denied'])
+    async def test_says_no_approval_allows_it(self, status, mock_token_manager):
+        reason = 'Pass it through an environment variable or a file instead.'
+        row = _rejected_row(
+            rejection_cause='risk_denied',
+            rejection_gate='risk',
+            denial_code='command_credential_unmaskable',
+            result=reason,
+            status=status,
+        )
+
+        result = await TestParserRefusal._run(row)
+
+        hint = (
+            'The command did not run: it holds a credential that Alpacon cannot '
+            "safely hide, and no approval can allow it as written. The row's "
+            '`result` says what to change before you send it again.'
+        )
+        assert result['status'] == 'error'
+        assert result['rejection_hint'] == hint
+        assert result['message'] == f'Command failed with status: {status}. {hint}'
+        assert result['details']['result'] == reason
+
+
 class TestRefusedRowWithHandledAt:
     """The server stamps handled_at on a command it rejects; the row is still a
     refusal, not a finished result."""
