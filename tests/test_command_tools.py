@@ -2499,3 +2499,28 @@ class TestAssigneeLane:
         assert result['rejection_cause'] == 'approval_rule_changed'
         assert result['rejection_hint'] == expected
         assert result['message'] == f'Command failed with status: rejected. {expected}'
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('lane', ['assignee', 'single_approver', None])
+    async def test_a_held_command_carries_the_server_hint(
+        self, lane, mock_http_client, mock_token_manager
+    ):
+        fields = {} if lane is None else {'approval_lane': lane}
+        hint = 'Run the command on its own line first.'
+
+        for read in (self._execute, self._check):
+            plain = await read(self._held(**fields))
+            hinted = await read(self._held(**fields, hint=hint))
+
+            assert 'hint' not in plain
+            assert hinted == {**plain, 'hint': hint}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('lane', ['assignee', None])
+    @pytest.mark.parametrize('hint', [None, '', '  ', ['Run it first.'], 7])
+    async def test_a_missing_or_malformed_hint_changes_nothing(
+        self, hint, lane, mock_http_client, mock_token_manager
+    ):
+        plain = await self._execute(self._held(approval_lane=lane))
+
+        assert await self._execute(self._held(approval_lane=lane, hint=hint)) == plain
