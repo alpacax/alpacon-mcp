@@ -101,11 +101,19 @@ _SCRIPT_BODY_HINT = (
 #: server suggests execute_file only while a command is held, so one approved
 #: without a hold would otherwise teach the caller nothing.
 _SCRIPT_BODY_RAN_HINT = (
-    'This command line carried a script. Next time, move the whole line into '
-    'one script, any sudo, ssh or container command included, and send it with '
+    'This command line carried a script. Next time you want to run one, {save}, '
+    'and send it with '
     'execute_file and write_file=true, which writes it to the host and runs it '
-    'in one call. Set interpreter to the absolute path of the one the script '
+    'in one call. That call runs the script, so do not use it only to save or '
+    'check one. Set interpreter to the absolute path of the one the script '
     'needs; the default is /bin/bash.'
+)
+_SAVE_WHOLE_LINE = (
+    'move the whole line into one script, any sudo, ssh or container command included'
+)
+_SAVE_DECODED = (
+    'put the script itself, decoded, in one file with any sudo, ssh or '
+    'container command it runs under'
 )
 _SCRIPT_RAN_WHY = (
     ' Keep the server, account and Work Session of this call. The reviewer can '
@@ -127,6 +135,10 @@ _DECODED_SCRIPT_RE = re.compile(
     rf'|(?:>|\btee\s)\s*\S+{_SCRIPT_SUFFIXES}\b)'
 )
 _SHEBANG_RE = re.compile(r'#!\s*/\S')
+#: A shell's -n, which reads a script without running it.
+_SYNTAX_CHECK_RE = re.compile(
+    r'(?:^|[\s;&|(/\'"])(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*n\w*(?:\s|$)'
+)
 _INTERPRETER_NAME_RE = re.compile(_SCRIPT_INTERPRETERS)
 #: Characters that make a command line more than plain words.
 _SHELL_SPECIAL = frozenset('\'"\\`$&|;<>()[]{}*?~#!\n\r')
@@ -213,16 +225,20 @@ def _script_path_ran_hint(command: str) -> str | None:
 def _script_ran_hint(command: str) -> str | None:
     """The execute_file pointer for a finished command line that carried a
     script body or ran a script by its path, or None."""
+    if _SYNTAX_CHECK_RE.search(command):
+        return None
+    # An encoded payload saved as it is would still hide the script.
+    if _DECODED_SCRIPT_RE.search(command):
+        return _SCRIPT_BODY_RAN_HINT.format(save=_SAVE_DECODED) + _SCRIPT_RAN_WHY
     if (
         _SHEBANG_RE.search(command)
         or _HEREDOC_RE.search(command)
-        or _DECODED_SCRIPT_RE.search(command)
         or (
             command.count('\n') >= _MIN_INLINE_PROGRAM_NEWLINES
             and _INLINE_PROGRAM_RE.search(command)
         )
     ):
-        return _SCRIPT_BODY_RAN_HINT + _SCRIPT_RAN_WHY
+        return _SCRIPT_BODY_RAN_HINT.format(save=_SAVE_WHOLE_LINE) + _SCRIPT_RAN_WHY
     path_hint = _script_path_ran_hint(command)
     return path_hint and path_hint + _SCRIPT_RAN_WHY
 

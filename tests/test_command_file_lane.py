@@ -806,8 +806,10 @@ class TestFinishedScriptPointsAtExecuteFile:
         assert hint is not None
         assert 'write_file=true' in hint
         assert 'webftp' in hint
-        assert 'sudo, ssh or container command included' in hint
+        assert ('the script itself, decoded' in hint) is ('base64' in command)
+        assert ('move the whole line' in hint) is ('base64' not in command)
         assert 'Set interpreter to the absolute path' in hint
+        assert 'do not use it only to save or check one' in hint
 
     @pytest.mark.parametrize(
         ('command', 'expected'),
@@ -845,6 +847,7 @@ class TestFinishedScriptPointsAtExecuteFile:
             'docker exec web bash /app/x.sh',
             'ssh web-2 bash /srv/x.sh',
             'bash -n /srv/x.sh',
+            'echo ZGYgLWg= | base64 -d > /tmp/x.sh && bash -n /tmp/x.sh',
             'sudo bash /srv/x.sh',
             'cd /srv && bash /srv/x.sh',
             "bash /srv/x.sh 'a b'",
