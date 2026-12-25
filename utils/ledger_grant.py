@@ -195,6 +195,18 @@ def subject_of(token: str) -> str:
     return subject if isinstance(subject, str) else ''
 
 
+def audiences_of(token: str) -> list[str]:
+    """A JWT's `aud` as a list, unverified; empty when it has none or one that is
+    neither a string nor a list of strings."""
+    audience = _claims_unverified(token).get('aud')
+    if isinstance(audience, str):
+        return [audience]
+    if not isinstance(audience, list):
+        return []
+    names = [name for name in audience if isinstance(name, str)]
+    return names if len(names) == len(audience) else []
+
+
 def grant_from_token_response(
     body: dict[str, JsonValue], org: str, now: float | None = None
 ) -> LedgerGrant | None:

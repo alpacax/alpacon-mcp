@@ -69,7 +69,6 @@ _REPLAYED_AUTHORIZE_PARAMS = (
     'code_challenge',
     'code_challenge_method',
     'nonce',
-    'resource',
 )
 
 # Preflight for the two endpoints a browser client posts to. No Allow-Credentials:
