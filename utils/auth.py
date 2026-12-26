@@ -11,7 +11,7 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from mcp.server.auth.provider import AccessToken
 
-from utils.auth0_env import get_auth0_env
+from utils.auth0_env import get_auth0_env, require_user_audience
 from utils.ledger_grant import (
     LedgerGrant,
     is_wrapped_access_token,
@@ -55,12 +55,7 @@ def _get_jwks_lock() -> asyncio.Lock:
 
 
 def _get_auth0_config() -> dict[str, str]:
-    """Read the Auth0 settings from the environment; raises ValueError when
-    AUTH0_ALPACON_DOMAIN (or the old AUTH0_DOMAIN) is unset."""
     domain = get_auth0_env('AUTH0_ALPACON_DOMAIN', '')
-    audience = get_auth0_env(
-        'AUTH0_ALPACON_USER_AUDIENCE', 'https://alpacon.io/access/'
-    )
     namespace = (
         get_auth0_env('AUTH0_ALPACON_NAMESPACE', 'https://alpacon.io/').rstrip('/')
         + '/'
@@ -71,7 +66,7 @@ def _get_auth0_config() -> dict[str, str]:
 
     return {
         'domain': domain,
-        'audience': audience,
+        'audience': require_user_audience(),
         'namespace': namespace,
         'issuer': f'https://{domain}/',
         'jwks_url': f'https://{domain}/.well-known/jwks.json',
@@ -294,8 +289,7 @@ class Auth0TokenVerifier:
     workspace claims."""
 
     def __init__(self) -> None:
-        """Load the Auth0 config from the environment; raises ValueError when
-        AUTH0_DOMAIN is unset."""
+        """Raise ValueError if the Auth0 domain or user API audience is missing."""
         self._config = _get_auth0_config()
         logger.info(
             'Auth0TokenVerifier initialized - domain: %s, audience: %s',

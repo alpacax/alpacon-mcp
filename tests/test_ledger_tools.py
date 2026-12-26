@@ -902,6 +902,7 @@ def test_published_ledger_tool_surface(transport: str, tmp_path: Path) -> None:
         ALPACON_MCP_CONFIG_FILE=str(config),
         ALPACON_MCP_REMOTE_LEDGER='true',
         AUTH0_ALPACON_DOMAIN='example.us.auth0.com',
+        AUTH0_ALPACON_USER_AUDIENCE='https://alpacon.io/access/',
         AUTH0_ALPACON_LOGIN_CLIENT_ID='test-client-id',
     )
     listing = subprocess.run(  # noqa: S603

@@ -128,7 +128,11 @@ class TestMfaPkceReplay:
             state='orig-state',
             stage=_STAGE_MFA,
             original_scope='openid',
-            authorize_params={**PKCE_PARAMS, 'audience': 'https://evil.example/'},
+            authorize_params={
+                **PKCE_PARAMS,
+                'audience': 'https://other.example.com/',
+                'resource': 'https://other.example.com/',
+            },
         )
 
         with patch('httpx.AsyncClient', return_value=_mock_auth0_response()):
@@ -141,6 +145,8 @@ class TestMfaPkceReplay:
         assert response.status_code == HTTPStatus.FOUND
         stage2 = parse_qs(urlparse(response.headers['location']).query)
         assert stage2['audience'] == ['https://alpacon.io/access/']
+        assert 'resource' not in stage2
+        assert stage2['code_challenge'] == [PKCE_PARAMS['code_challenge']]
 
 
 class TestOAuthCallback:

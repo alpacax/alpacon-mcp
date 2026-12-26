@@ -167,6 +167,7 @@ class TestFlag:
         monkeypatch.setenv('ALPACON_MCP_REMOTE_LEDGER', flag)
         for name in (
             'AUTH0_ALPACON_DOMAIN',
+            'AUTH0_ALPACON_USER_AUDIENCE',
             'AUTH0_ALPACON_LOGIN_CLIENT_ID',
             'AUTH0_ALPACON_LOGIN_CLIENT_SECRET',
         ):

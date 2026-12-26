@@ -47,7 +47,16 @@ from utils.oauth._sealing import (
     ledger_grant_key,
 )
 
-_ALLOWED_GRANT_TYPES = frozenset({_GRANT_AUTHORIZATION_CODE, _GRANT_REFRESH_TOKEN})
+_CLIENT_TOKEN_PARAMS = {
+    _GRANT_AUTHORIZATION_CODE: (
+        'grant_type',
+        'client_id',
+        'scope',
+        'code',
+        'code_verifier',
+    ),
+    _GRANT_REFRESH_TOKEN: ('grant_type', 'client_id', 'scope', 'refresh_token'),
+}
 _UNEXPECTED_FORMAT = 'Auth0 returned unexpected response format'
 
 
@@ -57,14 +66,16 @@ async def oauth_token(request: Request) -> Response:
     only authorization_code and refresh_token grants, over sealed values."""
     try:
         config = _require_oauth_config()
-        params = await _parse_token_request(request)
-        grant_type = _require_grant_type(params)
+        body = await _parse_token_request(request)
+        grant_type = _require_grant_type(body)
+        params = {
+            name: body[name]
+            for name in _CLIENT_TOKEN_PARAMS[grant_type]
+            if name in body
+        }
         registered_device_id = _registered_device_id(params.get('client_id'))
         _inject_client_credentials(params, config)
         _strip_client_scope(params)
-        # Every sign-in uses the configured API.
-        params.pop('audience', None)
-        params.pop('resource', None)
         grant = _unseal_grant(params, grant_type)
         if registered_device_id and registered_device_id != grant.device_id:
             raise _OAuthRequestError(
@@ -76,6 +87,8 @@ async def oauth_token(request: Request) -> Response:
         # Auth0 requires the redirect_uri /authorize sent, which is always ours.
         if grant_type == _GRANT_AUTHORIZATION_CODE:
             params['redirect_uri'] = _callback_url(_get_server_url(request))
+            if not isinstance(params.get('code_verifier'), str):
+                params.pop('code_verifier', None)
         return await _proxy_token_request(config, params, grant_type, grant)
     except _OAuthRequestError as e:
         return e.response
@@ -132,12 +145,12 @@ def _require_grant_type(params: dict[str, object]) -> str:
                 _ERROR_INVALID_REQUEST, 'grant_type must be a non-empty string'
             )
         )
-    if grant_type not in _ALLOWED_GRANT_TYPES:
+    if grant_type not in _CLIENT_TOKEN_PARAMS:
         raise _OAuthRequestError(
             _oauth_error_response(
                 _ERROR_UNSUPPORTED_GRANT_TYPE,
                 f'Grant type "{grant_type}" is not supported. '
-                f'Allowed: {", ".join(sorted(_ALLOWED_GRANT_TYPES))}',
+                f'Allowed: {", ".join(sorted(_CLIENT_TOKEN_PARAMS))}',
             )
         )
     return grant_type
@@ -193,8 +206,6 @@ def _unseal_grant(params: dict[str, object], grant_type: str) -> _OpenedSeal:
         if opened is None:
             _reject_unsealed('authorization code', params.get('code'))
         params['code'] = opened.value
-        # The code carried the id in the scope sent to /authorize.
-        params.pop('device_id', None)
         return opened
 
     opened = _open_seal(_SEAL_KIND_REFRESH, params.get('refresh_token', ''))

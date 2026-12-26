@@ -100,6 +100,7 @@ def authenticated_mcp(monkeypatch):
 
     monkeypatch.setenv('ALPACON_MCP_AUTH_ENABLED', 'true')
     monkeypatch.setenv('AUTH0_ALPACON_DOMAIN', 'example.us.auth0.com')
+    monkeypatch.setenv('AUTH0_ALPACON_USER_AUDIENCE', 'https://alpacon.io/access/')
     monkeypatch.setenv('ALPACON_MCP_RESOURCE_URL', 'https://mcp.example.com')
     monkeypatch.setattr(Auth0TokenVerifier, 'verify_token', accept_test_token)
     authenticated = server_module._create_mcp_server()

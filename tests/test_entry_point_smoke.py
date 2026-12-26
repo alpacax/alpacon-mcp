@@ -90,6 +90,7 @@ def entry_env(tmp_path: Path) -> dict[str, str]:
         SMOKE_CONFIG_FILE=str(config),
         AUTH0_ALPACON_DOMAIN='example.us.auth0.com',
         AUTH0_ALPACON_LOGIN_CLIENT_ID='smoke-client-id',
+        AUTH0_ALPACON_USER_AUDIENCE='https://alpacon.io/access/',
         ALPACON_MCP_RESOURCE_URL='https://mcp.example.com',
     )
     return env
@@ -199,6 +200,7 @@ def _initialize_over_stdio(
 
 
 def test_main_answers_initialize_over_stdio_even_with_log_format_json(entry_env):
+    del entry_env['AUTH0_ALPACON_USER_AUDIENCE']
     env = {**entry_env, 'LOG_FORMAT': 'json'}
     argv = ['main.py', '--config-file', entry_env['SMOKE_CONFIG_FILE']]
     reply = _initialize_over_stdio(argv, env, REPO_ROOT)
@@ -249,10 +251,7 @@ except KeyboardInterrupt:
     assert output['stderr'] == ''
 
 
-def _run_main_http_without_auth0(
-    env: dict[str, str], cwd: Path
-) -> subprocess.CompletedProcess[str]:
-    env = {k: v for k, v in env.items() if not k.startswith('AUTH0_')}
+def _run_main_http(env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603
         [sys.executable, str(Path(REPO_ROOT) / 'main_http.py')],
         cwd=cwd,
@@ -264,12 +263,15 @@ def _run_main_http_without_auth0(
     )
 
 
-def test_main_http_reports_missing_auth0_vars_as_one_json_error_record(
-    entry_env, tmp_path
-):
-    env = {**entry_env, 'LOG_FORMAT': 'json'}
+@pytest.fixture
+def without_auth0(entry_env: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in entry_env.items() if not k.startswith('AUTH0_')}
 
-    result = _run_main_http_without_auth0(env, tmp_path)
+
+def test_main_http_reports_missing_auth0_vars_as_one_json_error_record(
+    without_auth0, tmp_path
+):
+    result = _run_main_http({**without_auth0, 'LOG_FORMAT': 'json'}, tmp_path)
 
     assert result.returncode == 1
     records = [json.loads(line) for line in result.stdout.splitlines()]
@@ -277,20 +279,35 @@ def test_main_http_reports_missing_auth0_vars_as_one_json_error_record(
     assert records[0]['level'] == 'ERROR'
     assert records[0]['name'] == 'alpacon_mcp.main_http'
     assert (
-        'AUTH0_ALPACON_DOMAIN, AUTH0_ALPACON_LOGIN_CLIENT_ID' in records[0]['message']
+        'AUTH0_ALPACON_DOMAIN, AUTH0_ALPACON_LOGIN_CLIENT_ID, AUTH0_ALPACON_USER_AUDIENCE'
+        in records[0]['message']
     )
     assert result.stderr == ''
 
 
 def test_main_http_reports_missing_auth0_vars_on_stderr_in_text_mode(
-    entry_env, tmp_path
+    without_auth0, tmp_path
 ):
-    result = _run_main_http_without_auth0(entry_env, tmp_path)
+    result = _run_main_http(without_auth0, tmp_path)
 
     assert result.returncode == 1
     assert result.stdout == ''
     assert ' - ERROR - ' in result.stderr
     assert 'AUTH0_ALPACON_DOMAIN, AUTH0_ALPACON_LOGIN_CLIENT_ID' in result.stderr
+    assert 'AUTH0_ALPACON_USER_AUDIENCE' in result.stderr
+
+
+def test_main_http_requires_the_user_audience(
+    entry_env: dict[str, str], tmp_path: Path
+) -> None:
+    entry_env['AUTH0_ALPACON_USER_AUDIENCE'] = ''
+    entry_env['AUTH0_AUDIENCE'] = ''
+    result = _run_main_http(entry_env, tmp_path)
+    assert result.returncode == 1
+    assert (
+        'Required environment variable(s) not set: AUTH0_ALPACON_USER_AUDIENCE'
+        in result.stderr
+    )
 
 
 @pytest.mark.parametrize('use_legacy', [False, True])
@@ -299,6 +316,7 @@ def test_main_http_does_not_reject_a_public_host_header(entry_env, use_legacy):
     if use_legacy:
         entry_env['AUTH0_DOMAIN'] = entry_env.pop('AUTH0_ALPACON_DOMAIN')
         entry_env['AUTH0_CLIENT_ID'] = entry_env.pop('AUTH0_ALPACON_LOGIN_CLIENT_ID')
+        entry_env['AUTH0_AUDIENCE'] = entry_env.pop('AUTH0_ALPACON_USER_AUDIENCE')
     with _serve_http(['-c', STUBBED_AUTH_LAUNCH], entry_env) as url:
         response = _post_initialize_as_public_host(url)
 

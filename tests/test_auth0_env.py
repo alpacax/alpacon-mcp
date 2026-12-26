@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import logging
+from collections.abc import Callable
 from unittest.mock import patch
 
 import pytest
@@ -83,25 +84,23 @@ def test_legacy_warnings_are_once_per_variable_and_exclude_values(monkeypatch, c
         assert 'changed-dummy-value' not in str(record.__dict__)
 
 
-def test_jwt_config_reads_target_domain():
-    with patch.dict(
-        'os.environ', {'AUTH0_ALPACON_DOMAIN': 'tenant.auth0.com'}, clear=True
-    ):
-        assert _get_auth0_config()['domain'] == 'tenant.auth0.com'
+def test_jwt_config_reads_target_domain(monkeypatch):
+    monkeypatch.setenv('AUTH0_ALPACON_DOMAIN', 'tenant.auth0.com')
+    monkeypatch.setenv('AUTH0_ALPACON_USER_AUDIENCE', 'https://alpacon.io/access/')
+    assert _get_auth0_config()['domain'] == 'tenant.auth0.com'
 
 
 @pytest.mark.parametrize('use_legacy', [False, True])
-@pytest.mark.parametrize('audience', [None, '', 'https://example.com/access/'])
-def test_config_defaults_and_seal_keys(monkeypatch, use_legacy, audience):
+def test_config_defaults_and_seal_keys(monkeypatch, use_legacy):
+    audience = 'https://other.example.com/'
     values = ['tenant.auth0.com', 'dummy-id', 'dummy-secret', audience, '', None]
     for (target, legacy), value in zip(ENV_NAMES, values, strict=True):
         if value is not None:
             monkeypatch.setenv(legacy if use_legacy else target, value)
 
-    expected_audience = 'https://alpacon.io/access/' if audience is None else audience
     jwt_config = _get_auth0_config()
     oauth_config = _get_oauth_config()
-    assert jwt_config['audience'] == oauth_config['audience'] == expected_audience
+    assert jwt_config['audience'] == oauth_config['audience'] == audience
     assert jwt_config['namespace'] == 'https://alpacon.io/'
     assert oauth_config['domain'] == 'tenant.auth0.com'
     assert oauth_config['client_id'] == 'dummy-id'
@@ -114,6 +113,32 @@ def test_config_defaults_and_seal_keys(monkeypatch, use_legacy, audience):
         assert read_key() == hmac.new(b'dummy-secret', info, hashlib.sha256).digest()
 
 
+@pytest.mark.parametrize('read_config', [_get_auth0_config, _get_oauth_config])
+@pytest.mark.parametrize('empty', [None, '', '   '])
+def test_config_requires_a_user_audience(
+    monkeypatch: pytest.MonkeyPatch,
+    read_config: Callable[[], dict[str, str]],
+    empty: str | None,
+) -> None:
+    monkeypatch.setenv('AUTH0_ALPACON_DOMAIN', 'tenant.auth0.com')
+    monkeypatch.setenv('AUTH0_ALPACON_LOGIN_CLIENT_ID', 'dummy-id')
+    monkeypatch.setenv('AUTH0_ALPACON_LOGIN_CLIENT_SECRET', 'dummy-secret')
+    if empty is not None:
+        monkeypatch.setenv('AUTH0_ALPACON_USER_AUDIENCE', empty)
+        monkeypatch.setenv('AUTH0_AUDIENCE', empty)
+    with pytest.raises(ValueError, match='AUTH0_ALPACON_USER_AUDIENCE'):
+        read_config()
+
+
+@pytest.mark.parametrize('blank', ['', '   '])
+def test_blank_user_audience_uses_the_fallback(
+    monkeypatch: pytest.MonkeyPatch, blank: str
+) -> None:
+    monkeypatch.setenv('AUTH0_ALPACON_USER_AUDIENCE', blank)
+    monkeypatch.setenv('AUTH0_AUDIENCE', 'https://alpacon.io/access/')
+    assert auth0_env.require_user_audience() == 'https://alpacon.io/access/'
+
+
 @pytest.mark.parametrize('use_legacy', [False, True])
 @pytest.mark.parametrize(
     'namespace', ['', 'https://example.com', 'https://example.com///']
@@ -122,6 +147,7 @@ def test_namespace_normalization_at_all_consumers(monkeypatch, use_legacy, names
     target, legacy = ENV_NAMES[-1]
     monkeypatch.setenv(legacy if use_legacy else target, namespace)
     monkeypatch.setenv('AUTH0_ALPACON_DOMAIN', 'tenant.auth0.com')
+    monkeypatch.setenv('AUTH0_ALPACON_USER_AUDIENCE', 'https://alpacon.io/access/')
     expected = namespace.rstrip('/') + '/'
     assert _get_auth0_config()['namespace'] == expected
 

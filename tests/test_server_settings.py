@@ -12,7 +12,17 @@ from utils.client_surfaces import bind_tool_call_round
 def remote_env(monkeypatch):
     monkeypatch.setenv('ALPACON_MCP_AUTH_ENABLED', 'true')
     monkeypatch.setenv('AUTH0_ALPACON_DOMAIN', 'example.us.auth0.com')
+    monkeypatch.setenv('AUTH0_ALPACON_USER_AUDIENCE', 'https://alpacon.io/access/')
     monkeypatch.setenv('ALPACON_MCP_RESOURCE_URL', 'https://mcp.example.com')
+
+
+def test_remote_server_requires_a_user_audience(
+    remote_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv('AUTH0_ALPACON_USER_AUDIENCE')
+    monkeypatch.delenv('AUTH0_AUDIENCE', raising=False)
+    with pytest.raises(ValueError, match='AUTH0_ALPACON_USER_AUDIENCE'):
+        server._create_mcp_server()
 
 
 def test_token_resource_validation_is_explicitly_disabled(remote_env):
