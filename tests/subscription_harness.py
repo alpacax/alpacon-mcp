@@ -8,6 +8,7 @@ from typing import cast
 
 os.environ['ALPACON_MCP_AUTH_ENABLED'] = 'true'
 os.environ['AUTH0_ALPACON_DOMAIN'] = 'example.us.auth0.com'
+os.environ['AUTH0_ALPACON_USER_AUDIENCE'] = 'https://alpacon.io/access/'
 os.environ['AUTH0_ALPACON_LOGIN_CLIENT_ID'] = 'test-client-id'
 os.environ['ALPACON_MCP_RESOURCE_URL'] = 'https://mcp.example.com'
 

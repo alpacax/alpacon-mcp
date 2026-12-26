@@ -50,6 +50,66 @@ from utils.oauth._sealing import (
 
 
 class TestOAuthToken:
+    @pytest.mark.parametrize('encoding', ['json', 'form'])
+    @pytest.mark.parametrize(
+        'grant_type', [_GRANT_AUTHORIZATION_CODE, _GRANT_REFRESH_TOKEN]
+    )
+    def test_token_forwards_only_the_grant_fields(
+        self, oauth_app: TestClient, encoding: str, grant_type: str
+    ) -> None:
+        body = {
+            'grant_type': grant_type,
+            'client_id': TEST_CLIENT_ID,
+            'client_secret': 'client-supplied',
+            'scope': 'openid mfa profile',
+            'code': _seal_code('test-code', DEVICE_ID),
+            'code_verifier': 'v' * 43,
+            'redirect_uri': 'http://localhost:52048/callback',
+            'refresh_token': _seal_refresh_token('test-refresh', DEVICE_ID),
+            'resource': f'{TEST_RESOURCE_URL}/mcp',
+            'audience': 'https://other.example.com/',
+            'extra': 'value',
+        }
+        expected = {
+            'grant_type': grant_type,
+            'client_id': TEST_CLIENT_ID,
+            'client_secret': TEST_CLIENT_SECRET,
+            'scope': 'openid profile',
+        }
+        if grant_type == _GRANT_AUTHORIZATION_CODE:
+            expected.update(
+                code='test-code',
+                code_verifier=body['code_verifier'],
+                redirect_uri=f'{TEST_RESOURCE_URL}{_CALLBACK_PATH}',
+            )
+        else:
+            expected.update(refresh_token='test-refresh', device_id=DEVICE_ID)
+
+        mock_client = _mock_auth0_response()
+        with patch('utils.oauth._token.httpx.AsyncClient', return_value=mock_client):
+            if encoding == 'json':
+                response = oauth_app.post(_TOKEN_PATH, json=body)
+            else:
+                response = oauth_app.post(_TOKEN_PATH, data=body)
+        assert response.status_code == HTTPStatus.OK
+        assert mock_client.post.call_args.kwargs['data'] == expected
+
+    def test_token_omits_a_non_string_code_verifier(
+        self, oauth_app: TestClient
+    ) -> None:
+        mock_client = _mock_auth0_response()
+        with patch('utils.oauth._token.httpx.AsyncClient', return_value=mock_client):
+            response = oauth_app.post(
+                _TOKEN_PATH,
+                json={
+                    'grant_type': _GRANT_AUTHORIZATION_CODE,
+                    'code': _seal_code('test-code', DEVICE_ID),
+                    'code_verifier': ['first', 'second'],
+                },
+            )
+        assert response.status_code == HTTPStatus.OK
+        assert 'code_verifier' not in mock_client.post.call_args.kwargs['data']
+
     def test_token_allows_authorization_code_grant(self, oauth_app):
         mock_client = _mock_auth0_response()
         with patch('utils.oauth._token.httpx.AsyncClient', return_value=mock_client):
@@ -1021,8 +1081,9 @@ class TestConfiguredApi:
         ],
         ids=['string', 'list', 'no trailing slash', 'longer name'],
     )
+    @pytest.mark.parametrize('path', [_TOKEN_PATH, _FALLBACK_TOKEN_PATH])
     def test_token_for_another_api_answers_invalid_grant(
-        self, oauth_app, caplog, grant_type, audience, status
+        self, oauth_app, caplog, grant_type, audience, status, path
     ):
         access_token = _access_token(aud=audience)
         response, _ = self._exchange(
@@ -1034,6 +1095,7 @@ class TestConfiguredApi:
                 'id_token': 'private-id',
             },
             status=status,
+            path=path,
         )
         self._assert_invalid_grant(response)
         [record] = [r for r in caplog.records if r.levelname == 'WARNING']

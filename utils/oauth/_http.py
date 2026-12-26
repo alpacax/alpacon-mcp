@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from utils.auth0_env import get_auth0_env
+from utils.auth0_env import get_auth0_env, require_user_audience
 from utils.logger import get_logger
 from utils.routes import RouteHandler
 
@@ -54,7 +54,6 @@ _CACHE_CONTROL_NO_STORE = 'no-store'
 
 _TOKEN_ENDPOINT_AUTH_NONE = 'none'
 
-_DEFAULT_AUDIENCE = 'https://alpacon.io/access/'
 _OFFLINE_ACCESS_SCOPE = 'offline_access'
 _DEFAULT_SCOPES = ('openid', 'profile', 'email', _OFFLINE_ACCESS_SCOPE)
 _MFA_SCOPE = 'mfa'
@@ -89,11 +88,9 @@ _JSON_BODY_ERRORS = (ValueError, RecursionError)
 
 
 def _get_oauth_config() -> dict[str, str]:
-    """Read the Auth0 login settings; raises ValueError if domain, id or secret is unset."""
     domain = get_auth0_env('AUTH0_ALPACON_DOMAIN', '')
     client_id = get_auth0_env('AUTH0_ALPACON_LOGIN_CLIENT_ID', '')
     client_secret = get_auth0_env('AUTH0_ALPACON_LOGIN_CLIENT_SECRET', '')
-    audience = get_auth0_env('AUTH0_ALPACON_USER_AUDIENCE', _DEFAULT_AUDIENCE)
     mfa_audience = get_auth0_env('AUTH0_ALPACON_MFA_AUDIENCE', '')
 
     if not domain:
@@ -114,7 +111,7 @@ def _get_oauth_config() -> dict[str, str]:
         'domain': domain,
         'client_id': client_id,
         'client_secret': client_secret,
-        'audience': audience,
+        'audience': require_user_audience(),
         'mfa_audience': mfa_audience,
         'auth0_base_url': f'https://{domain}',
     }
