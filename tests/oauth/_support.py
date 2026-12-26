@@ -6,6 +6,7 @@ from http import HTTPStatus
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
+import jwt
 import pytest
 from starlette.applications import Starlette
 from starlette.routing import Route
@@ -197,12 +198,21 @@ def _forge_state_under_valid_signature():
     return f'{forged}.{signature}'
 
 
+def _access_token(**claims: object) -> str:
+    """An access token for the configured API, unless `aud` says otherwise."""
+    return jwt.encode(
+        {'aud': OAUTH_ENV['AUTH0_ALPACON_USER_AUDIENCE'], **claims},
+        'unverified-test-key-of-32-bytes!!',
+        algorithm='HS256',
+    )
+
+
 def _mock_auth0_response(status_code=HTTPStatus.OK, json_data=None):
     """Create a mock httpx AsyncClient that returns the given response."""
     mock_client = AsyncMock()
     mock_resp = MagicMock()
     mock_resp.status_code = status_code
-    mock_resp.json.return_value = json_data or {'access_token': 'test-token'}
+    mock_resp.json.return_value = json_data or {'access_token': _access_token()}
     mock_client.post.return_value = mock_resp
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock(return_value=None)

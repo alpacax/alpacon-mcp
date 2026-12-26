@@ -13,6 +13,7 @@ from tests.oauth._support import (
     EXEMPT_REDIRECT_URI,
     LISTED_REDIRECT_URI,
     MALFORMED_REDIRECT_URI,
+    OAUTH_ENV,
     OTHER_DEVICE_ID,
     PKCE_CHALLENGE,
     PKCE_PARAMS,
@@ -22,6 +23,7 @@ from tests.oauth._support import (
     TEST_NONCE,
     TEST_RESOURCE_URL,
     UNLISTED_PATH_URI,
+    _access_token,
     _issued_nonce,
     _mock_auth0_response,
     _state_payload,
@@ -461,6 +463,7 @@ class TestOAuthAuthorize:
                 'response_type': _RESPONSE_TYPE_CODE,
                 'scope': 'openid profile email offline_access mfa',
                 'redirect_uri': 'http://localhost:8080/callback',
+                'audience': 'https://other.example.com/',
                 **PKCE_PARAMS,
             },
             follow_redirects=False,
@@ -821,6 +824,106 @@ class TestAuthorizePkceChallengeFormat:
         assert 'S256' in response.json()['error_description']
 
 
+class TestAuthorizeAudience:
+    @pytest.mark.parametrize(
+        'sent',
+        [
+            [],
+            [('audience', 'https://other.example.com/')],
+            [
+                ('audience', OAUTH_ENV['AUTH0_ALPACON_USER_AUDIENCE']),
+                ('audience', 'https://other.example.com/'),
+            ],
+            [('audience', '')],
+            [('resource', f'{TEST_RESOURCE_URL}/mcp')],
+        ],
+        ids=['absent', 'once', 'repeated', 'empty', 'resource'],
+    )
+    @pytest.mark.parametrize('path', [_AUTHORIZE_PATH, _FALLBACK_AUTHORIZE_PATH])
+    def test_the_configured_api_is_requested(self, oauth_app, path, sent):
+        response = oauth_app.get(
+            path,
+            params=[
+                ('response_type', 'code'),
+                ('redirect_uri', LISTED_REDIRECT_URI),
+                *PKCE_PARAMS.items(),
+                *sent,
+            ],
+            follow_redirects=False,
+        )
+        assert response.status_code == HTTPStatus.FOUND
+        forwarded = parse_qs(urlparse(response.headers['location']).query)
+        assert forwarded['audience'] == [OAUTH_ENV['AUTH0_ALPACON_USER_AUDIENCE']]
+
+
+@pytest.mark.parametrize('path', [_AUTHORIZE_PATH, _FALLBACK_AUTHORIZE_PATH])
+class TestAuthorizeParameters:
+    """What a client sends and what the redirect to Auth0 carries."""
+
+    BASE = {
+        'redirect_uri': LISTED_REDIRECT_URI,
+        'scope': 'openid offline_access',
+        **PKCE_PARAMS,
+    }
+
+    def _forwarded(self, app, path, **sent):
+        response = app.get(path, params={**self.BASE, **sent}, follow_redirects=False)
+        assert response.status_code == HTTPStatus.FOUND
+        query = urlparse(response.headers['location']).query
+        return parse_qs(query, keep_blank_values=True)
+
+    def test_a_sign_in_carries_its_own_parameters(self, oauth_app, path):
+        assert self._forwarded(oauth_app, path).keys() == {
+            'audience',
+            'client_id',
+            'code_challenge',
+            'code_challenge_method',
+            'redirect_uri',
+            'response_type',
+            'scope',
+            'state',
+        }
+
+    @pytest.mark.parametrize(
+        ('name', 'value'),
+        [
+            ('nonce', 'client-nonce'),
+            ('organization', 'org_example'),
+            ('connection', 'example-connection'),
+            ('prompt', 'consent'),
+            ('login_hint', 'person@example.com'),
+            ('max_age', '600'),
+            ('acr_values', 'example-acr'),
+            ('ui_locales', 'ko en'),
+            ('screen_hint', 'signup'),
+        ],
+    )
+    def test_a_sign_in_parameter_is_passed_on(self, oauth_app, path, name, value):
+        assert self._forwarded(oauth_app, path, **{name: value})[name] == [value]
+
+    @pytest.mark.parametrize(
+        'name',
+        [
+            'resource',
+            'response_mode',
+            'request',
+            'request_uri',
+            'authorization_details',
+            'extra',
+        ],
+    )
+    def test_another_parameter_signs_in_as_usual(self, oauth_app, path, name):
+        usual = self._forwarded(oauth_app, path)
+        assert self._forwarded(oauth_app, path, **{name: 'value'}).keys() == (
+            usual.keys()
+        )
+
+    @pytest.mark.parametrize('sent', ['code', 'token', 'code id_token', ''])
+    def test_the_code_flow_is_used(self, oauth_app, path, sent):
+        forwarded = self._forwarded(oauth_app, path, response_type=sent)
+        assert forwarded['response_type'] == [_RESPONSE_TYPE_CODE]
+
+
 class TestAuthorizePkceDuplicateParams:
     """The value the gate checks must be the value forwarded upstream.
     request.query_params is last-wins and urlencode reuses it; getlist would break that.
@@ -948,7 +1051,7 @@ class TestConnectionIdentity:
             assert 'prompt' not in query
             assert 'max_age' not in query
 
-            access_token = 'upstream-access-token'
+            access_token = _access_token()
             mock_client = _mock_auth0_response(json_data={'access_token': access_token})
             with patch(
                 'utils.oauth._token.httpx.AsyncClient', return_value=mock_client

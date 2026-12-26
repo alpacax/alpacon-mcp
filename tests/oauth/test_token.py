@@ -1,29 +1,37 @@
 """The token endpoint: grant handling and the proxied Auth0 exchange."""
 
+import base64
 import json
 import sys
+import time
 from http import HTTPStatus
 from unittest.mock import patch
 
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 from tests.oauth._support import (
     DEVICE_ID,
+    OAUTH_ENV,
     OTHER_DEVICE_ID,
     TEST_AUTH0_ALPACON_DOMAIN,
     TEST_CLIENT_ID,
     TEST_CLIENT_SECRET,
     TEST_RESOURCE_URL,
     MockMCPServer,
+    _access_token,
     _mock_auth0_response,
 )
+from utils.auth import _get_auth0_config, decode_jwt
 from utils.oauth import register_oauth_routes
 from utils.oauth._http import (
     _CALLBACK_PATH,
     _ERROR_INVALID_GRANT,
     _ERROR_INVALID_REQUEST,
+    _FALLBACK_TOKEN_PATH,
     _FORM_CONTENT_TYPE,
     _GRANT_AUTHORIZATION_CODE,
     _GRANT_REFRESH_TOKEN,
@@ -182,7 +190,10 @@ class TestOAuthToken:
     def test_token_refresh_unseals_the_device_id(self, oauth_app):
         """A sealed refresh token reaches Auth0 bare, with its device id beside it."""
         mock_client = _mock_auth0_response(
-            json_data={'access_token': 'new-access', 'refresh_token': 'v1.rotated'}
+            json_data={
+                'access_token': _access_token(jti='new'),
+                'refresh_token': 'v1.rotated',
+            }
         )
         with patch('utils.oauth._token.httpx.AsyncClient', return_value=mock_client):
             response = oauth_app.post(
@@ -200,7 +211,10 @@ class TestOAuthToken:
     def test_token_refresh_reseals_the_rotated_token(self, oauth_app):
         """Auth0 rotates refresh tokens, so the new one leaves under the same id."""
         mock_client = _mock_auth0_response(
-            json_data={'access_token': 'new-access', 'refresh_token': 'v1.rotated'}
+            json_data={
+                'access_token': _access_token(jti='new'),
+                'refresh_token': 'v1.rotated',
+            }
         )
         with patch('utils.oauth._token.httpx.AsyncClient', return_value=mock_client):
             response = oauth_app.post(
@@ -211,7 +225,7 @@ class TestOAuthToken:
                 },
             )
         body = response.json()
-        assert body['access_token'] == 'new-access'
+        assert body['access_token'] == _access_token(jti='new')
         assert _open_seal(_SEAL_KIND_REFRESH, body['refresh_token']) == (
             'v1.rotated',
             DEVICE_ID,
@@ -223,7 +237,10 @@ class TestOAuthToken:
         legacy = _seal_refresh_token('v1.refresh', DEVICE_ID)
         monkeypatch.setenv('ALPACON_MCP_GRANT_SECRET', 'b2' * 32)
         mock_client = _mock_auth0_response(
-            json_data={'access_token': 'new-access', 'refresh_token': 'v1.rotated'}
+            json_data={
+                'access_token': _access_token(jti='new'),
+                'refresh_token': 'v1.rotated',
+            }
         )
         with patch('utils.oauth._token.httpx.AsyncClient', return_value=mock_client):
             response = oauth_app.post(
@@ -402,7 +419,10 @@ class TestOAuthToken:
         The scope sent to /authorize already carried the id, so no body field is needed.
         """
         mock_client = _mock_auth0_response(
-            json_data={'access_token': 'jwt', 'refresh_token': 'v1.first'}
+            json_data={
+                'access_token': _access_token(jti='first'),
+                'refresh_token': 'v1.first',
+            }
         )
         with patch('utils.oauth._token.httpx.AsyncClient', return_value=mock_client):
             response = oauth_app.post(
@@ -423,7 +443,10 @@ class TestOAuthToken:
     def test_token_auth_code_seals_the_refresh_token(self, oauth_app):
         """The refresh token leaves under the id the code came in with."""
         mock_client = _mock_auth0_response(
-            json_data={'access_token': 'jwt', 'refresh_token': 'v1.first'}
+            json_data={
+                'access_token': _access_token(jti='first'),
+                'refresh_token': 'v1.first',
+            }
         )
         with patch('utils.oauth._token.httpx.AsyncClient', return_value=mock_client):
             response = oauth_app.post(
@@ -434,7 +457,7 @@ class TestOAuthToken:
                 },
             )
         body = response.json()
-        assert body['access_token'] == 'jwt'
+        assert body['access_token'] == _access_token(jti='first')
         assert _open_seal(_SEAL_KIND_REFRESH, body['refresh_token']) == (
             'v1.first',
             DEVICE_ID,
@@ -681,7 +704,10 @@ class TestRefreshFailureLogging:
                 },
             )
         assert response.status_code == status
-        assert response.json() == body
+        assert response.json() == {
+            'error': 'invalid_grant',
+            'error_description': description,
+        }
         [record] = [r for r in caplog.records if r.levelname == 'WARNING']
         assert 'error: invalid_grant' in record.getMessage()
         assert f'description_class: other, status: {status}' in record.getMessage()
@@ -789,7 +815,10 @@ class TestRefreshFailureLogging:
                     'refresh_token': _seal_refresh_token('private-refresh', DEVICE_ID),
                 },
             )
-        assert response.json() == body
+        answer = {'error': error}
+        if isinstance(description, str):
+            answer['error_description'] = description
+        assert response.json() == answer
         [record] = [r for r in caplog.records if r.levelname == 'WARNING']
         assert f'description_class: {classification},' in record.getMessage()
         if isinstance(description, str):
@@ -841,7 +870,7 @@ def test_registered_client_exchanges_grants_with_pinned_auth0_client(
     assert device_id is not None
     mock_client = _mock_auth0_response(
         json_data={
-            'access_token': 'access',
+            'access_token': _access_token(),
             'refresh_token': 'rotated',
             'expires_in': 3600,
         }
@@ -910,3 +939,300 @@ def test_registered_client_rejects_another_instances_grant(oauth_app, grant_type
     assert response.status_code == HTTPStatus.BAD_REQUEST
     assert response.json()['error'] == 'invalid_grant'
     upstream.assert_not_called()
+
+
+CONFIGURED_API = OAUTH_ENV['AUTH0_ALPACON_USER_AUDIENCE']
+USERINFO_API = f'https://{TEST_AUTH0_ALPACON_DOMAIN}/userinfo'
+
+
+def _encoded(value: object) -> str:
+    return base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b'=').decode()
+
+
+@pytest.mark.parametrize(
+    'grant_type', [_GRANT_AUTHORIZATION_CODE, _GRANT_REFRESH_TOKEN]
+)
+class TestConfiguredApi:
+    """/oauth/token checks the access token's `aud` against the configured API."""
+
+    def _exchange(
+        self,
+        app,
+        grant_type,
+        auth0_body,
+        status=HTTPStatus.OK,
+        path=_TOKEN_PATH,
+        **sent,
+    ):
+        field, seal = (
+            ('code', _seal_code)
+            if grant_type == _GRANT_AUTHORIZATION_CODE
+            else ('refresh_token', _seal_refresh_token)
+        )
+        mock_client = _mock_auth0_response(status_code=status, json_data=auth0_body)
+        if isinstance(auth0_body, Exception):
+            mock_client.post.return_value.json.side_effect = auth0_body
+        with patch('utils.oauth._token.httpx.AsyncClient', return_value=mock_client):
+            response = app.post(
+                path,
+                data={
+                    'grant_type': grant_type,
+                    field: seal('upstream-value', DEVICE_ID),
+                    **sent,
+                },
+            )
+        return response, mock_client.post.call_args.kwargs['data']
+
+    def _assert_invalid_grant(self, response):
+        assert response.status_code == HTTPStatus.BAD_REQUEST
+        assert response.json().keys() == {'error', 'error_description'}
+        assert response.json()['error'] == _ERROR_INVALID_GRANT
+
+    @pytest.mark.parametrize(
+        'audience',
+        [CONFIGURED_API, [CONFIGURED_API], [CONFIGURED_API, USERINFO_API]],
+        ids=['string', 'list', 'list with userinfo'],
+    )
+    @pytest.mark.parametrize('status', [HTTPStatus.OK, HTTPStatus.CREATED])
+    def test_token_for_the_configured_api_is_returned(
+        self, oauth_app, caplog, grant_type, audience, status
+    ):
+        access_token = _access_token(aud=audience)
+        response, _ = self._exchange(
+            oauth_app,
+            grant_type,
+            {'access_token': access_token, 'refresh_token': 'v1.r', 'id_token': 'id'},
+            status=status,
+        )
+        assert response.status_code == status
+        assert not [r for r in caplog.records if r.levelname == 'WARNING']
+        assert response.json()['access_token'] == access_token
+        assert response.json()['id_token'] == 'id'
+        assert _open_seal(_SEAL_KIND_REFRESH, response.json()['refresh_token'])
+
+    @pytest.mark.parametrize('status', [HTTPStatus.OK, HTTPStatus.CREATED])
+    @pytest.mark.parametrize(
+        'audience',
+        [
+            'https://other.example.com/',
+            ['https://other.example.com/', USERINFO_API],
+            CONFIGURED_API.rstrip('/'),
+            f'{CONFIGURED_API}more',
+        ],
+        ids=['string', 'list', 'no trailing slash', 'longer name'],
+    )
+    def test_token_for_another_api_answers_invalid_grant(
+        self, oauth_app, caplog, grant_type, audience, status
+    ):
+        access_token = _access_token(aud=audience)
+        response, _ = self._exchange(
+            oauth_app,
+            grant_type,
+            {
+                'access_token': access_token,
+                'refresh_token': 'v1.private-refresh',
+                'id_token': 'private-id',
+            },
+            status=status,
+        )
+        self._assert_invalid_grant(response)
+        [record] = [r for r in caplog.records if r.levelname == 'WARNING']
+        assert f'grant_type: {grant_type}' in record.getMessage()
+        for private in (access_token, 'private-', 'other.example', CONFIGURED_API):
+            assert private not in response.text
+            assert private not in str(record.__dict__)
+
+    @pytest.mark.parametrize(
+        'access_token',
+        [
+            'opaque-token',
+            '',
+            None,
+            ['not', 'a', 'string'],
+            'a.b.c',
+            f'{_encoded({"alg": "RS256"})}.{_encoded([CONFIGURED_API])}.c2ln',
+            _access_token(aud=None),
+            _access_token(aud=''),
+            _access_token(aud=[]),
+            _access_token(aud=7),
+            _access_token(aud={CONFIGURED_API: True}),
+            _access_token(aud=[CONFIGURED_API, 7]),
+        ],
+        ids=[
+            'opaque',
+            'empty',
+            'null',
+            'not a string',
+            'malformed',
+            'payload not an object',
+            'null aud',
+            'empty aud',
+            'empty list aud',
+            'number aud',
+            'object aud',
+            'mixed list aud',
+        ],
+    )
+    def test_token_without_a_readable_audience_answers_invalid_grant(
+        self, oauth_app, grant_type, access_token
+    ):
+        response, _ = self._exchange(
+            oauth_app,
+            grant_type,
+            {'access_token': access_token, 'refresh_token': 'v1.r', 'id_token': 'id'},
+        )
+        self._assert_invalid_grant(response)
+
+    @pytest.mark.parametrize('path', [_TOKEN_PATH, _FALLBACK_TOKEN_PATH])
+    @pytest.mark.parametrize('status', [HTTPStatus.OK, HTTPStatus.CREATED])
+    def test_unreadable_response_answers_server_error(
+        self, oauth_app, caplog, path, grant_type, status
+    ):
+        response, _ = self._exchange(
+            oauth_app, grant_type, ValueError('not JSON'), status=status, path=path
+        )
+        assert response.status_code == HTTPStatus.BAD_GATEWAY
+        assert response.json() == {
+            'error': 'server_error',
+            'error_description': 'Auth0 returned unexpected response format',
+        }
+        assert len([r for r in caplog.records if r.levelname == 'WARNING']) == 1
+
+    @pytest.mark.parametrize(
+        'body',
+        [
+            {'refresh_token': 'v1.r', 'id_token': 'id'},
+            [{'access_token': _access_token()}],
+        ],
+        ids=['no access token', 'not an object'],
+    )
+    def test_response_without_an_access_token_answers_invalid_grant(
+        self, oauth_app, grant_type, body
+    ):
+        response, _ = self._exchange(oauth_app, grant_type, body)
+        self._assert_invalid_grant(response)
+
+    def test_client_audience_and_resource_use_the_configured_api(
+        self, oauth_app, grant_type
+    ):
+        response, forwarded = self._exchange(
+            oauth_app,
+            grant_type,
+            {'access_token': _access_token()},
+            audience=['https://other.example.com/', 'https://second.example.com/'],
+            resource=f'{TEST_RESOURCE_URL}/mcp',
+        )
+        assert response.status_code == HTTPStatus.OK
+        assert 'audience' not in forwarded
+        assert 'resource' not in forwarded
+
+    @pytest.mark.parametrize(
+        ('audience', 'accepted'),
+        [
+            ('https://alpacon.io/', True),
+            (['https://alpacon.io/', USERINFO_API], True),
+            ('https://alpacon.io/access/', False),
+            (['https://alpacon.io/', 7], False),
+        ],
+        ids=['configured', 'list', 'longer name', 'mixed list'],
+    )
+    def test_token_endpoint_and_verifier_accept_the_same_audience(
+        self, oauth_app, monkeypatch, grant_type, audience, accepted
+    ):
+        monkeypatch.setenv('AUTH0_ALPACON_USER_AUDIENCE', 'https://alpacon.io/')
+        config = _get_auth0_config()
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        access_token = jwt.encode(
+            {
+                'aud': audience,
+                'iss': config['issuer'],
+                'exp': int(time.time()) + 600,
+            },
+            key,
+            algorithm='RS256',
+        )
+        verified = decode_jwt(access_token, key.public_key(), config) is not None
+        response, _ = self._exchange(
+            oauth_app, grant_type, {'access_token': access_token}
+        )
+        assert verified is accepted
+        assert (response.status_code == HTTPStatus.OK) is accepted
+
+    @pytest.mark.parametrize('path', [_TOKEN_PATH, _FALLBACK_TOKEN_PATH])
+    @pytest.mark.parametrize(
+        ('status', 'error'),
+        [
+            (HTTPStatus.BAD_REQUEST, 'invalid_grant'),
+            (HTTPStatus.FORBIDDEN, 'invalid_grant'),
+            (HTTPStatus.TOO_MANY_REQUESTS, 'too_many_requests'),
+            (HTTPStatus.INTERNAL_SERVER_ERROR, 'server_error'),
+            (HTTPStatus.SERVICE_UNAVAILABLE, 'temporarily_unavailable'),
+        ],
+    )
+    def test_error_answer_keeps_its_error_and_status(
+        self, oauth_app, path, grant_type, status, error
+    ):
+        response, _ = self._exchange(
+            oauth_app,
+            grant_type,
+            {'error': error, 'error_description': 'Why.', 'extra': 'value'},
+            status=status,
+            path=path,
+        )
+        assert response.status_code == status
+        assert response.json() == {'error': error, 'error_description': 'Why.'}
+        assert response.headers['cache-control'] == 'no-store'
+
+    def test_error_answer_without_a_description(self, oauth_app, grant_type):
+        response, _ = self._exchange(
+            oauth_app,
+            grant_type,
+            {'error': 'invalid_grant', 'extra': 'value'},
+            status=HTTPStatus.FORBIDDEN,
+        )
+        assert response.status_code == HTTPStatus.FORBIDDEN
+        assert response.json() == {'error': 'invalid_grant'}
+
+    @pytest.mark.parametrize('path', [_TOKEN_PATH, _FALLBACK_TOKEN_PATH])
+    @pytest.mark.parametrize(
+        'body',
+        [
+            {'extra': 'value'},
+            {'error': None, 'extra': 'value'},
+            {'error': ''},
+            {'error': {'extra': 'value'}},
+            [{'extra': 'value'}],
+            'value',
+            ValueError('not JSON'),
+        ],
+        ids=[
+            'no error',
+            'null error',
+            'empty error',
+            'object error',
+            'list',
+            'string',
+            'unreadable',
+        ],
+    )
+    @pytest.mark.parametrize(
+        'status',
+        [
+            HTTPStatus.TEMPORARY_REDIRECT,
+            HTTPStatus.BAD_REQUEST,
+            HTTPStatus.TOO_MANY_REQUESTS,
+            HTTPStatus.BAD_GATEWAY,
+        ],
+    )
+    def test_error_answer_without_an_error_is_a_server_error(
+        self, oauth_app, caplog, path, grant_type, status, body
+    ):
+        response, _ = self._exchange(
+            oauth_app, grant_type, body, status=status, path=path
+        )
+        assert response.status_code == status
+        assert response.json() == {
+            'error': 'server_error',
+            'error_description': 'Auth0 returned unexpected response format',
+        }
+        assert 'extra' not in caplog.text

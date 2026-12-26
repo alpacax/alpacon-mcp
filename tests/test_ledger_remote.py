@@ -98,6 +98,9 @@ REMOTE_ENV = {
 }
 
 
+API = OAUTH_ENV['AUTH0_ALPACON_USER_AUDIENCE']
+
+
 def _jwt(sub: str, exp: int | None = None, **extra: object) -> str:
     claims: dict[str, object] = {'sub': sub, **extra}
     if exp is not None:
@@ -691,7 +694,7 @@ class TestTokenEndpoint:
         assert auth0.post.call_args.kwargs['data']['scope'] == 'openid offline_access'
 
     def test_a_failure_record_rides_without_a_subject_check(self, oauth):
-        access = _jwt(ALICE, int(time.time()) + 600)
+        access = _jwt(ALICE, int(time.time()) + 600, aud=API)
         failed = LedgerGrant.failed(WORKSPACE)
         body = self._exchange(
             oauth, {'access_token': access}, seal_grant(ledger_grant_key(), failed)
@@ -702,9 +705,15 @@ class TestTokenEndpoint:
         )
 
     def _exchange(
-        self, oauth, auth0_body, ledger: str, grant_type='authorization_code'
+        self,
+        oauth,
+        auth0_body,
+        ledger: str,
+        grant_type='authorization_code',
+        status=HTTPStatus.OK,
+        auth0_status=HTTPStatus.OK,
     ):
-        auth0 = _mock_auth0_response(json_data=auth0_body)
+        auth0 = _mock_auth0_response(status_code=auth0_status, json_data=auth0_body)
         if grant_type == 'authorization_code':
             data = {
                 'grant_type': grant_type,
@@ -717,16 +726,19 @@ class TestTokenEndpoint:
             }
         with patch('utils.oauth._token.httpx.AsyncClient', return_value=auth0):
             response = oauth.post('/oauth/token', data=data)
-        assert response.status_code == HTTPStatus.OK
+        assert response.status_code == status
         return response.json()
 
-    def test_the_access_token_carries_the_grant(self, oauth):
+    @pytest.mark.parametrize('status', [HTTPStatus.OK, HTTPStatus.CREATED])
+    def test_the_access_token_carries_the_grant(self, oauth, status):
         grant = _grant()
-        access = _jwt(ALICE, int(time.time()) + 600)
+        access = _jwt(ALICE, int(time.time()) + 600, aud=API)
         body = self._exchange(
             oauth,
             {'access_token': access, 'refresh_token': 'v1.rt'},
             seal_grant(ledger_grant_key(), grant),
+            status=status,
+            auth0_status=status,
         )
 
         assert unwrap_access_token(ledger_grant_key(), body['access_token']) == (
@@ -738,7 +750,7 @@ class TestTokenEndpoint:
         assert open_grant(ledger_grant_key(), opened[2]) == grant
 
     def test_a_grant_for_another_person_is_dropped(self, oauth):
-        access = _jwt(BOB, int(time.time()) + 600)
+        access = _jwt(BOB, int(time.time()) + 600, aud=API)
         body = self._exchange(
             oauth,
             {'access_token': access, 'refresh_token': 'v1.rt'},
@@ -750,7 +762,7 @@ class TestTokenEndpoint:
         assert opened[2] == ''
 
     def test_a_refresh_carries_the_grant_until_it_expires(self, oauth):
-        access = _jwt(ALICE, int(time.time()) + 600)
+        access = _jwt(ALICE, int(time.time()) + 600, aud=API)
         live = self._exchange(
             oauth,
             {'access_token': access, 'refresh_token': 'v1.rt'},
@@ -770,8 +782,24 @@ class TestTokenEndpoint:
         assert opened is not None
         assert opened[2] == ''
 
+    @pytest.mark.parametrize('grant_type', ['authorization_code', 'refresh_token'])
+    def test_token_for_another_api_with_a_grant_answers_invalid_grant(
+        self, oauth, grant_type
+    ):
+        ledger = seal_grant(ledger_grant_key(), _grant())
+        access = _jwt(ALICE, int(time.time()) + 600, aud='https://other.example.com/')
+        body = self._exchange(
+            oauth,
+            {'access_token': access, 'refresh_token': 'v1.rt'},
+            ledger,
+            grant_type=grant_type,
+            status=HTTPStatus.BAD_REQUEST,
+        )
+        assert body.keys() == {'error', 'error_description'}
+        assert body['error'] == 'invalid_grant'
+
     def test_no_grant_leaves_the_access_token_bare(self, oauth):
-        access = _jwt(ALICE, int(time.time()) + 600)
+        access = _jwt(ALICE, int(time.time()) + 600, aud=API)
         body = self._exchange(oauth, {'access_token': access}, '')
         assert body['access_token'] == access
 
