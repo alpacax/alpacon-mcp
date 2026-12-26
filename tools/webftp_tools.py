@@ -495,7 +495,7 @@ async def webftp_sessions_list(
 
 
 @mcp_tool_handler(
-    description='Upload a local file to a remote server. Reads the local file, transfers it via S3 presigned URL, and places it at the specified remote path on the server. In remote mode (ALPACON_MCP_AUTH_ENABLED=true) the MCP server cannot reach your local filesystem, so this returns error code remote_mode_unsupported; use webftp_upload_content instead. When to use: transferring a single file to a server. Related: webftp_bulk_upload (multiple files), webftp_download_file (download from server), webftp_uploads_list (check upload history), work_session_create (create a Work Session).',
+    description='Upload a local file to a remote server. Reads the local file, transfers it via S3 presigned URL, and places it at the specified remote path on the server. In remote mode (ALPACON_MCP_AUTH_ENABLED=true) the MCP server cannot reach your local filesystem, so this returns error code remote_mode_unsupported; use webftp_upload_content instead. When to use: transferring a single file to a server. To run a script on the server, do not upload it first: execute_file with write_file=true uploads and runs it in one call. Related: webftp_bulk_upload (multiple files), webftp_download_file (download from server), webftp_uploads_list (check upload history), work_session_create (create a Work Session).',
     annotations=ADDITIVE,
     meta={'anthropic/searchHint': 'file upload transfer scp sftp send server'},
 )
@@ -601,6 +601,8 @@ async def webftp_upload_file(
         'Use this when you have the file content directly rather than a local file path. '
         'Suitable for: remote mode (streamable-http), Claude Desktop file attachments, '
         'or when Claude Code reads a file with its Read tool. '
+        'To run a script on the server, do not upload it first: execute_file '
+        'with write_file=true uploads and runs it in one call. '
         'Related: webftp_upload_file (local path), webftp_download_file.'
     ),
     annotations=ADDITIVE,
@@ -915,7 +917,7 @@ async def webftp_downloads_list(
 
 
 @mcp_tool_handler(
-    description='Upload multiple local files to a remote server in a single operation. All files are placed in the same destination directory. Uses S3 presigned URLs with concurrent uploads. In remote mode (ALPACON_MCP_AUTH_ENABLED=true) the MCP server cannot reach your local filesystem, so this returns error code remote_mode_unsupported; use webftp_upload_content instead. When to use: uploading several files at once (more efficient than repeated webftp_upload_file calls). Related: webftp_upload_file (single file), webftp_bulk_download (download multiple), work_session_create (create a Work Session). Note: All files go to the same remote directory.',
+    description='Upload multiple local files to a remote server in a single operation. All files are placed in the same destination directory. Uses S3 presigned URLs with concurrent uploads. In remote mode (ALPACON_MCP_AUTH_ENABLED=true) the MCP server cannot reach your local filesystem, so this returns error code remote_mode_unsupported; use webftp_upload_content instead. When to use: uploading several files at once (more efficient than repeated webftp_upload_file calls). To run a script on the server, do not upload it first: execute_file with write_file=true uploads and runs it in one call. Related: webftp_upload_file (single file), webftp_bulk_download (download multiple), work_session_create (create a Work Session). Note: All files go to the same remote directory.',
     annotations=ADDITIVE,
     meta={'anthropic/searchHint': 'bulk upload multiple files batch transfer'},
 )

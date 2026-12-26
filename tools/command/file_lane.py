@@ -1,5 +1,6 @@
 """Verified-file execution guidance for command results."""
 
+import json
 import re
 from collections.abc import MutableMapping
 from typing import TypedDict
@@ -96,6 +97,54 @@ _SCRIPT_BODY_HINT = (
     '(Commands) before you send the script. No MCP tool cancels it.'
 )
 
+#: Attached to a finished shell-lane command that carried or ran a script. The
+#: server suggests execute_file only while a command is held, so one approved
+#: without a hold would otherwise teach the caller nothing.
+_SCRIPT_BODY_RAN_HINT = (
+    'This command line carried a script. Next time you want to run one, {save}, '
+    'and send it with '
+    'execute_file and write_file=true, which writes it to the host and runs it '
+    'in one call. That call runs the script, so do not use it only to save or '
+    'check one. Set interpreter to the absolute path of the one the script '
+    'needs; the default is /bin/bash.'
+)
+_SAVE_WHOLE_LINE = (
+    'move the whole line into one script, any sudo, ssh or container command included'
+)
+_SAVE_DECODED = (
+    'put the script itself, decoded, in one file with any sudo, ssh or '
+    'container command it runs under'
+)
+_SCRIPT_RAN_WHY = (
+    ' Keep the server, account and Work Session of this call. The reviewer can '
+    'then read the script, and an approver can let an unchanged script run '
+    'again without review. The Work Session needs the command and webftp '
+    'scopes. If the server answers that it cannot run verified files, keep '
+    'using execute_command there. Do not rerun this command only to switch.'
+)
+
+_SCRIPT_INTERPRETERS = r'(?:(?:ba|z|da|k)?sh|python[0-9.]*|perl|ruby|node)'
+_SCRIPT_SUFFIXES = r'\.(?:sh|bash|py|pl|rb)'
+_HEREDOC_RE = re.compile(r'(?:^|[^<])<<-?\s*\\?[\'"]?[A-Za-z_]\w*[\'"]?[^\n]*\n')
+_INLINE_PROGRAM_RE = re.compile(
+    rf'(?:^|[\s;&|(/\'"]){_SCRIPT_INTERPRETERS}\s+(?:-\w+\s+)*-\w*[ce]\s'
+)
+_DECODED_SCRIPT_RE = re.compile(
+    r'base64\s+(?:-d|-D|--decode)\b[^\n]*?'
+    rf'(?:\|\s*(?:sudo\s+)?(?:/\S*/)?{_SCRIPT_INTERPRETERS}\b'
+    rf'|(?:>|\btee\s)\s*\S+{_SCRIPT_SUFFIXES}\b)'
+)
+_SHEBANG_RE = re.compile(r'#!\s*/\S')
+#: A shell's -n, which reads a script without running it.
+_SYNTAX_CHECK_RE = re.compile(
+    r'(?:^|[\s;&|(/\'"])(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*n\w*(?:\s|$)'
+)
+_INTERPRETER_NAME_RE = re.compile(_SCRIPT_INTERPRETERS)
+#: Characters that make a command line more than plain words.
+_SHELL_SPECIAL = frozenset('\'"\\`$&|;<>()[]{}*?~#!\n\r')
+#: A one-line -c or -e program is readable as it is, so it is not a script.
+_MIN_INLINE_PROGRAM_NEWLINES = 1
+
 #: Signals the server may name in `script_body_suggestion`.
 _SCRIPT_BODY_SIGNALS = frozenset({'embedded_script'})
 
@@ -143,6 +192,55 @@ def _rerun_coordinates(result: _CommandRecord) -> dict[str, str]:
         ),
     )
     return {key: value for key, value in candidates if isinstance(value, str) and value}
+
+
+def _script_path_ran_hint(command: str) -> str | None:
+    """The hint for a line that is exactly an interpreter, an absolute script
+    path and plain arguments, the only form execute_file runs the same way.
+    Anything else, such as sudo, ssh or an interpreter option, gets None."""
+    words = command.split()
+    if (
+        _SHELL_SPECIAL.intersection(command)
+        or len(words) < 2
+        or not words[1].startswith('/')
+    ):
+        return None
+    interpreter, path, *args = words
+    name = interpreter.rpartition('/')[2]
+    if not _INTERPRETER_NAME_RE.fullmatch(name):
+        return None
+    if interpreter.startswith('/'):
+        interpreter_hint = f'interpreter="{interpreter}"'
+    elif interpreter == name:
+        interpreter_hint = f"interpreter set to the absolute path 'command -v {name}' prints on the host"
+    else:
+        return None
+    return (
+        'This command line ran a script by its path. Next time, run it with '
+        f'execute_file, path="{path}", {interpreter_hint}, '
+        f'args={json.dumps(args)} and read_from_server=true.'
+    )
+
+
+def _script_ran_hint(command: str) -> str | None:
+    """The execute_file pointer for a finished command line that carried a
+    script body or ran a script by its path, or None."""
+    if _SYNTAX_CHECK_RE.search(command):
+        return None
+    # An encoded payload saved as it is would still hide the script.
+    if _DECODED_SCRIPT_RE.search(command):
+        return _SCRIPT_BODY_RAN_HINT.format(save=_SAVE_DECODED) + _SCRIPT_RAN_WHY
+    if (
+        _SHEBANG_RE.search(command)
+        or _HEREDOC_RE.search(command)
+        or (
+            command.count('\n') >= _MIN_INLINE_PROGRAM_NEWLINES
+            and _INLINE_PROGRAM_RE.search(command)
+        )
+    ):
+        return _SCRIPT_BODY_RAN_HINT.format(save=_SAVE_WHOLE_LINE) + _SCRIPT_RAN_WHY
+    path_hint = _script_path_ran_hint(command)
+    return path_hint and path_hint + _SCRIPT_RAN_WHY
 
 
 def _stdin_was_fed(result: _CommandRecord, stdin_fed: bool) -> bool:

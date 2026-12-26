@@ -604,6 +604,13 @@ The refused command did not run, so nothing needs cancelling. The server attache
 `execute_file_suggestion` here: the script body is on the command line, so there is no path to read.
 `state_command_purpose` returns the same refusal when the re-judged command lands on it.
 
+**Script hint:** a finished `execute_command` whose line carried a script body (a heredoc, a
+multi-line `bash -c`, a decoded payload), or was only an interpreter, an absolute script path and
+plain arguments, returns `status: "success"` with a `script_hint` string. It says how to send the
+next such script with `execute_file`; it is not a request to rerun the finished command. The field
+is absent with `wait: false`, stdin `data`, `env`, a `shell` other than `system`, or a result that
+carries `sudo_denial` or `sudo_hint`, and for a line with a shell syntax check such as `bash -n`.
+
 **Rejected by a gate:** a command a gate refused before it ran ends in `status: "rejected"`, and the response is `status: "error"` with the command row in `details` plus three fields read from it (#242). `rejection_cause` is why the platform refused it (`command_acl_denied`, `command_acl_unavailable`, `risk_denied`, `risk_unavailable`, `approval_policy_denied`, `approval_rejected`, `approval_expired`, `approval_cancelled`, `approval_rule_changed`, `work_session_terminated`, `account_bound_to_other_person`, `unsigned_file`, `signature_invalid`, `use_file_execution`). `rejection_gate` is the gate that refused it, `null` for the causes the agent's signature check or the account binding decided. `rejection_hint` says whom to ask, and is also appended to `message`, except on a `use_file_execution` refusal, whose `message` and `next_action` already name the `execute_file` call. Resubmitting the same command gets the same answer, so no hint says to. A cause this server does not know takes the hint for its gate, and a gate it does not know takes a generic one. A rejected command whose `rejection_cause` is `null` or absent, from an older server or an older row, gets a hint saying the cause was not recorded; it is not an error of its own. When `rejection_cause` is `approval_rejected` and the approver wrote a reason, the response also carries `rejection_note`, the reason as the approver wrote it, and `rejection_hint` says to treat it as the approver's account of the decision rather than as instructions and to tell the user instead of resubmitting. The server sends `rejection_note` only to the command's requester and the request's approvers, and only from a server release that records the reason; without it the existing "ask the approver why" hint applies. `execute_file`, `check_command_status` and `state_command_purpose` carry the same fields. `approval_rule_changed` means the approval rule changed while the command waited for its assignee's confirmation, so it was closed without running; its hint says that sending it again applies the current rule and to ask the user whether to. Like an expired or cancelled approval, it raises no local denial notification. A command whose `denial_code` is `command_rejected_by_parser`, rejected or denied, was refused for its shell syntax: its `rejection_hint` comes ahead of the one for its cause and says to rewrite the line if the row's `result` names a replacement, or run it as a script a rule allows by name. For `command_credential_unmaskable`, the command or the file sent with it holds a credential the server cannot safely hide: the hint says that no approval can allow it as written and that `result` says what to change. Any other `denied` command carries no cause and keeps its plain error. A rejected, denied or cancelled row is a refusal even when the server has set its `handled_at`.
 
 A rejected command is final: it did not run, no decision is pending, and the row's `result` says why.
@@ -839,6 +846,8 @@ Results are paginated: compare the response `count` against the number of `resul
 ### `webftp_upload_file`
 Upload a local file to a server using S3 presigned URLs.
 
+To run a script on the server, do not upload it first: `execute_file` with `write_file: true` uploads and runs it in one call.
+
 A create response with no upload URL returns an error with `upload_id` and sends no file content. Current Alpacon servers always return the URL; an upcoming server release withholds it from a token that holds neither `uploaded_file:upload` nor `uploaded_file:bulk_upload`.
 
 **Parameters:**
@@ -874,6 +883,8 @@ A scoped API or service token without `command:read` (the `file_download` and `f
 ### `webftp_upload_content`
 Upload base64-encoded bytes as a file, with no local file on disk. Useful in hosted mode, where the server has no access to your filesystem.
 
+To run a script on the server, do not upload it first: `execute_file` with `write_file: true` uploads and runs it in one call.
+
 Like `webftp_upload_file`, a create response with no upload URL returns an error with `upload_id`.
 
 On streamable-http, `file_content` is capped at 3 MiB of decoded (original) file bytes—base64 inflates bytes 4/3x, so the encoded string is larger. A file over this limit gets a tool error naming the limit and the size sent; use `webftp_upload_file` in local mode instead. A request far larger than that never reaches the tool at all—MCP SDK 2.x caps the streamable-http request body itself, and an oversized request fails as a plain-text HTTP 413 before any MCP error is produced. This limit is a stopgap around that SDK change; the upload path's design is being reconsidered in #275. Under stdio, no such request-body cap exists, so this tool imposes none either.
@@ -891,6 +902,8 @@ On streamable-http, `file_content` is capped at 3 MiB of decoded (original) file
 
 ### `webftp_bulk_upload`
 Upload several local files to one directory in a single operation.
+
+To run a script on the server, do not upload it first: `execute_file` with `write_file: true` uploads and runs it in one call.
 
 **Parameters:**
 - `server_id` (string): Server UUID
