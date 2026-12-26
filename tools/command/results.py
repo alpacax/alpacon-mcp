@@ -14,6 +14,7 @@ from tools.command.file_lane import (
     _use_file_execution_refusal,
 )
 from tools.command.pause import _attach_work_session_pause
+from tools.command.plan_step import _await_previous_step, _plan_step_held
 from tools.command.submission import (
     _COMMAND_IN_PROGRESS,
     _COMMAND_REFUSED,
@@ -39,7 +40,7 @@ from utils.common import (
 )
 from utils.error_handler import MfaStepUpRequired
 from utils.notification_context import remember_console_link
-from utils.types import JsonValue, ToolErrorResponse, ToolResponse
+from utils.types import JsonValue, ToolResponse
 
 #: The one prohibition every held-command response repeats. Each site appends
 #: its own reason—double execution here, a second approval request there—but the
@@ -145,8 +146,9 @@ def _failed_entry(exc: Exception) -> dict[str, JsonValue]:
 
 def _submission_error(
     result: JsonValue | BaseException, *, server_id: str, region: str, workspace: str
-) -> ToolErrorResponse | None:
-    """A failed command submission as a tool error; None when it was accepted."""
+) -> ToolResponse | None:
+    """A submission the server did not accept, as the tool's answer (an error, or a
+    plan step held for the previous one); None when it was accepted."""
     response = unwrap_http_result(
         result,
         default_message='Command execution failed',
@@ -154,6 +156,8 @@ def _submission_error(
         region=region,
         workspace=workspace,
     )
+    if response is not None and (held := _plan_step_held(response)) is not None:
+        return held
     if response is not None and response.get('outcome_unknown') is True:
         response['message'] += (
             f' {DO_NOT_RESUBMIT} until list_commands for this server shows it '
@@ -259,6 +263,10 @@ async def _settle_submission(
     if err := _submission_error(
         exec_data, server_id=server_id, region=region, workspace=workspace
     ):
+        if wait and err['status'] == 'held':
+            await _await_previous_step(
+                err, timeout=timeout, region=region, workspace=workspace, token=token
+            )
         return err
 
     if isinstance(exec_data, list):

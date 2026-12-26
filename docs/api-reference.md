@@ -42,7 +42,7 @@ All MCP tools follow a consistent response structure:
 }
 ```
 
-> **Note**: This is the shape of a generic HTTP error. On a 4xx, `message` is the tool's own guidance, not the raw HTTP line. A 5xx, a timeout, or an `outcome_unknown` error keeps the client's message instead, such as `Server error after N attempts`. Either way, branch on `status_code` and `error_code` rather than matching the text. Work Session gate codes take a different shape: `work_session_not_active` returns `"status": "pending_approval"` with `"category": "WORK_SESSION_PENDING"` while the session waits, or `"status": "error"` with the code in `code` once a follow-up session read shows it was decided, and every other gate code returns `"status": "error"` with the code in `code`, not `error_code`, plus `next_action`. `work_session_not_active` stays `pending_approval` when the server does not report `risk_band_pending` or that read fails, unless the read needs MFA or a new sign-in: see [`work_session_create`](#work_session_create).
+> **Note**: This is the shape of a generic HTTP error. On a 4xx, `message` is the tool's own guidance, not the raw HTTP line. A 5xx, a timeout, or an `outcome_unknown` error keeps the client's message instead, such as `Server error after N attempts`. Either way, branch on `status_code` and `error_code` rather than matching the text. Work Session gate codes take a different shape: `work_session_not_active` returns `"status": "pending_approval"` with `"category": "WORK_SESSION_PENDING"` while the session waits, or `"status": "error"` with the code in `code` once a follow-up session read shows it was decided, and every other gate code returns `"status": "error"` with the code in `code`, not `error_code`, plus `next_action`. `work_session_not_active` stays `pending_approval` when the server does not report `risk_band_pending` or that read fails, unless the read needs MFA or a new sign-in: see [`work_session_create`](#work_session_create). A command held for the previous step of a Work Session's execution plan returns `"status": "held"`, also with `code`; see Held plan step under Command API tools.
 
 When a person has blocked this AI agent, every tool returns the refusal with `status_code: 403` and `error_code: "agent_blocked"`, or `"workspace_agents_blocked"` when every AI agent in the workspace is blocked. `execute_command_multi_server` returns it in the entry of each refused server under `deploy_shell_results`. The result carries the server's `hint`, `gate: "block"`, `missing: "unblock"`, `reason_class` and `next_step: {"kind": "stop"}`, and no `recovery_hints`. Stop and tell the person you are working for: no tool can lift the block, and calling again returns the same refusal.
 
@@ -500,6 +500,24 @@ The read uses your existing access. It makes no changes and does not imply that
 the refused submission will run. An incomplete or unsupported step keeps the
 existing hint-based guidance. Batch results report the step on the affected server
 entry. Servers that omit these fields return the existing response shapes.
+A 409 refusal carries these fields only with a valid `reason_class`; any other
+409 keeps its plain error. A refusal may also carry the server's `decision`.
+
+**Held plan step.** A command sent as the next step of a Work Session's approved
+execution plan while the previous step's command has not finished is not created.
+The server answers HTTP 409 with `code` `command_execution_plan_step_waiting`,
+`decision: "held"`, and a `wait_for_command` step that names the previous command.
+`execute_command` and `execute_file` then return `status: "held"`, not an error,
+with that `code`, the typed fields above, and `previous_command`. They read the
+previous command for up to 60 seconds, or `timeout` if shorter, and stop once it
+finishes, ends without running, or waits for its purpose or a person's approval.
+`previous_command` holds its `command_id`, its `status`, `finished`, and
+`exit_code` once it has finished; only `command_id` is present when it could not
+be read. `next_action` says what to do in that state. With `wait: false`, and in an
+`execute_command_multi_server` entry, the held result returns at once with only
+`command_id`; a batch counts the entry in `failed_count`, since the command was
+not accepted. The tool never resends the command: decide what to send next.
+A 409 without `decision: "held"` and a valid step stays an error.
 
 ### `execute_command`
 Execute a command on a server and wait for the result, or with `wait: false` return its `command_id` at once.
