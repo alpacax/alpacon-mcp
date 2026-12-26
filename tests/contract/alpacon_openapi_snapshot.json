@@ -10,7 +10,7 @@
     "EGRESS": "open",
     "IDP": "auth0"
   },
-  "server_commit": "8e86a4ebe7f806cd0db83efdb64bdd95b4b87767",
+  "server_commit": "bbc42402452be37b006fe9cbab28d2f9da155ed4",
   "paths": {
     "/api/alerts/": {
       "GET": {"query": {"properties": ["acknowledged", "added_at__gte", "added_at__lte", "alert_type", "dismissed", "ordering", "page", "page_size", "resolved", "rule", "search", "server", "server_name", "severity"], "required": []}}
@@ -145,7 +145,7 @@
       "GET": {"query": {"properties": [], "required": []}}
     },
     "/api/history/webftp-logs/": {
-      "GET": {"query": {"properties": [], "required": []}}
+      "GET": {"query": {"properties": ["file"], "required": []}}
     },
     "/api/iam/applications/": {
       "GET": {"query": {"properties": ["name", "ordering", "page", "page_size", "search", "service_type"], "required": []}},
@@ -202,16 +202,16 @@
       "GET": {"query": {"properties": [], "required": []}}
     },
     "/api/metrics/latest/": {
-      "GET": {"query": {"properties": ["agent_upgrade_available", "alert_grade", "commissioned", "coverage", "coverage_reason", "editor_enabled", "enabled", "exclude_group", "exclude_service_token", "exclude_token", "firewall_managed_by_alpacon", "groups", "has_rules", "is_connected", "maintained_by_me", "manageable", "name", "ordering", "os", "page", "page_size", "recently_accessed", "rules", "search", "severity", "starred", "state", "status_code", "sudo_policy_unenforced", "tag", "tunnel_enabled", "version", "work_session"], "required": []}}
+      "GET": {"query": {"properties": ["agent_upgrade_available", "alert_grade", "commissioned", "coverage", "coverage_reason", "editor_enabled", "enabled", "exclude_group", "exclude_service_token", "exclude_token", "firewall_managed_by_alpacon", "groups", "has_rules", "is_connected", "maintained_by_me", "manageable", "name", "ordering", "os", "page", "page_size", "recently_accessed", "rules", "search", "server", "severity", "starred", "state", "status_code", "sudo_policy_unenforced", "tag", "tunnel_enabled", "version", "work_session"], "required": []}}
     },
     "/api/metrics/realtime/cpu/": {
-      "GET": {"query": {"properties": ["end", "ordering", "search", "server", "start"], "required": []}}
+      "GET": {"query": {"properties": ["end", "ordering", "page", "page_size", "search", "server", "servers", "start"], "required": []}}
     },
     "/api/metrics/realtime/cpu/top/": {
       "GET": {"query": {"properties": [], "required": []}}
     },
     "/api/metrics/realtime/disk-io/": {
-      "GET": {"query": {"properties": ["device", "disk", "end", "ordering", "search", "server", "start"], "required": []}}
+      "GET": {"query": {"properties": ["device", "disk", "end", "ordering", "page", "page_size", "search", "server", "servers", "start"], "required": []}}
     },
     "/api/metrics/realtime/disk-io/device/": {
       "GET": {"query": {"properties": [], "required": []}}
@@ -220,19 +220,19 @@
       "GET": {"query": {"properties": [], "required": []}}
     },
     "/api/metrics/realtime/disk-usage/": {
-      "GET": {"query": {"properties": ["device", "end", "ordering", "partition", "search", "server", "start"], "required": []}}
+      "GET": {"query": {"properties": ["device", "end", "ordering", "page", "page_size", "partition", "search", "server", "servers", "start"], "required": []}}
     },
     "/api/metrics/realtime/disk-usage/device/": {
       "GET": {"query": {"properties": [], "required": []}}
     },
     "/api/metrics/realtime/memory/": {
-      "GET": {"query": {"properties": ["end", "ordering", "search", "server", "start"], "required": []}}
+      "GET": {"query": {"properties": ["end", "ordering", "page", "page_size", "search", "server", "servers", "start"], "required": []}}
     },
     "/api/metrics/realtime/memory/top/": {
       "GET": {"query": {"properties": [], "required": []}}
     },
     "/api/metrics/realtime/traffic/": {
-      "GET": {"query": {"properties": ["end", "interface", "ordering", "search", "server", "start"], "required": []}}
+      "GET": {"query": {"properties": ["end", "interface", "interface_name", "ordering", "page", "page_size", "search", "server", "servers", "start"], "required": []}}
     },
     "/api/metrics/realtime/traffic/top/": {
       "GET": {"query": {"properties": [], "required": []}}
@@ -391,7 +391,7 @@
       "GET": {"query": {"properties": [], "required": []}}
     },
     "/api/work-sessions/sessions/": {
-      "GET": {"query": {"properties": ["analysis_ended_at__gte", "analysis_ended_at__lt", "analysis_status", "assigned_user", "cluster", "end", "has_attention", "ordering", "page", "page_size", "request_channel", "requester_type", "scopes", "search", "server", "start", "status"], "required": []}},
+      "GET": {"query": {"properties": ["analysis_ended_at__gte", "analysis_ended_at__lt", "analysis_status", "assigned_user", "cluster", "end", "has_attention", "opened_by_rule", "ordering", "page", "page_size", "request_channel", "requester_type", "scopes", "search", "server", "start", "status", "withdrawn_before_decision"], "required": []}},
       "POST": {"body": [{"properties": ["assigned_service_token", "assigned_token", "assigned_user", "clusters", "description", "duration", "expires_at", "requester_type", "scopes", "servers", "starts_at", "sudo_policies", "target_account_username", "title"], "required": ["description", "requester_type", "scopes"]}], "query": {"properties": [], "required": []}}
     },
     "/api/work-sessions/sessions/{id}/": {
@@ -406,6 +406,9 @@
     },
     "/api/work-sessions/sessions/{id}/extend/": {
       "POST": {"body": [{"properties": ["expires_at", "reason"], "required": ["expires_at", "reason"]}], "query": {"properties": [], "required": []}}
+    },
+    "/api/work-sessions/sessions/{id}/modification-preview/": {
+      "POST": {"body": [{"properties": ["description", "execution_plan", "scopes", "servers", "sudo_policies", "target_account_username", "title"], "required": ["execution_plan"]}], "query": {"properties": [], "required": []}}
     },
     "/api/work-sessions/sessions/{id}/records/": {
       "GET": {"query": {"properties": ["cursor", "page_size", "session"], "required": ["session"]}}

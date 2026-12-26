@@ -316,6 +316,19 @@ KNOWN_MISMATCHES: dict[Mismatch, tuple[set[str], str]] = {
         {'full', 'minimal'},
         'The client still sends this flag for servers that predate cursor paging.',
     ),
+    (
+        'work_session_update',
+        'PATCH',
+        '/api/work-sessions/sessions/{id}/',
+        'body',
+        'sudo_policies',
+    ): (
+        {'full'},
+        (
+            'OpenAPI documents the pending-session update body; only the modification '
+            'body of an approved or active session accepts sudo_policies.'
+        ),
+    ),
 }
 
 VALUES: dict[str, object] = {
