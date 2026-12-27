@@ -16,6 +16,9 @@ PURPOSE_MAX_LENGTH = 2000
 #: what actually executes.
 DEFAULT_INTERPRETER = '/bin/bash'
 
+#: What an install_file line starts with. The server accepts exactly this form.
+INSTALL_COMMAND = 'sudo /usr/bin/alpamon install-file'
+
 type _CommandRecord = Mapping[str, JsonValue]  # one command row, as read
 
 
@@ -75,6 +78,7 @@ async def _submit_command(
     run_after: list[str] | None = None,
     scheduled_at: str | None = None,
     data: str | None = None,
+    file_content: str | None = None,
     work_session_id: str | None = None,
     purpose: str | None = None,
     purpose_demand_supported: bool = False,
@@ -94,6 +98,9 @@ async def _submit_command(
         command_data['env'] = env
     if data:
         command_data['data'] = data
+    # An empty file is content too. An older server ignores the field.
+    if file_content is not None:
+        command_data['file_content'] = file_content
     command_data.update(
         _requester_fields(
             username=username,
@@ -168,19 +175,35 @@ async def _submit_file_execution(
     )
 
 
+def _omit_install_content(row: JsonValue, install: dict[str, JsonValue] | None) -> None:
+    """Keep the install text out of results and report an explicit null from an older server."""
+    if not isinstance(row, dict):
+        return
+    if install is None and not str(row.get('line')).startswith(INSTALL_COMMAND):
+        return
+    if row.pop('file_content', '') is None and install is not None:
+        install['warning'] = (
+            'The approver did not see the file content. This server showed only '
+            'the command and the SHA-256.'
+        )
+
+
 async def _get_command_result(
     command_id: str,
     workspace: str,
     region: str = '',
     *,
     token: str | None = None,
+    install: dict[str, JsonValue] | None = None,
 ) -> JsonValue:
-    return await http_client.get(
+    row = await http_client.get(
         region=region,
         workspace=workspace,
         endpoint=f'/api/events/commands/{command_id}/',
         token=token,
     )
+    _omit_install_content(row, install)
+    return row
 
 
 async def _answer_purpose_demand(

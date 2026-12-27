@@ -8,8 +8,15 @@ from pydantic import Field, Strict
 from tools.command.file_lane import _attach_file_phase_hint, _attach_use_file_execution
 from tools.command.host_file import (
     FILE_CONTENT_MAX_BYTES,
+    _read_bytes_from_host,
     _read_file_from_host,
     _write_file_to_host,
+)
+from tools.command.install_file import (
+    _install_line,
+    _install_request_refusal,
+    _install_text,
+    _name_install_scopes,
 )
 from tools.command.pause import _attach_work_session_pause
 from tools.command.results import (
@@ -30,11 +37,22 @@ from tools.command.submission import (
     _submit_file_execution,
 )
 from tools.command.sudo_denial import _attach_sudo_denial
-from utils.command_rejection import attach_rejection, refused_for_secret
+from tools.command.written_file import (
+    add_existing_source_advice,
+    add_key_file_advice,
+    add_written_advice,
+    note_file_submission,
+    run_again,
+)
+from utils import mfa_step_up
+from utils.command_rejection import attach_rejection
 from utils.common import (
     FILE_EXEC_INLINE_CREDENTIAL_HINT,
     FILE_EXEC_REFUSAL_HINTS,
     INLINE_CREDENTIAL_HINT,
+    INSTALL_FILE_EXISTING_SOURCE_HINT,
+    INSTALL_FILE_INLINE_CREDENTIAL_HINT,
+    INSTALL_FILE_REFUSAL_HINTS,
     PAGE_DESCRIPTION,
     RefusalRendering,
     build_list_params,
@@ -47,7 +65,7 @@ from utils.common import (
 from utils.decorators import mcp_tool_handler
 from utils.error_handler import validate_file_path
 from utils.http_client import http_client
-from utils.tool_annotations import ADDITIVE, READ_ONLY
+from utils.tool_annotations import ADDITIVE, DESTRUCTIVE, READ_ONLY
 from utils.types import (
     JsonValue,
     OptionalServerId,
@@ -142,6 +160,18 @@ _GROUPNAME_DESCRIPTION = (
 _FILE_USERNAME_DESCRIPTION = (
     'Pass it whenever ownership matters; omitted, the writing account is the '
     "server's WebFTP default."
+)
+
+_INSTALL_SOURCE_DESCRIPTION = (
+    'Absolute path of the file on the host that is copied to target, in a '
+    'directory username can write, e.g. /home/alice/backup.sh.'
+)
+
+_INSTALL_TARGET_DESCRIPTION = 'Absolute path to write as root; it is replaced.'
+
+_INSTALL_CONTENT_DESCRIPTION = (
+    'The full text to write to source first, up to 64 KB; "" is an empty file. '
+    'Omit it to use the file already at source.'
 )
 
 _REUSE_DAYS_DESCRIPTION = (
@@ -448,8 +478,8 @@ async def execute_file(
             return {**read, **context}
         content = read
 
-    if write_file and (
-        write_err := await _write_file_to_host(
+    if write_file:
+        written = await _write_file_to_host(
             server_id=server_id,
             path=path,
             content=content,
@@ -461,8 +491,10 @@ async def execute_file(
             region=region,
             token=token,
         )
-    ):
-        return {**write_err, **context}
+        if isinstance(written, dict):
+            return {**written, **context}
+        again = run_again(path, 'write_file and overwrite')
+        mfa_step_up.note_retry(again)
 
     exec_data = await _submit_file_execution(
         server_id=server_id,
@@ -486,6 +518,7 @@ async def execute_file(
         token=token,
     )
 
+    submission_refused = write_file and note_file_submission(exec_data)
     response = await _settle_submission(
         exec_data,
         server_id=server_id,
@@ -502,18 +535,159 @@ async def execute_file(
         response['message'] = response['message'].replace(
             INLINE_CREDENTIAL_HINT, FILE_EXEC_INLINE_CREDENTIAL_HINT
         )
-    if write_file and (
-        response.get('error_code') == 'command_inline_credential'
-        or refused_for_secret(response.get('details'))
-    ):
-        advice = (
-            f'The copy this call wrote is still at {path} on the host. If the script '
-            'holds the secret, pass the corrected content with overwrite=true to '
-            'replace that copy, or delete it.'
-        )
-        next_action = response.get('next_action')  # set when the session is paused
-        response['next_action'] = f'{next_action} {advice}' if next_action else advice
     response['file'] = file_echo
+    if write_file:
+        add_written_advice(response, path, again, refused=submission_refused)
+    return response
+
+
+@mcp_tool_handler(
+    description='Write a text file to a path that needs root, such as /etc or /usr/local/bin, and show the approver its exact content first. An older Alpacon server shows only the SHA-256: do not claim there that the approver read the content. Pass content and the call writes it to source through WebFTP, then runs one sudo command that copies source to target only if its SHA-256 still matches; omit content to use the file already at source. An existing source is left as it is unless overwrite=true, and the install then goes ahead only if it matches content. This replaces target. The Work Session needs the command, webftp and sudo scopes. Results, approvals and sudo denials follow execute_command; after an approved sudo denial, call again with the same content and without overwrite. Errors install_file_* say what to fix and have no request waiting. Related: execute_file (run a script), webftp_upload_content (a path that does not need root).',
+    annotations=DESTRUCTIVE,
+    meta={
+        'anthropic/searchHint': 'install write file root sudo protected path etc cron systemd config'
+    },
+)
+async def install_file(
+    server_id: ServerId,
+    source: Annotated[str, Field(description=_INSTALL_SOURCE_DESCRIPTION)],
+    target: Annotated[str, Field(description=_INSTALL_TARGET_DESCRIPTION)],
+    mode: Annotated[str, Field(description='Mode of target, e.g. "644".')],
+    workspace: str,
+    content: Annotated[
+        str | None, Field(description=_INSTALL_CONTENT_DESCRIPTION)
+    ] = None,
+    owner: str = 'root',
+    group: str = 'root',
+    overwrite: bool = False,
+    username: str | None = None,
+    groupname: Annotated[str | None, Field(description=_GROUPNAME_DESCRIPTION)] = None,
+    timeout: Annotated[int, Field(description=_FILE_TIMEOUT_DESCRIPTION)] = 300,
+    work_session_id: WorkSessionId = None,
+    purpose: Annotated[str | None, Field(description=_FILE_PURPOSE_DESCRIPTION)] = None,
+    region: str = '',
+    **kwargs: str,
+) -> ToolResponse:
+    """Install a file as root from content its approver reads, and wait."""
+    token = kwargs.get('token')
+    # What was asked for, never the content.
+    install: dict[str, JsonValue] = {
+        'source': source,
+        'target': target,
+        'mode': mode,
+        'owner': owner,
+        'group': group,
+    }
+    context = {
+        'server_id': server_id,
+        'region': region,
+        'workspace': workspace,
+        'install': install,
+    }
+    if refused := _install_request_refusal(
+        source=source, target=target, mode=mode, owner=owner, group=group
+    ):
+        return {**refused, **context}
+
+    for field, path in (('source', source), ('target', target)):
+        if not validate_file_path(path):
+            return error_response(
+                f'Use an absolute path for {field}, such as /srv/archive/file. '
+                'Avoid directory names ending in ..',
+                error_code='install_file_request_invalid',
+                **context,
+            )
+
+    if content is not None:
+        data = content.encode('utf-8')
+    else:
+        read = await _read_bytes_from_host(
+            server_id=server_id,
+            path=source,
+            workspace=workspace,
+            username=username,
+            work_session_id=work_session_id,
+            region=region,
+            token=token,
+        )
+        if isinstance(read, dict):
+            return _name_install_scopes({**read, **context})
+        data, _ = read
+
+    text = _install_text(data)
+    if isinstance(text, dict):
+        return {**text, **context}
+
+    line = _install_line(data, source, target, mode, owner, group)
+    written, again = None, ''
+    if content is not None:
+        # An existing source may hold this content already, from an earlier call. If
+        # it holds anything else, the SHA-256 in the line stops the install.
+        transfer = await _write_file_to_host(
+            server_id=server_id,
+            path=source,
+            content=content,
+            workspace=workspace,
+            username=username,
+            groupname=groupname,
+            overwrite=overwrite,
+            work_session_id=work_session_id,
+            region=region,
+            token=token,
+            keep_existing=True,
+        )
+        if isinstance(transfer, dict):
+            return _name_install_scopes({**transfer, **context})
+        written = transfer
+        if not written:
+            install['existing_source_used'] = True
+        elif overwrite:
+            again = run_again(source, 'overwrite')
+        mfa_step_up.note_retry(again)  # '' when the same call works again
+
+    exec_data = await _submit_command(
+        server_id=server_id,
+        command=line,
+        workspace=workspace,
+        username=username,
+        groupname=groupname,
+        file_content=text,
+        work_session_id=work_session_id,
+        purpose=purpose,
+        purpose_demand_supported=True,
+        region=region,
+        token=token,
+    )
+    submission_refused = written is True and note_file_submission(exec_data)
+    response = await _settle_submission(
+        exec_data,
+        install=install,
+        server_id=server_id,
+        workspace=workspace,
+        timeout=timeout,
+        purpose=purpose,
+        region=region,
+        token=token,
+    )
+    if response.get('error_code') == 'command_inline_credential':
+        response['message'] = response['message'].replace(
+            INLINE_CREDENTIAL_HINT, INSTALL_FILE_INLINE_CREDENTIAL_HINT
+        )
+    unsupported = 'install_file_unsupported_agent'
+    if written is False and response.get('error_code') == unsupported:
+        response['message'] = response['message'].replace(
+            INSTALL_FILE_REFUSAL_HINTS[unsupported], INSTALL_FILE_EXISTING_SOURCE_HINT
+        )
+    response['install'] = install
+    _name_install_scopes(response)
+    if add_key_file_advice(response, line, text, source, written):
+        return response
+    if written:
+        add_written_advice(
+            response, source, again, refused=submission_refused, installs=True
+        )
+    elif written is False:
+        add_existing_source_advice(response, source)
     return response
 
 

@@ -45,6 +45,16 @@ Read the dry-run result before submitting the same content with `args=["--apply"
 
 Do not `kubectl cp` a script into a container and then run `python /tmp/script.py --apply`: the command lines expose the copy and path, not the code. A verified wrapper that merely runs that path does not verify the copied script. Embed the full code in the reviewed heredoc instead.
 
+### Write a file at a path that needs root
+
+Use `install_file` for a file under a path such as `/etc` or `/usr/local/bin`. It replaces the target. If `install.warning` says the approver saw only the command and SHA-256, tell the user.
+
+- Pass the full text as `content` with `source` (a path `username` can write), `target` (a different path) and `mode`. `owner` and `group` default to `root`. One call writes `source` and submits the install.
+- A file already at `source` is left as it is, and the install goes ahead only if that file matches `content`; the result then has `install.existing_source_used`. If the refusal permits a retry, follow its guidance first. If the agent is blocked, stop and tell the user about any copy left on the host. Correct any refused secret before sending the file again. Once `source` is written, leave out `overwrite`: somebody may have changed the file since. Follow a held or still running command with `check_command_status` instead. If the command refused SOURCE, the file there holds other content: check whose file it is before you pass `overwrite=true`, or choose another `source`.
+- After an approved `sudo_denial`, call again with the same `content` and without `overwrite`. Expect one when the session's assignee, not an approver, confirmed the command: that confirmation does not cover its `sudo`.
+- The Work Session needs the `command`, `webftp` and `sudo` scopes.
+- `install_file_request_invalid`, `install_file_content_mismatch`, `install_file_content_too_large`, `install_file_content_not_text` and `install_file_unsupported_agent` have no request waiting. The message says what to change.
+
 ### Refusals that do not wait for anyone
 
 These come back as `error_code`. Nothing waits behind them, so fix the call or switch lanes; do not wait or resend unchanged.
@@ -52,14 +62,14 @@ These come back as `error_code`. Nothing waits behind them, so fix the call or s
 - `file_exec_unsupported_agent`: the server's agent cannot run verified files. Upgrade the agent if the message says so; otherwise use `execute_command`.
 - `file_exec_assessor_disabled`: verified file runs are unavailable on this Alpacon deployment. Use `execute_command`.
 - `file_exec_invalid_path`, `file_exec_invalid_options`, `file_exec_empty_content`, `file_exec_content_too_large` (over 64 KB), `file_exec_line_too_long`, `file_exec_invalid_reuse_days`, `file_exec_reuse_exceeds_max`: fix the argument the message names.
-- `file_write_failed` or `file_read_failed`: nothing was submitted. Fix the cause (path, permissions, a file that already exists) and rerun. A Work Session refusal on the transfer keeps its own `code` instead.
-- `file_write_timeout` or `file_read_timeout`: the host did not answer within about a minute, and nothing was submitted. A write may still land late, so once the host is reachable, rerun with `overwrite=true`, or with `read_from_server=true` if the file is there as intended.
+- `file_write_failed` or `file_read_failed`: nothing was submitted. Fix the cause (path, permissions, a file that already exists) and rerun. When `next_action` says the file may be on the host and it holds a secret, check whether that copy is yours before you replace or delete it. A Work Session refusal on the transfer keeps its own `code` instead.
+- `file_write_timeout` or `file_read_timeout`: the host did not answer within about a minute, and nothing was submitted. A write may still land late. Rerun once the host is reachable; if `execute_file` then says that the file already exists, check it before you pass `overwrite=true`, or pass `read_from_server=true` if it is there as intended.
 
 ### Secrets
 
-A command line that carries a credential is refused with `command_inline_credential`. On `execute_command`, move the secret into the `env` argument. On `execute_file`, have the script read it at run time from a file or the host's environment, as the message says.
+A command line that carries a credential is refused with `command_inline_credential`. On `execute_command`, move the secret into the `env` argument. On `execute_file`, have the script read it at run time from a file or the host's environment, as the message says. If that call wrote the file (`write_file=true`, or `content` on `install_file`), the copy with the secret is still on the host: pass the corrected content with `overwrite=true`, or delete it.
 
-`denial_code` `command_credential_unmaskable` in `details` means that the server cannot safely hide a credential on the line or in the file. No approval can allow it as written, so do not ask for one: change what `result` names.
+`denial_code` `command_credential_unmaskable` in `details` means that the server cannot safely hide a credential on the line or in the file. No approval can allow it as written, so do not ask for one: change what `result` names. For `install_file`, keep the secret in a separate file and refer to it. If the file contains just one PEM private key and `next_action` gives an install command, run it through `execute_command` as the same account. Tell the person the approver sees only the command and the file's SHA-256. Remind them to delete their uploaded copy once the key is installed.
 
 When `execute_file` with `write_file` is refused for a secret, the copy it wrote is still on the host. If the script holds the secret, replace that copy with the corrected content and `overwrite=true`, or delete it. `next_action` says so when the call itself returns the refusal; after a timeout, check the command's status and do the same.
 

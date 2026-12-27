@@ -19,6 +19,7 @@ from tools.command.submission import (
     _COMMAND_REFUSED,
     _CommandRecord,
     _get_command_result,
+    _omit_install_content,
     _purpose_was_truncated,
 )
 from tools.command.sudo_denial import _attach_sudo_denial
@@ -253,6 +254,7 @@ async def _settle_submission(
     shell: str = '',
     stdin_fed: bool = False,
     wait: bool = True,
+    install: dict[str, JsonValue] | None = None,
 ) -> ToolResponse:
     """Turn a submit response into the tool's answer (refusal, id, then the
     wait, or the handle when wait is False); shared by both lanes (ADR 0053)."""
@@ -276,6 +278,8 @@ async def _settle_submission(
             workspace=workspace,
             region=region,
         )
+    if install is not None:
+        _omit_install_content(submitted, install)
     command_id = validate_response(_SUBMITTED_COMMAND, submitted).get('id')
 
     if not command_id:
@@ -289,6 +293,7 @@ async def _settle_submission(
     if wait:
         response = await _poll_command_result(
             command_id=command_id,
+            install=install,
             server_id=server_id,
             command=command,
             workspace=workspace,
@@ -540,6 +545,7 @@ async def _poll_command_result(
     shell: str = '',
     # Whether the submitting call fed stdin, which some rows do not echo back.
     stdin_fed: bool = False,
+    install: dict[str, JsonValue] | None = None,
 ) -> ToolResponse:
     """Wait for a submitted command to reach a reportable state; shared by
     execute_command and state_command_purpose."""
@@ -552,6 +558,7 @@ async def _poll_command_result(
     deadline = loop.time() + timeout
     while loop.time() < deadline:
         result = await _get_command_result(
+            install=install,
             command_id=command_id,
             region=region,
             workspace=workspace,

@@ -71,6 +71,7 @@ class _Holder:
     sent: list[str] = field(
         default_factory=list
     )  # 'METHOD /path' of each write that ran
+    retry_note: str = ''
 
 
 # A mutable holder, never rebound below the call that installed it: child tasks of a
@@ -113,6 +114,19 @@ def sent_requests() -> list[str]:
     return list(holder.sent) if holder is not None else []
 
 
+def note_retry(note: str) -> None:
+    """Keep what a further call must do differently, for an answer an exception ends."""
+    holder = _holder.get()
+    if holder is not None:
+        holder.retry_note = note
+
+
+def retry_note() -> str:
+    """The note_retry text of the tool call in flight, or ''."""
+    holder = _holder.get()
+    return holder.retry_note if holder is not None else ''
+
+
 def refuse_if_recorded() -> None:
     """Raise MfaStepUpRequired once the call in flight recorded a step-up, so the refused
     tool sends nothing more."""
@@ -132,6 +146,7 @@ async def step_up_result(
     already_sent: list[str],
     apps_declared: bool,
     partial_result: JsonValue = None,
+    note: str = '',
 ) -> dict[str, JsonValue]:
     """The ``mfa_required`` result. An UpstreamAuthError from the link fetch propagates; any
     other failure leaves ``mfa_url`` None. partial_result is kept only for a partial retry."""
@@ -149,6 +164,8 @@ async def step_up_result(
             message = opening + _RETRY_WHOLE
         case 'sent':
             message = _SENT_PREFIX + opening + _RETRY_SENT
+            if note:
+                message += f' {note}'
         case 'partial':
             message = _PARTIAL_PREFIX + opening + _RETRY_PARTIAL
 

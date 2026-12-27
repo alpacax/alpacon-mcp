@@ -703,6 +703,8 @@ class TestExecuteFileReadFromServer:
 
         assert result['status'] == 'error'
         assert result['error_code'] == code
+        if code == 'file_read_failed':
+            assert result['download_id'] == 'down-1'
         assert phrase in result['message']
         assert '/opt/deploy.sh' in result['message']
         assert result['file']['path'] == '/opt/deploy.sh'
