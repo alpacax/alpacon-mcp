@@ -919,7 +919,7 @@ Download several files or folders as one ZIP archive. The same command fallback 
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 
 ### `webftp_download_link`
-Request a link for an existing download. Both this tool and `webftp_check_status` accept file IDs made of ASCII letters, digits, underscores and hyphens. The tool checks status and reads the matching download details. If status access is missing and the server offers on-demand links, the tool waits for command completion as above. Only a completed transfer can return a link.
+Request a link for an existing download. Both this tool and `webftp_check_status` accept file IDs made of ASCII letters, digits, underscores and hyphens. The tool checks status and reads the matching download details. If status access is missing and the server offers on-demand links, the tool waits for command completion as above. On servers without on-demand links, the token needs `downloaded_file:status`. Without it the tool returns the scope refusal. Only a completed transfer can return a link.
 
 Use `download_url` immediately. Anyone holding the URL can fetch the file. Keep the URL out of logs. For HTTP and HTTPS transfers, omit authorization, cookies and the Referer header on every request. Reject URLs containing user credentials. Do not follow redirects. An on-demand link lasts at most five minutes. To resume before `available_until`, call this tool again for a new link. The response gives both `link_expires_at` and `available_until`. Servers without on-demand links supply a legacy URL with null deadlines in the tool result.
 
