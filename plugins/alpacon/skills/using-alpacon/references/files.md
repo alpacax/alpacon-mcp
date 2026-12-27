@@ -17,7 +17,7 @@ Send any script, heredoc, or `bash /path/to/file` line through `execute_file`, n
 
 ### Multi-step work inside a container
 
-`execute_file` runs a verified file on the host; it cannot attach its content as stdin to a separate command. Keep the container command and the complete embedded program in one reviewed shell script. For example, use this as `content` with `path="/tmp/container-work.sh"`, `interpreter="/bin/bash"`, `write_file=true`, `args=["--dry-run"]`, and `reuse_days=7`. Replace `POD` and `CONTAINER` and implement the operation before submission; this example only prints the mode.
+`execute_file` runs a verified file on the host; it cannot attach its content as stdin to a separate command. Keep the container command and the complete embedded program in one reviewed shell script. For example, use this as `content` with an absolute `path` in the run account's home directory (`"/root/container-work.sh"` only when it runs as root, `"/home/<account>/container-work.sh"` otherwise, never `/tmp` or `/var/tmp`), `interpreter="/bin/bash"`, `write_file=true`, `args=["--dry-run"]`, and `reuse_days=7`. Replace `POD` and `CONTAINER` and implement the operation before submission; this example only prints the mode.
 
 ```bash
 #!/bin/bash
@@ -58,6 +58,10 @@ These come back as `error_code`. Nothing waits behind them, so fix the call or s
 ### Secrets
 
 A command line that carries a credential is refused with `command_inline_credential`. On `execute_command`, move the secret into the `env` argument. On `execute_file`, have the script read it at run time from a file or the host's environment, as the message says.
+
+`denial_code` `command_credential_unmaskable` in `details` means that the server cannot safely hide a credential on the line or in the file. No approval can allow it as written, so do not ask for one: change what `result` names.
+
+When `execute_file` with `write_file` is refused for a secret, the copy it wrote is still on the host. If the script holds the secret, replace that copy with the corrected content and `overwrite=true`, or delete it. `next_action` says so when the call itself returns the refusal; after a timeout, check the command's status and do the same.
 
 ## Move files with WebFTP
 

@@ -8,6 +8,7 @@ from utils.common import (
     error_response,
     expect_json_object,
     json_records,
+    refuses_blocked_agent,
     success_response,
     unwrap_http_result,
 )
@@ -211,6 +212,8 @@ async def cursor_list_response(
                 err = error_response(
                     str(e), region=region, workspace=workspace, **id_context
                 )
+        if err and refuses_blocked_agent(err):
+            return err  # the pagination report offers a retry
         if err:
             refused = err.get('error_code') in _REFUSED_CURSOR_CODES
             report = _report(
