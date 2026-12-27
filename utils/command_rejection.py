@@ -22,7 +22,7 @@ _REJECTION_GATE_HINT: dict[str, str] = {
     gate: f'{hint} {_NOT_PENDING}'
     for gate, hint in {
         **REFUSAL_GATE_HINT,
-        'risk': 'The risk assessor refused this command. Tell the user.',
+        'risk': "Alpacon's risk review refused this command. Tell the user.",
         'approval': 'The approval step refused this command. Tell the user.',
         'presence': (
             'This command needed a recent MFA step-up by a human. Tell the user.'
@@ -41,9 +41,9 @@ _REJECTION_CAUSE_HINT: dict[str, str] = {
     ),
     'risk_denied': f'{_REJECTION_GATE_HINT["risk"]} {_SAME_ANSWER}',
     'risk_unavailable': (
-        'The risk assessor was unavailable, so the command was refused rather '
-        'than run unjudged. Tell a workspace admin, and do not resubmit until '
-        'they say the assessor is back.'
+        'The AI review was unavailable, so the command was refused rather than '
+        'run unreviewed. Tell a workspace admin, and do not resubmit until they '
+        'say the AI review is back.'
     ),
     'approval_policy_denied': (
         "The workspace's approval policy refused this command outright, or nobody "

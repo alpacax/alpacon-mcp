@@ -530,7 +530,7 @@ class TestExecuteFileRefusalRendering:
         'code, keyword',
         [
             ('file_exec_unsupported_agent', '2.8.3'),
-            ('file_exec_assessor_disabled', 'assessor'),
+            ('file_exec_assessor_disabled', 'AI review'),
             ('file_exec_invalid_path', 'absolute'),
             ('file_exec_content_too_large', '64 KB'),
             ('file_exec_empty_content', 'empty'),

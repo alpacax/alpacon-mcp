@@ -1500,7 +1500,7 @@ class TestRejectionCause:
                     'rejection_gate': 'risk',
                     'result': 'Command rejected by AI verification',
                 },
-                'The risk assessor refused this command.',
+                "Alpacon's risk review refused this command.",
             ),
             (
                 {
@@ -1509,7 +1509,7 @@ class TestRejectionCause:
                     'denial_code': 'command_secret_exposed',
                     'result': 'This command carries a secret in plain text.',
                 },
-                'The risk assessor refused this command.',
+                "Alpacon's risk review refused this command.",
             ),
             (
                 {
@@ -1517,11 +1517,11 @@ class TestRejectionCause:
                     'rejection_gate': 'risk',
                     'result': 'It would write in a read-only session.',
                 },
-                'The risk assessor refused this command.',
+                "Alpacon's risk review refused this command.",
             ),
             (
                 {'rejection_cause': 'a_new_cause', 'rejection_gate': 'risk'},
-                'The risk assessor refused this command.',
+                "Alpacon's risk review refused this command.",
             ),
             (
                 {'rejection_cause': 'a_new_cause', 'rejection_gate': 'approval'},
