@@ -14,6 +14,7 @@ from tests.command_support import _file_exec_envelope
 from tests.command_support import mock_http_client as mock_http_client
 from tests.conftest import VALID_SERVER_ID, tool_descriptions
 from tools.command.host_file import FILE_CONTENT_MAX_BYTES
+from tools.command.written_file import add_key_file_advice
 from tools.command_tools import check_command_status, execute_file, install_file
 from utils import mfa_step_up
 from utils.common import (
@@ -23,11 +24,12 @@ from utils.common import (
 )
 from utils.error_handler import MfaStepUpRequired
 from utils.mfa_link import MFALink
-from utils.types import JsonValue
+from utils.types import JsonValue, ToolResponse
 
 _SOURCE = '/home/alice/backup.sh'
 _TARGET = '/usr/local/bin/backup.sh'
 _CONTENT = '#!/bin/sh\r\necho é marker\n'
+_KEY = '-----BEGIN PRIVATE KEY-----\nYWJj\n-----END PRIVATE KEY-----'
 _CODES = (
     'install_file_request_invalid',
     'install_file_content_mismatch',
@@ -341,8 +343,9 @@ class TestLocalRefusals:
         result = await _install(content=content)
 
         assert result['error_code'] == 'install_file_content_not_text'
-        # The way that still works, ready to run.
-        assert result['message'].endswith(_line(content.encode()))
+        assert 'Remove the control character' in result['message']
+        assert 'execute_command' not in result['message']
+        assert 'install-file' not in result['message']
         assert 'marker' not in json.dumps(result)
         assert host.steps == []
 
@@ -361,6 +364,8 @@ class TestLocalRefusals:
 
         assert result['error_code'] == code
         assert host.steps == ['downloads']
+        if code == 'install_file_content_not_text':
+            assert result['message'].endswith(_line(on_host))
 
 
 class TestServerRefusals:
@@ -389,27 +394,55 @@ class TestServerRefusals:
         assert result['message'].endswith(INSTALL_FILE_INLINE_CREDENTIAL_HINT)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'content',
+        [
+            '#!/bin/sh\npassword=example\n',
+            _CONTENT,
+            _KEY + '\n# comment',
+            _KEY + '\n' + _KEY,
+            '-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n' + _KEY,
+            _KEY.replace('END PRIVATE', 'END RSA PRIVATE'),
+            _KEY.replace('YWJj', 'invalid!'),
+            _KEY.replace('YWJj', 'YWJj===='),
+            _KEY.replace('YWJj', ''),
+            _KEY.replace('YWJj', 'YWJj\n# comment'),
+            _KEY.replace('YWJj', 'YWJj\nLabel: value'),
+        ],
+    )
+    async def test_separate_secret_file(self, host, content):
+        host.row.update(
+            status='rejected',
+            rejection_cause='risk_denied',
+            rejection_gate='risk',
+            denial_code='command_credential_unmaskable',
+        )
+
+        result = await _install(content=content)
+
+        assert result['next_action'] == (
+            f'The copy this call wrote is still at {_SOURCE} on the host. '
+            'Take the secret out of the file. Keep it in a separate file and refer to it.'
+        )
+        assert 'execute_command' not in json.dumps(result)
+        assert content not in result['next_action']
+        assert 'password=example' not in json.dumps(result)
+        assert 'YWJj' not in json.dumps(result)
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize('code', ['command_credential_unmaskable', 'a_newer_code'])
     @pytest.mark.parametrize(
         ('arguments', 'transfer', 'about_the_copy'),
         [
             (
-                {'content': _CONTENT, 'overwrite': True},
+                {'content': _KEY, 'overwrite': True},
                 {'success': True},
-                (
-                    f'The copy this call wrote is still at {_SOURCE} on the host. If the '
-                    'file holds the secret, pass the corrected content with overwrite=true '
-                    'to replace that copy, or delete it. '
-                ),
+                f'The copy this call wrote is still at {_SOURCE} on the host. ',
             ),
             (
-                {'content': _CONTENT},
+                {'content': _KEY + '\n'},
                 {'success': False, 'message': f'{_SOURCE} already exists.'},
-                (
-                    f'The file already at {_SOURCE} was left as it is. If it holds '
-                    'other content, check whose file it is before you pass '
-                    'overwrite=true, or choose another source path. '
-                ),
+                f'The file already at {_SOURCE} was left as it is. ',
             ),
             ({}, {'success': True}, ''),
         ],
@@ -418,7 +451,12 @@ class TestServerRefusals:
     async def test_a_file_that_is_itself_a_key(
         self, host, arguments, transfer, about_the_copy, code
     ):
-        host.on_host = _CONTENT.encode()
+        host.on_host = (
+            _KEY.replace('PRIVATE KEY', 'RSA PRIVATE KEY')
+            .replace('YWJj', 'Proc-Type: 4,ENCRYPTED\nDEK-Info: EXAMPLE\n\nYWJj\nZGVm')
+            .replace('\n', '\r\n')
+            .encode()
+        )
         host.transfer = transfer
         host.row.update(
             {
@@ -433,18 +471,27 @@ class TestServerRefusals:
         result = await _install(**arguments)
 
         assert result['status'] == 'error'
-        assert 'marker' not in json.dumps(result)
-        advice = (
-            f'{about_the_copy}If the file is itself a key, run the install without its '
-            'content instead, through execute_command as the same account. The approver '
-            "then sees only the command and the file's SHA-256, not its content. The command: "
-            f'{_line(_CONTENT.encode())}'
-        )
+        assert 'YWJj' not in json.dumps(result)
+        content = arguments['content'].encode() if arguments else host.on_host
         if code == 'command_credential_unmaskable':
-            assert result['next_action'] == advice
+            assert result['next_action'] == (
+                f'{about_the_copy}Install the key through execute_command as the same '
+                f'account with `{_line(content)}`. The approver then sees only the '
+                "command and the file's SHA-256, not its content. Once the key is "
+                'installed, delete your uploaded copy.'
+            )
             assert 'reviewer' not in json.dumps(result)
         else:
-            assert 'itself a key' not in json.dumps(result)
+            assert 'execute_command' not in json.dumps(result)
+
+    def test_advice_without_content(self):
+        response: ToolResponse = {
+            'details': {'denial_code': 'command_credential_unmaskable'}
+        }
+        add_key_file_advice(response, 'sudo LINE', None, _SOURCE, None)
+        assert response['next_action'] == (
+            'Take the secret out of the file. Keep it in a separate file and refer to it.'
+        )
 
 
 class TestWorkSessionRefusals:

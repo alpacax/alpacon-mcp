@@ -780,9 +780,9 @@ text, paths, mode and accounts are checked before the write. A failed write or r
 
 A file with a password, token or private key that the server cannot safely hide is refused with
 `denial_code` `command_credential_unmaskable` in `details`, and no approval can override that. Keep
-the value in a separate file and refer to it. If the file is itself a key, `next_action` carries the
-command to run through `execute_command` instead; the approver then sees only that command and the
-file's SHA-256.
+the value in a separate file and refer to it. If the file contains just one PEM private key, `next_action`
+gives the command to run through `execute_command`. The approver then sees only the command and
+the file's SHA-256. Once the key is installed, delete your uploaded copy.
 
 ### `list_commands`
 List recent command history.

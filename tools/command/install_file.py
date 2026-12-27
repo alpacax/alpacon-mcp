@@ -122,10 +122,13 @@ def _install_text(content: bytes, line: str) -> str | ToolErrorResponse:
     try:
         text = content.decode('utf-8')
     except UnicodeDecodeError:
-        text = None
-    if text is None or _NOT_TEXT_RE.search(text):
-        code = 'install_file_content_not_text'
         return error_response(
-            f'{INSTALL_FILE_REFUSAL_HINTS[code]} The command: {line}', error_code=code
+            'content is not UTF-8 text. If this is a binary file already on the host, '
+            'run this command through execute_command. The approver then sees only '
+            f'its SHA-256. The command: {line}',
+            error_code='install_file_content_not_text',
         )
+    if _NOT_TEXT_RE.search(text):
+        code = 'install_file_content_not_text'
+        return error_response(INSTALL_FILE_REFUSAL_HINTS[code], error_code=code)
     return text

@@ -621,7 +621,7 @@ async def install_file(
     if content is not None:
         # An existing source may hold this content already, from an earlier call. If
         # it holds anything else, the SHA-256 in the line stops the install.
-        written = await _write_file_to_host(
+        transfer = await _write_file_to_host(
             server_id=server_id,
             path=source,
             content=content,
@@ -634,8 +634,9 @@ async def install_file(
             token=token,
             keep_existing=True,
         )
-        if isinstance(written, dict):
-            return _name_install_scopes({**written, **context})
+        if isinstance(transfer, dict):
+            return _name_install_scopes({**transfer, **context})
+        written = transfer
         if not written:
             install['existing_source_used'] = True
         elif overwrite:
@@ -675,11 +676,12 @@ async def install_file(
         )
     response['install'] = install
     _name_install_scopes(response)
+    if add_key_file_advice(response, line, text, source, written):
+        return response
     if written:
         add_written_advice(response, source, again, installs=True)
     elif written is False:
         add_existing_source_advice(response, source)
-    add_key_file_advice(response, line)
     return response
 
 

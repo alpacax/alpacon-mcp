@@ -1,5 +1,7 @@
 """What to say about the file a call wrote, or may have written, on the host."""
 
+import re
+
 from utils import mfa_step_up
 from utils.command_rejection import CREDENTIAL_UNMASKABLE_CODE, refused_for_secret
 from utils.common import refuses_blocked_agent, terminated_by_agent_block
@@ -101,14 +103,58 @@ def add_existing_source_advice(response: ToolResponse, path: str) -> None:
         )
 
 
-def add_key_file_advice(response: ToolResponse, line: str) -> None:
-    """End next_action with how to install a file that is itself a key: with nothing
-    to take out of it, it goes through as an ordinary command, without its content."""
-    if _holds_unmaskable_credential(response):
+def _is_private_key_file(content: str | None) -> bool:
+    """Recognize a single PEM block, including optional headers before the base64."""
+    if not content:
+        return False
+    lines = content.strip().replace('\r\n', '\n').split('\n')
+    begin = re.fullmatch(
+        r'-----BEGIN ((?:[A-Z0-9][A-Z0-9-]* )*PRIVATE KEY)-----', lines[0]
+    )
+    if len(lines) < 3 or not begin or lines[-1] != f'-----END {begin[1]}-----':
+        return False
+    body = lines[1:-1]
+    if '' in body:
+        split = body.index('')
+        if not split or not all(
+            re.fullmatch(r'[A-Za-z0-9-]+: [ -~]+', line) for line in body[:split]
+        ):
+            return False
+        body = body[split + 1 :]
+    if not body or not all(body):
+        return False
+    encoded = ''.join(body)
+    return len(encoded) % 4 == 0 and bool(
+        re.fullmatch(r'[A-Za-z0-9+/]+={0,2}', encoded)
+    )
+
+
+def add_key_file_advice(
+    response: ToolResponse,
+    line: str,
+    content: str | None,
+    source: str,
+    written: bool | None,
+) -> bool:
+    """Return whether the refusal calls for advice about a secret in an install."""
+    if not _holds_unmaskable_credential(response):
+        return False
+    if written:
+        add_next_action(
+            response, f'The copy this call wrote is still at {source} on the host.'
+        )
+    elif written is False:
+        add_next_action(response, f'The file already at {source} was left as it is.')
+    if _is_private_key_file(content):
         add_next_action(
             response,
-            'If the file is itself a key, run the install without its content instead, '
-            'through execute_command as the same account. The approver then sees only '
-            'the command and '
-            f"the file's SHA-256, not its content. The command: {line}",
+            f'Install the key through execute_command as the same account with `{line}`. '
+            "The approver then sees only the command and the file's SHA-256, not its "
+            'content. Once the key is installed, delete your uploaded copy.',
         )
+    else:
+        add_next_action(
+            response,
+            'Take the secret out of the file. Keep it in a separate file and refer to it.',
+        )
+    return True

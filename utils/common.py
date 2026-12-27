@@ -267,9 +267,8 @@ INSTALL_FILE_REFUSAL_HINTS: dict[str, str] = {
         'approver does not see its content.'
     ),
     'install_file_content_not_text': (
-        'content is not plain text, so an approver cannot read it. Once the file '
-        'is on the host, run "sudo /usr/bin/alpamon install-file" through '
-        'execute_command; the approver then sees only its SHA-256.'
+        'content is not plain text, so an approver cannot read it. '
+        'Remove the control character from the text and try again.'
     ),
     'install_file_unsupported_agent': (
         'The agent on this server does not support install_file. Upgrade it '
