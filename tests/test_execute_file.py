@@ -530,7 +530,7 @@ class TestExecuteFileRefusalRendering:
         'code, keyword',
         [
             ('file_exec_unsupported_agent', '2.8.3'),
-            ('file_exec_assessor_disabled', 'assessor'),
+            ('file_exec_assessor_disabled', 'AI review'),
             ('file_exec_invalid_path', 'absolute'),
             ('file_exec_content_too_large', '64 KB'),
             ('file_exec_empty_content', 'empty'),
@@ -596,6 +596,82 @@ class TestExecuteFileRefusalRendering:
         assert result['error_code'] == 'command_inline_credential'
         assert INLINE_CREDENTIAL_HINT not in result['message']
         assert result['message'].endswith(FILE_EXEC_INLINE_CREDENTIAL_HINT)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('write_file', [True, False])
+    @pytest.mark.parametrize(
+        ('code', 'says_copy'),
+        [
+            ('command_credential_unmaskable', True),
+            ('command_secret_exposed', True),
+            ('command_inline_credential', True),  # refused at submission: no row
+            (None, False),
+        ],
+    )
+    async def test_a_secret_refusal_names_the_copy_it_wrote(
+        self, code, says_copy, write_file, mock_http_client, mock_token_manager
+    ):
+        inline = code == 'command_inline_credential'
+        row = {
+            'id': 'cmd-1',
+            'status': 'rejected',
+            'rejection_cause': 'risk_denied',
+            'rejection_gate': 'risk',
+            'denial_code': code,
+            'result': 'The script holds a secret.',
+        }
+        with (
+            patch(
+                'tools.command_tools._submit_file_execution',
+                return_value=_file_exec_envelope(code) if inline else {'id': 'cmd-1'},
+            ),
+            patch('tools.command_tools._write_file_to_host', return_value=None),
+            patch('tools.command.results._get_command_result', return_value=row),
+        ):
+            result = await execute_file(
+                server_id=VALID_SERVER_ID,
+                path='/opt/deploy.sh',
+                content=_FILE_SCRIPT,
+                write_file=write_file,
+                workspace='testworkspace',
+                region='ap1',
+            )
+
+        assert result['status'] == 'error'
+        copy = (
+            'The copy this call wrote is still at /opt/deploy.sh on the host. If the '
+            'script holds the secret, pass the corrected content with overwrite=true '
+            'to replace that copy, or delete it.'
+        )
+        assert (result.get('next_action') == copy) is (says_copy and write_file)
+
+    @pytest.mark.asyncio
+    async def test_a_secret_refusal_keeps_what_next_action_said(
+        self, mock_http_client, mock_token_manager
+    ):
+        settled = {
+            'status': 'error',
+            'message': 'refused',
+            'next_action': 'A person resumes the session.',
+            'details': {'denial_code': 'command_secret_exposed'},
+        }
+        with (
+            patch('tools.command_tools._submit_file_execution', return_value={}),
+            patch('tools.command_tools._write_file_to_host', return_value=None),
+            patch('tools.command_tools._settle_submission', return_value=settled),
+        ):
+            result = await execute_file(
+                server_id=VALID_SERVER_ID,
+                path='/opt/deploy.sh',
+                content=_FILE_SCRIPT,
+                write_file=True,
+                workspace='testworkspace',
+                region='ap1',
+            )
+
+        assert result['next_action'].startswith(
+            'A person resumes the session. The copy this call wrote'
+        )
 
     @pytest.mark.asyncio
     async def test_work_session_gate_is_translated_on_the_file_lane(

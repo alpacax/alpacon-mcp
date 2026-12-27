@@ -151,7 +151,13 @@ async def create_iam_user(
 
 
 @mcp_tool_handler(
-    description='Update an existing IAM user profile. Can change email, first/last name, or active/inactive status. Only the fields you provide will be updated (partial update). Use add_iam_member/remove_iam_member to change group memberships.',
+    description=(
+        'Update an existing IAM user profile. Can change email, first/last name, or active/inactive status. '
+        'Only the fields you provide will be updated (partial update). '
+        'Alpacon 2.48.0 or later needs the web console to reactivate a user: '
+        'setting is_active=true on an inactive user returns HTTP 403 for MCP credentials and personal API tokens. '
+        'Use add_iam_member/remove_iam_member to change group memberships.'
+    ),
     annotations=IDEMPOTENT_WRITE,
     meta={'anthropic/searchHint': 'iam user update modify edit'},
 )

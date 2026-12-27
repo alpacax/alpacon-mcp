@@ -42,6 +42,7 @@ def test_server_module_imports_in_auth_mode():
         {
             'ALPACON_MCP_AUTH_ENABLED': 'true',
             'AUTH0_ALPACON_DOMAIN': 'example.us.auth0.com',
+            'AUTH0_ALPACON_USER_AUDIENCE': 'https://alpacon.io/access/',
             'ALPACON_MCP_RESOURCE_URL': 'https://mcp.example.com',
         },
     )

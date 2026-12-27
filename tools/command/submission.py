@@ -24,8 +24,8 @@ _COMMAND_IN_PROGRESS = frozenset(
     {'running', 'verifying', 'delivered', 'queued', 'scheduled'}
 )
 
-#: Not 'stuck': the server shows it after 10 minutes without a report, yet the
-#: command may still finish, so reading it as a failure invites a rerun.
+#: Not 'stuck': the server shows it when no result came in time, yet the command
+#: may still finish, so reading it as a failure invites a rerun.
 _COMMAND_REFUSED = frozenset({'denied', 'rejected', 'cancelled'})
 
 
