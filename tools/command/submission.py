@@ -175,12 +175,26 @@ async def _submit_file_execution(
     )
 
 
+def _omit_install_content(row: JsonValue, install: dict[str, JsonValue] | None) -> None:
+    """Keep the install text out of results and report an explicit null from an older server."""
+    if not isinstance(row, dict):
+        return
+    if install is None and not str(row.get('line')).startswith(INSTALL_COMMAND):
+        return
+    if row.pop('file_content', '') is None and install is not None:
+        install['warning'] = (
+            'The approver did not see the file content. This server showed only '
+            'the command and the SHA-256.'
+        )
+
+
 async def _get_command_result(
     command_id: str,
     workspace: str,
     region: str = '',
     *,
     token: str | None = None,
+    install: dict[str, JsonValue] | None = None,
 ) -> JsonValue:
     row = await http_client.get(
         region=region,
@@ -188,10 +202,7 @@ async def _get_command_result(
         endpoint=f'/api/events/commands/{command_id}/',
         token=token,
     )
-    # The row repeats the file an install command writes; an answer about the
-    # command has no use for it.
-    if isinstance(row, dict) and str(row.get('line')).startswith(INSTALL_COMMAND):
-        row.pop('file_content', None)
+    _omit_install_content(row, install)
     return row
 
 

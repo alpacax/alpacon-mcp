@@ -262,18 +262,16 @@ INSTALL_FILE_REFUSAL_HINTS: dict[str, str] = {
         'again; if it repeats, tell the user it is a bug in this MCP server.'
     ),
     'install_file_content_too_large': (
-        'content is over the 64 KB (65536-byte) ceiling. "sudo install" through '
-        'execute_command takes a larger file already on the host, but the '
-        'approver does not see its content.'
+        'content is over the 64 KB (65536-byte) ceiling. Split the file into '
+        'files of at most 64 KB each.'
     ),
     'install_file_content_not_text': (
         'content is not plain text, so an approver cannot read it. '
-        'Remove the control character from the text and try again.'
+        'Remove the control character and save the file as UTF-8.'
     ),
     'install_file_unsupported_agent': (
         'The agent on this server does not support install_file. Upgrade it '
-        '(upgrade_agent). Until then "sudo install" through execute_command '
-        "works, but the approver does not see the file's content."
+        '(upgrade_agent).'
     ),
 }
 
@@ -282,7 +280,7 @@ INSTALL_FILE_REFUSAL_HINTS: dict[str, str] = {
 INSTALL_FILE_EXISTING_SOURCE_HINT = (
     'The agent on this server does not support install_file. Upgrade it '
     '(upgrade_agent). The file at source was there before this call, so check its '
-    'content first if you install it any other way.'
+    'content first.'
 )
 
 #: HTTP 503: alpacon-server could not check the credential (identity provider,

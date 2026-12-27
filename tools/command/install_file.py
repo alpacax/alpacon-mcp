@@ -113,7 +113,7 @@ def _install_line(
     )
 
 
-def _install_text(content: bytes, line: str) -> str | ToolErrorResponse:
+def _install_text(content: bytes) -> str | ToolErrorResponse:
     """The content as the text an approver reads, or a refusal that never quotes
     it when the server would refuse it."""
     if len(content) > FILE_CONTENT_MAX_BYTES:
@@ -123,9 +123,8 @@ def _install_text(content: bytes, line: str) -> str | ToolErrorResponse:
         text = content.decode('utf-8')
     except UnicodeDecodeError:
         return error_response(
-            'content is not UTF-8 text. If this is a binary file already on the host, '
-            'run this command through execute_command. The approver then sees only '
-            f'its SHA-256. The command: {line}',
+            'content is not UTF-8 text. Save the file as UTF-8. For a binary file, '
+            'ask the user how to proceed.',
             error_code='install_file_content_not_text',
         )
     if _NOT_TEXT_RE.search(text):

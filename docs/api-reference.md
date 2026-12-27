@@ -700,7 +700,9 @@ script, where it is reviewed with it. A one-off composition around a file belong
 **Response:** the same shape as `execute_command`—`pending_approval`, `purpose_required`, sudo
 denials, and the result all follow the same rules—plus a `file` object echoing `path`, `interpreter`,
 and `args` (never `content`). `command` and `shell` are not echoed; the polled command row carries the
-server-rendered line.
+server-rendered line. If an agent is blocked after an upload starts, stop and tell the user
+where the file may remain. Once a command has been submitted, follow its status. Repeat it only
+when the sudo guidance permits another run.
 
 **Lost submission:** the command submission follows the `execute_command` rule: with `outcome_unknown: true` the command may exist and may have run, so check `list_commands` for that server, read back past the time of the call, before resubmitting, and ask a human when it is missing after more than one page. The `write_file` upload and the `read_from_server` download are POSTs too, and a failed one carries the same field, but there the call can be repeated: the upload's bytes go up and the host writes them only in later steps that never ran, and a download only reads, so no file was written and nothing was submitted.
 
@@ -737,7 +739,8 @@ in `file_content`. The agent writes `target` only if `source` still has that SHA
 
 A file already at `source` is left as it is unless `overwrite` is true, and the install goes ahead
 only if it matches `content`. Follow the refusal guidance before retrying. Stop if the agent is
-blocked. Once the call has written `source`, leave out `overwrite`,
+blocked and tell the user about any copy left on the host. Once the call has written `source`,
+leave out `overwrite` on a permitted retry,
 so the next call does not replace a file somebody has changed since.
 
 One approval covers the command and its `sudo`, unless a workspace rule asks for more; the write to
@@ -769,7 +772,8 @@ Use absolute paths without directory names ending in `..`.
 and `sudo_denial`, plus an `install` object echoing the paths, mode, owner and group.
 `install.existing_source_used` is true when the call left a file already at `source` as it was; if
 that install then fails, `next_action` says what to do in case the file holds other content. No
-response carries the content.
+response carries the content. If the server returns `file_content: null`, `install.warning` says
+that the approver did not see the file content.
 
 **Refusals** come back as `status: "error"` with `error_code` set, and nothing waits behind them:
 `install_file_request_invalid` (a path, mode or account the command cannot carry, or a path that

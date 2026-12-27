@@ -237,6 +237,19 @@ def _sudo_denial_codes(result: _CommandRecord) -> list[str]:
     ]
 
 
+def allows_sudo_rerun(response: _CommandRecord) -> bool:
+    """Whether the sudo guidance permits another run after a person clears the denial."""
+    row = response.get('data')
+    if not isinstance(row, dict) or not response.get('sudo_denial'):
+        return False
+    codes = _sudo_denial_codes(row)
+    if any(code not in _SUDO_HUMAN_APPROVAL_CODES for code in codes):
+        return False
+    if row.get('held') is not None:
+        return False
+    return 'sudo_grant_status' not in row or row['sudo_grant_status'] == 'authorized'
+
+
 def _held_reference(value: JsonValue) -> str | None:
     """The approval request id in canonical form, or None when it is not a UUID."""
     if not isinstance(value, str):

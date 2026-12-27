@@ -141,6 +141,29 @@ def _denied(code: str) -> dict[str, JsonValue]:
 
 class TestSubmission:
     @pytest.mark.asyncio
+    async def test_install_replaces_the_target(self):
+        tools = {tool.name: tool for tool in await mcp.list_tools()}
+        annotations = tools['install_file'].annotations
+        assert annotations is not None
+        assert annotations.destructive_hint is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('stage', ['submit', 'success', 'awaiting_approval'])
+    async def test_older_server_reports_no_content(self, host, stage):
+        if stage == 'submit':
+            host.submitted = [{'id': 'cmd-1', 'file_content': None}]
+        else:
+            host.row.update(file_content=None, status=stage)
+            if stage == 'awaiting_approval':
+                host.row['handled_at'] = None
+
+        result = await _install(content=_CONTENT)
+
+        assert 'approver did not see the file content' in json.dumps(result)
+        assert 'file_content' not in json.dumps(result)
+        assert 'marker' not in json.dumps(result)
+
+    @pytest.mark.asyncio
     async def test_writes_the_content_then_submits_the_line_with_it(self, host):
         result = await _install(
             content=_CONTENT, username='alice', work_session_id='ws-1', purpose='cron'
@@ -183,7 +206,8 @@ class TestSubmission:
 
     @pytest.mark.asyncio
     async def test_an_empty_string_writes_an_empty_file(self, host):
-        await _install(content='')
+        result = await _install(content='')
+        assert 'warning' not in result['install']
 
         host.put.assert_awaited_once_with('https://files.example/x', b'')
         assert host.bodies['commands']['file_content'] == ''
@@ -327,6 +351,8 @@ class TestLocalRefusals:
         result = await _install(content='é' * (FILE_CONTENT_MAX_BYTES // 2) + 'a')
 
         assert result['error_code'] == 'install_file_content_too_large'
+        assert 'Split the file' in result['message']
+        assert 'sudo install' not in result['message']
         assert host.steps == []
 
     @pytest.mark.asyncio
@@ -354,6 +380,7 @@ class TestLocalRefusals:
         ('on_host', 'code'),
         [
             (b'\xff\xfe', 'install_file_content_not_text'),
+            (b'marker\xff', 'install_file_content_not_text'),
             (b'a' * (FILE_CONTENT_MAX_BYTES + 1), 'install_file_content_too_large'),
         ],
     )
@@ -365,7 +392,9 @@ class TestLocalRefusals:
         assert result['error_code'] == code
         assert host.steps == ['downloads']
         if code == 'install_file_content_not_text':
-            assert result['message'].endswith(_line(on_host))
+            assert 'Save the file as UTF-8' in result['message']
+            assert 'execute_command' not in result['message']
+            assert 'install-file' not in result['message']
 
 
 class TestServerRefusals:
@@ -382,6 +411,8 @@ class TestServerRefusals:
         assert result['status'] == 'error'
         assert result['error_code'] == code
         assert INSTALL_FILE_REFUSAL_HINTS[code] in result['message']
+        assert 'sudo install' not in result['message']
+        assert 'execute_command' not in result['message']
         assert 'marker' not in json.dumps(result)
 
     @pytest.mark.asyncio
@@ -403,6 +434,11 @@ class TestServerRefusals:
             _KEY + '\n' + _KEY,
             '-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n' + _KEY,
             _KEY.replace('END PRIVATE', 'END RSA PRIVATE'),
+            _KEY.replace('YWJj', 'Label: example text\n\nYWJj'),
+            _KEY.replace(
+                'YWJj', 'Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,not-hex\n\nYWJj'
+            ),
+            _KEY.replace('YWJj', 'Proc-Type: 4,ENCRYPTED\n\nYWJj'),
             _KEY.replace('YWJj', 'invalid!'),
             _KEY.replace('YWJj', 'YWJj===='),
             _KEY.replace('YWJj', ''),
@@ -453,7 +489,10 @@ class TestServerRefusals:
     ):
         host.on_host = (
             _KEY.replace('PRIVATE KEY', 'RSA PRIVATE KEY')
-            .replace('YWJj', 'Proc-Type: 4,ENCRYPTED\nDEK-Info: EXAMPLE\n\nYWJj\nZGVm')
+            .replace(
+                'YWJj',
+                'Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00112233445566778899AABBCCDDEEFF\n\nYWJj\nZGVm',
+            )
             .replace('\n', '\r\n')
             .encode()
         )
@@ -567,6 +606,8 @@ class TestRefusedAfterTheWrite:
         assert result['status'] == 'error'
         assert 'agent_blocked' in (result.get('error_code'), result.get('denial_code'))
         assert 'next_action' not in result
+        warning = 'may be at' if stage == 'transfer' else 'is still at'
+        assert f'{warning} {_SOURCE} on the host' in result['message']
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -574,37 +615,70 @@ class TestRefusedAfterTheWrite:
         [('install_file', False), ('install_file', True), ('execute_file', True)],
     )
     @pytest.mark.parametrize(
-        ('refused', 'row', 'status'),
+        ('refused', 'row', 'status', 'retry'),
         [
-            ('work_session_required', {}, None),
-            ('work_session_scope_not_allowed', {}, None),
-            ('work_session_not_active', {}, None),
-            ('command_inline_credential', {}, 'error'),
-            ('install_file_unsupported_agent', {}, 'error'),
-            ('file_exec_unsupported_agent', {}, 'error'),
-            ('a_code_of_a_newer_server', {}, 'error'),
-            ({'error': 'Timeout', 'outcome_unknown': True}, {}, 'error'),
-            (MfaStepUpRequired('command'), {}, 'mfa_required'),
-            (None, _denied('SUDO_APPROVAL_REQUIRED'), 'success'),
-            (None, _denied('SUDO_RISK_DENIED'), 'success'),
-            (None, {'status': 'rejected'}, 'error'),
-            (None, {'status': 'cancelled', 'handled_at': None}, 'error'),
+            ('work_session_required', {}, None, True),
+            ('work_session_scope_not_allowed', {}, None, True),
+            ('work_session_not_active', {}, None, True),
+            ('command_inline_credential', {}, 'error', False),
+            ('install_file_unsupported_agent', {}, 'error', True),
+            ('file_exec_unsupported_agent', {}, 'error', True),
+            ('a_code_of_a_newer_server', {}, 'error', True),
+            ({'error': 'Timeout', 'outcome_unknown': True}, {}, 'error', False),
+            (MfaStepUpRequired('command'), {}, 'mfa_required', True),
+            (None, _denied('SUDO_APPROVAL_REQUIRED'), 'success', True),
+            (None, _denied('SUDO_RISK_DENIED'), 'success', False),
+            (
+                None,
+                {**_denied('SUDO_APPROVAL_REQUIRED'), 'sudo_grant_status': 'rejected'},
+                'success',
+                False,
+            ),
+            (
+                None,
+                {
+                    **_denied('SUDO_APPROVAL_REQUIRED'),
+                    'sudo_grant_status': 'pending_approval',
+                },
+                'success',
+                False,
+            ),
+            (
+                None,
+                {
+                    **_denied('SUDO_APPROVAL_REQUIRED'),
+                    'sudo_grant_status': 'authorized',
+                },
+                'success',
+                True,
+            ),
+            (
+                None,
+                {'status': 'rejected', 'rejection_cause': 'approval_rejected'},
+                'error',
+                False,
+            ),
+            (None, {'status': 'rejected'}, 'error', False),
+            (None, {'status': 'cancelled', 'handled_at': None}, 'error', False),
             (
                 None,
                 {'status': 'awaiting_purpose', 'handled_at': None},
                 'purpose_required',
+                False,
             ),
             (
                 None,
                 {'status': 'awaiting_approval', 'handled_at': None},
                 'pending_approval',
+                False,
             ),
-            (None, {'status': 'queued', 'handled_at': None}, 'error'),
-            ('unreadable', {}, 'error'),
+            (None, {'status': 'queued', 'handled_at': None}, 'error', False),
+            (None, {'error': 'Timeout'}, 'error', False),
+            ('unreadable', {}, 'error', False),
         ],
     )
     async def test_says_what_to_do_with_the_file(
-        self, host, tool, overwrite, refused, row, status
+        self, host, tool, overwrite, refused, row, status, retry
     ):
         host.row.update(row)
         if refused == 'unreadable':
@@ -638,6 +712,9 @@ class TestRefusedAfterTheWrite:
         text = str(result.get('message' if status == 'mfa_required' else 'next_action'))
         if refused == 'command_inline_credential':
             advice = _REPLACE_SECRET
+        elif not retry:
+            assert 'pass the same content' not in json.dumps(result)
+            return
         elif tool == 'execute_file':
             advice = _RUN_AGAIN
         elif overwrite:
@@ -742,12 +819,12 @@ class TestRefusedAfterTheWrite:
         assert result['related_tools'] == ['list_file_acls', 'create_file_acl']
 
     @pytest.mark.asyncio
-    async def test_a_failed_install_leaves_out_overwrite(self, host):
+    async def test_a_failed_install_keeps_the_file(self, host):
         host.row.update({'success': False, 'exit_code': 1})
 
         result = await self._call('install_file', write=True, overwrite=True)
 
-        assert 'leave out overwrite.' in result['next_action']
+        assert 'pass the same content' not in json.dumps(result)
 
     async def _call(self, tool, *, write, timeout=300, overwrite=False):
         if tool == 'install_file':
@@ -795,6 +872,7 @@ class TestContentStaysOut:
         for text in (json.dumps([installed, read]), caplog.text):
             assert 'marker' not in text
             assert 'file_content' not in text
+            assert 'approver did not see' not in text
 
 
 @pytest.mark.asyncio

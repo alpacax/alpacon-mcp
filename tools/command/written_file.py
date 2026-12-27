@@ -2,18 +2,23 @@
 
 import re
 
+from tools.command.sudo_denial import allows_sudo_rerun
 from utils import mfa_step_up
 from utils.command_rejection import CREDENTIAL_UNMASKABLE_CODE, refused_for_secret
-from utils.common import refuses_blocked_agent, terminated_by_agent_block
-from utils.types import ToolResponse
+from utils.common import is_http_error, refuses_blocked_agent, terminated_by_agent_block
+from utils.types import JsonValue, ToolResponse
+
+
+def _blocked(response: ToolResponse) -> bool:
+    row = response.get('details')
+    return refuses_blocked_agent(response) or (
+        isinstance(row, dict) and terminated_by_agent_block(row)
+    )
 
 
 def add_next_action(response: ToolResponse, advice: str) -> ToolResponse:
     """End next_action with `advice`."""
-    row = response.get('details')
-    if refuses_blocked_agent(response) or (
-        isinstance(row, dict) and terminated_by_agent_block(row)
-    ):
+    if _blocked(response):
         return response
     next_action = response.get('next_action')
     response['next_action'] = f'{next_action} {advice}' if next_action else advice
@@ -35,6 +40,9 @@ def note_maybe_written(path: str) -> None:
 
 def add_maybe_written_advice(response: ToolResponse, path: str) -> ToolResponse:
     """End next_action with what to check after a write that ended unclearly."""
+    if _blocked(response):
+        response['message'] += f' The file may be at {path} on the host. Tell the user.'
+        return response
     return add_next_action(response, _unclear(path))
 
 
@@ -63,12 +71,32 @@ def _holds_unmaskable_credential(response: ToolResponse) -> bool:
     )
 
 
+def note_file_submission(result: JsonValue) -> bool:
+    """Keep the upload retry note only for a definite submission refusal."""
+    if (
+        isinstance(result, dict)
+        and is_http_error(result)
+        and not result.get('outcome_unknown')
+    ):
+        return True
+    mfa_step_up.note_retry('')
+    return False
+
+
 def add_written_advice(
-    response: ToolResponse, path: str, again: str, *, installs: bool = False
+    response: ToolResponse,
+    path: str,
+    again: str,
+    *,
+    refused: bool,
+    installs: bool = False,
 ) -> None:
-    """End next_action with `again`, the run_again text or '', unless the command
-    ran, or with what to do about a credential in the file. An install that failed
-    counts as not run."""
+    """Report the copy left on the host and preserve the command's retry decision."""
+    if _blocked(response):
+        response['message'] += (
+            f' The copy this call wrote is still at {path} on the host. Tell the user.'
+        )
+        return
     if response.get('error_code') == 'command_inline_credential' or refused_for_secret(
         response.get('details')
     ):
@@ -79,11 +107,7 @@ def add_written_advice(
             'holds the secret, pass the corrected content with overwrite=true to '
             'replace that copy, or delete it.',
         )
-    elif again and (
-        response.get('status') != 'success'
-        or {'sudo_hint', 'error_phase_hint'} & response.keys()
-        or (installs and _failed(response))
-    ):
+    elif again and (refused or allows_sudo_rerun(response)):
         add_next_action(response, again)
 
 
@@ -114,14 +138,17 @@ def _is_private_key_file(content: str | None) -> bool:
     if len(lines) < 3 or not begin or lines[-1] != f'-----END {begin[1]}-----':
         return False
     body = lines[1:-1]
-    if '' in body:
-        split = body.index('')
-        if not split or not all(
-            re.fullmatch(r'[A-Za-z0-9-]+: [ -~]+', line) for line in body[:split]
+    if body[0] == 'Proc-Type: 4,ENCRYPTED':
+        if (
+            len(body) < 4
+            or not re.fullmatch(
+                r'DEK-Info: [A-Z0-9]+(?:-[A-Z0-9]+)*,(?:[A-Fa-f0-9]{2})+', body[1]
+            )
+            or body[2] != ''
         ):
             return False
-        body = body[split + 1 :]
-    if not body or not all(body):
+        body = body[3:]
+    if not all(body):
         return False
     encoded = ''.join(body)
     return len(encoded) % 4 == 0 and bool(

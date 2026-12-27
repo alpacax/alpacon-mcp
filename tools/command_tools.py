@@ -41,6 +41,7 @@ from tools.command.written_file import (
     add_existing_source_advice,
     add_key_file_advice,
     add_written_advice,
+    note_file_submission,
     run_again,
 )
 from utils import mfa_step_up
@@ -64,7 +65,7 @@ from utils.common import (
 from utils.decorators import mcp_tool_handler
 from utils.error_handler import validate_file_path
 from utils.http_client import http_client
-from utils.tool_annotations import ADDITIVE, READ_ONLY
+from utils.tool_annotations import ADDITIVE, DESTRUCTIVE, READ_ONLY
 from utils.types import (
     JsonValue,
     OptionalServerId,
@@ -517,6 +518,7 @@ async def execute_file(
         token=token,
     )
 
+    submission_refused = write_file and note_file_submission(exec_data)
     response = await _settle_submission(
         exec_data,
         server_id=server_id,
@@ -535,13 +537,13 @@ async def execute_file(
         )
     response['file'] = file_echo
     if write_file:
-        add_written_advice(response, path, again)
+        add_written_advice(response, path, again, refused=submission_refused)
     return response
 
 
 @mcp_tool_handler(
-    description='Write a text file to a path that needs root, such as /etc or /usr/local/bin, and show the approver its exact content first. An older Alpacon server shows only the SHA-256: do not claim there that the approver read the content. Pass content and the call writes it to source through WebFTP, then runs one sudo command that copies source to target only if its SHA-256 still matches; omit content to use the file already at source. An existing source is left as it is unless overwrite=true, and the install then goes ahead only if it matches content. Prefer this over "sudo install", "sudo cp" or "sudo tee". The Work Session needs the command, webftp and sudo scopes. Results, approvals and sudo denials follow execute_command; after an approved sudo denial, call again with the same content and without overwrite. Errors install_file_* say what to fix and have no request waiting. Related: execute_file (run a script), webftp_upload_content (a path that does not need root).',
-    annotations=ADDITIVE,
+    description='Write a text file to a path that needs root, such as /etc or /usr/local/bin, and show the approver its exact content first. An older Alpacon server shows only the SHA-256: do not claim there that the approver read the content. Pass content and the call writes it to source through WebFTP, then runs one sudo command that copies source to target only if its SHA-256 still matches; omit content to use the file already at source. An existing source is left as it is unless overwrite=true, and the install then goes ahead only if it matches content. This replaces target. The Work Session needs the command, webftp and sudo scopes. Results, approvals and sudo denials follow execute_command; after an approved sudo denial, call again with the same content and without overwrite. Errors install_file_* say what to fix and have no request waiting. Related: execute_file (run a script), webftp_upload_content (a path that does not need root).',
+    annotations=DESTRUCTIVE,
     meta={
         'anthropic/searchHint': 'install write file root sudo protected path etc cron systemd config'
     },
@@ -612,11 +614,11 @@ async def install_file(
             return _name_install_scopes({**read, **context})
         data, _ = read
 
-    line = _install_line(data, source, target, mode, owner, group)
-    text = _install_text(data, line)
+    text = _install_text(data)
     if isinstance(text, dict):
         return {**text, **context}
 
+    line = _install_line(data, source, target, mode, owner, group)
     written, again = None, ''
     if content is not None:
         # An existing source may hold this content already, from an earlier call. If
@@ -656,8 +658,10 @@ async def install_file(
         region=region,
         token=token,
     )
+    submission_refused = written is True and note_file_submission(exec_data)
     response = await _settle_submission(
         exec_data,
+        install=install,
         server_id=server_id,
         workspace=workspace,
         timeout=timeout,
@@ -679,7 +683,9 @@ async def install_file(
     if add_key_file_advice(response, line, text, source, written):
         return response
     if written:
-        add_written_advice(response, source, again, installs=True)
+        add_written_advice(
+            response, source, again, refused=submission_refused, installs=True
+        )
     elif written is False:
         add_existing_source_advice(response, source)
     return response
