@@ -12,7 +12,7 @@ Send any script, heredoc, or `bash /path/to/file` line through `execute_file`, n
 - `path` and `interpreter` are absolute (`/bin/bash`, not `bash`). Put pipes, redirection, and environment setup inside the script; nothing can be composed around the file.
 - `reuse_days` (1 to 366) proposes how long the approver may let this exact file rerun without a new review. It is a proposal the approver may decline. A value above the workspace ceiling is refused with `file_exec_reuse_exceeds_max`.
 - The write happens before review, so a run that is later denied leaves the new file on the host.
-- `execute_file` always waits for the result; it has no `wait` option. Otherwise it follows the same rules as `execute_command`: a held run returns `pending_approval`, a purpose demand returns `purpose_required`, neither is resubmitted, and sudo inside the script is approved or denied the same way.
+- `execute_file` always waits for the result; it has no `wait` option. Otherwise it follows the same rules as `execute_command`: a held run returns `pending_approval`, a purpose request returns `purpose_required`, neither is resubmitted, and sudo inside the script is approved or denied the same way.
 - A held `execute_command` result with `script_body_suggestion` means the server found a script body on that line. Do not resubmit it: tell the user, who can cancel the held command in the Alpacon console. For the next run, or after the user cancels, move the body into a file with `write_file=true`; for code inside a container, follow the next section.
 
 ### Multi-step work inside a container
@@ -50,10 +50,10 @@ Do not `kubectl cp` a script into a container and then run `python /tmp/script.p
 Use `install_file` for a file under a path such as `/etc` or `/usr/local/bin`, not `sudo install`, `sudo cp` or `sudo tee`: the approver can read the file's exact content before deciding. An older Alpacon server shows only the SHA-256, so do not claim there that the approver read the content.
 
 - Pass the full text as `content` with `source` (a path `username` can write), `target` (a different path) and `mode`. `owner` and `group` default to `root`. One call writes `source` and submits the install.
-- A file already at `source` is left as it is, and the install goes ahead only if that file matches `content`; the result then has `install.existing_source_used`. So after a refusal, a failed write or a failed run, call again with the same `content`. Once `source` is written, leave out `overwrite`: somebody may have changed the file since. Follow a held or still running command with `check_command_status` instead. If the command refused SOURCE, the file there holds other content: check whose file it is before you pass `overwrite=true`, or choose another `source`.
+- A file already at `source` is left as it is, and the install goes ahead only if that file matches `content`; the result then has `install.existing_source_used`. If the refusal permits a retry, follow its guidance first. Stop if the agent is blocked. Correct any refused secret before sending the file again. Once `source` is written, leave out `overwrite`: somebody may have changed the file since. Follow a held or still running command with `check_command_status` instead. If the command refused SOURCE, the file there holds other content: check whose file it is before you pass `overwrite=true`, or choose another `source`.
 - After an approved `sudo_denial`, call again with the same `content` and without `overwrite`. Expect one when the session's assignee, not an approver, confirmed the command: that confirmation does not cover its `sudo`.
 - The Work Session needs the `command`, `webftp` and `sudo` scopes.
-- `install_file_request_invalid`, `install_file_content_too_large`, `install_file_content_not_text` and `install_file_unsupported_agent` have no request waiting. The message says what to change.
+- `install_file_request_invalid`, `install_file_content_mismatch`, `install_file_content_too_large`, `install_file_content_not_text` and `install_file_unsupported_agent` have no request waiting. The message says what to change.
 
 ### Refusals that do not wait for anyone
 
@@ -70,6 +70,8 @@ These come back as `error_code`. Nothing waits behind them, so fix the call or s
 A command line that carries a credential is refused with `command_inline_credential`. On `execute_command`, move the secret into the `env` argument. On `execute_file`, have the script read it at run time from a file or the host's environment, as the message says. If that call wrote the file (`write_file=true`, or `content` on `install_file`), the copy with the secret is still on the host: pass the corrected content with `overwrite=true`, or delete it.
 
 `denial_code` `command_credential_unmaskable` in `details` means that the server cannot safely hide a credential on the line or in the file. No approval can allow it as written, so do not ask for one: change what `result` names. If an `install_file` file is itself a key, such as a TLS private key, run the command in `next_action` through `execute_command`, and tell the person that the approver sees only the command and the file's SHA-256, not its content.
+
+When `execute_file` with `write_file` is refused for a secret, the copy it wrote is still on the host. If the script holds the secret, replace that copy with the corrected content and `overwrite=true`, or delete it. `next_action` says so when the call itself returns the refusal; after a timeout, check the command's status and do the same.
 
 ## Move files with WebFTP
 

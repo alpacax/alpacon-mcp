@@ -7,25 +7,48 @@ from utils.types import JsonValue
 
 _SAME_ANSWER = 'Resubmitting the same command gets the same answer.'
 
-#: Keyed by the server's closed set of causes. Each says whom to ask or where to
-#: wait: a gate refused before execution, unlike an `error_phase`.
+#: A rejected row is final: a command that waits for a decision has status
+#: awaiting_approval and no rejection_cause. Rows on list_commands and the
+#: timeline carry no `result`.
+_NOT_PENDING = (
+    'The command did not run, and no decision is pending. Its `result`, which '
+    'check_command_status also returns, says why.'
+)
+
+#: By a rejected row's rejection_gate. The REFUSAL_GATE_HINT texts that send the
+#: caller to wait for a person are replaced: they also serve a refused request,
+#: which may still wait for one.
+_REJECTION_GATE_HINT: dict[str, str] = {
+    gate: f'{hint} {_NOT_PENDING}'
+    for gate, hint in {
+        **REFUSAL_GATE_HINT,
+        'risk': "Alpacon's risk review refused this command. Tell the user.",
+        'approval': 'The approval step refused this command. Tell the user.',
+        'presence': (
+            'This command needed a recent MFA step-up by a human. Tell the user.'
+        ),
+    }.items()
+}
+
+#: Keyed by the server's closed set of causes. Each says whom to ask: a gate
+#: refused before execution, unlike an `error_phase`.
 _REJECTION_CAUSE_HINT: dict[str, str] = {
-    'command_acl_denied': f'{REFUSAL_GATE_HINT["command_acl"]} {_SAME_ANSWER}',
+    'command_acl_denied': f'{_REJECTION_GATE_HINT["command_acl"]} {_SAME_ANSWER}',
     'command_acl_unavailable': (
         'The command pre-approval ledger gave no verdict, so the command was '
         'refused rather than run unchecked. Tell a workspace admin, and do not '
         'resubmit until they say the ledger is back.'
     ),
-    'risk_denied': f'{REFUSAL_GATE_HINT["risk"]} {_SAME_ANSWER}',
+    'risk_denied': f'{_REJECTION_GATE_HINT["risk"]} {_SAME_ANSWER}',
     'risk_unavailable': (
-        'The risk assessor was unavailable, so the command was refused rather '
-        'than run unjudged. Tell a workspace admin, and do not resubmit until '
-        'they say the assessor is back.'
+        'The AI review was unavailable, so the command was refused rather than '
+        'run unreviewed. Tell a workspace admin, and do not resubmit until they '
+        'say the AI review is back.'
     ),
     'approval_policy_denied': (
         "The workspace's approval policy refused this command outright, or nobody "
-        'but the requester could decide it. Ask a workspace admin about the '
-        f'policy, or another member with approval rights. {_SAME_ANSWER}'
+        f'but the requester could decide it. {_NOT_PENDING} Ask a workspace admin '
+        f'about the policy. {_SAME_ANSWER}'
     ),
     'approval_rejected': (
         'A human approver rejected this command. Do not resubmit it; ask the '
@@ -81,8 +104,8 @@ _APPROVER_NOTE_HINT = (
 
 _CAUSE_NOT_RECORDED_HINT = (
     'The server did not record why this command was rejected (an older server '
-    'or an older row). Do not resubmit it; ask a workspace admin, or check '
-    'list_approval_requests for its approval.'
+    'or an older row). No decision is pending. Do not resubmit it; ask a workspace '
+    'admin, or check list_approval_requests for how its approval ended.'
 )
 
 #: The denial_code of a rejected or denied row refused for its shell syntax. The
@@ -111,9 +134,13 @@ _DENIAL_CODE_HINT: dict[str, str] = {
     CREDENTIAL_UNMASKABLE_CODE: _CREDENTIAL_UNMASKABLE_HINT,
 }
 
+#: The denial codes of a row refused for a secret on the line or in the file sent
+#: with it.
+_SECRET_REFUSAL_CODES = (CREDENTIAL_UNMASKABLE_CODE, 'command_secret_exposed')
+
 _UNKNOWN_CAUSE_HINT = (
-    'A gate refused this command before it ran. Tell the user and ask a '
-    f'workspace admin. {_SAME_ANSWER}'
+    f'A gate refused this command. {_NOT_PENDING} Tell the user and ask a workspace '
+    f'admin. {_SAME_ANSWER}'
 )
 
 
@@ -126,6 +153,11 @@ def approver_note(record: Mapping[str, JsonValue]) -> str | None:
         return None
     note = record.get('rejection_note')
     return note if isinstance(note, str) and note.strip() else None
+
+
+def refused_for_secret(row: JsonValue) -> bool:
+    """Whether the server refused the command on `row` for a secret in it."""
+    return isinstance(row, dict) and row.get('denial_code') in _SECRET_REFUSAL_CODES
 
 
 def rejection_hint(record: Mapping[str, JsonValue]) -> str | None:
@@ -147,7 +179,7 @@ def rejection_hint(record: Mapping[str, JsonValue]) -> str | None:
     if hint := _REJECTION_CAUSE_HINT.get(cause):
         return hint
     gate = record.get('rejection_gate')
-    if isinstance(gate, str) and (gate_hint := REFUSAL_GATE_HINT.get(gate)):
+    if isinstance(gate, str) and (gate_hint := _REJECTION_GATE_HINT.get(gate)):
         return f'{gate_hint} {_SAME_ANSWER}'
     return _UNKNOWN_CAUSE_HINT
 

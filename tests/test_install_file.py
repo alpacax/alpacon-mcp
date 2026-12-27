@@ -270,6 +270,17 @@ class TestSubmission:
 
 class TestLocalRefusals:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('field', ['source', 'target'])
+    async def test_directory_ending_in_two_dots(self, host, field):
+        result = await _install(content=_CONTENT, **{field: '/srv/archive../file'})
+
+        assert result.get('error_code') == 'install_file_request_invalid'
+        assert field in result['message']
+        assert 'absolute path' in result['message']
+        assert 'ending in ..' in result['message']
+        assert host.steps == []
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ('arguments', 'named'),
         [
@@ -386,9 +397,9 @@ class TestServerRefusals:
                 {'content': _CONTENT, 'overwrite': True},
                 {'success': True},
                 (
-                    f'The copy this call wrote, secret included, is still at {_SOURCE} '
-                    'on the host: pass the corrected content with overwrite=true to '
-                    'replace it, or delete it. '
+                    f'The copy this call wrote is still at {_SOURCE} on the host. If the '
+                    'file holds the secret, pass the corrected content with overwrite=true '
+                    'to replace that copy, or delete it. '
                 ),
             ),
             (
@@ -467,12 +478,48 @@ class TestWorkSessionRefusals:
 
 
 _RUN_AGAIN = 'pass the same content and leave out write_file and overwrite'
-_REPLACE_SECRET = 'pass the corrected content with overwrite=true to replace it'
+_REPLACE_SECRET = 'pass the corrected content with overwrite=true to replace that copy'
 
 
 class TestRefusedAfterTheWrite:
     """next_action says what a further call leaves out: for a script the write, for an
     install overwrite. Without overwrite, an install needs only the same call again."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('tool', ['install_file', 'execute_file'])
+    async def test_a_secret_refusal_never_recommends_the_same_content(self, host, tool):
+        host.row.update(
+            status='rejected',
+            rejection_cause='risk_denied',
+            denial_code='command_secret_exposed',
+        )
+
+        result = await self._call(tool, write=True, overwrite=True)
+
+        assert result['next_action'].count(_REPLACE_SECRET) == 1
+        assert 'same content' not in result['next_action']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('tool', ['install_file', 'execute_file'])
+    @pytest.mark.parametrize('stage', ['submission', 'termination', 'transfer'])
+    async def test_a_blocked_agent_gets_no_retry(self, host, tool, stage):
+        if stage == 'termination':
+            host.row.update(error_phase='terminated', denial_code='agent_blocked')
+        else:
+            refusal = {
+                **_file_exec_envelope('agent_blocked'),
+                'status_code': 403,
+            }
+            if stage == 'transfer':
+                host.transfer = refusal
+            else:
+                host.submitted = refusal
+
+        result = await self._call(tool, write=True, overwrite=True)
+
+        assert result['status'] == 'error'
+        assert 'agent_blocked' in (result.get('error_code'), result.get('denial_code'))
+        assert 'next_action' not in result
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

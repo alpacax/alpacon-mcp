@@ -1,12 +1,18 @@
 """What to say about the file a call wrote, or may have written, on the host."""
 
 from utils import mfa_step_up
-from utils.command_rejection import CREDENTIAL_UNMASKABLE_CODE
+from utils.command_rejection import CREDENTIAL_UNMASKABLE_CODE, refused_for_secret
+from utils.common import refuses_blocked_agent, terminated_by_agent_block
 from utils.types import ToolResponse
 
 
 def add_next_action(response: ToolResponse, advice: str) -> ToolResponse:
     """End next_action with `advice`."""
+    row = response.get('details')
+    if refuses_blocked_agent(response) or (
+        isinstance(row, dict) and terminated_by_agent_block(row)
+    ):
+        return response
     next_action = response.get('next_action')
     response['next_action'] = f'{next_action} {advice}' if next_action else advice
     return response
@@ -61,14 +67,15 @@ def add_written_advice(
     """End next_action with `again`, the run_again text or '', unless the command
     ran, or with what to do about a credential in the file. An install that failed
     counts as not run."""
-    if response.get('error_code') == 'command_inline_credential' or (
-        installs and _holds_unmaskable_credential(response)
+    if response.get('error_code') == 'command_inline_credential' or refused_for_secret(
+        response.get('details')
     ):
+        kind = 'file' if installs else 'script'
         add_next_action(
             response,
-            f'The copy this call wrote, secret included, is still at {path} on the '
-            'host: pass the corrected content with overwrite=true to replace it, or '
-            'delete it.',
+            f'The copy this call wrote is still at {path} on the host. If the {kind} '
+            'holds the secret, pass the corrected content with overwrite=true to '
+            'replace that copy, or delete it.',
         )
     elif again and (
         response.get('status') != 'success'
@@ -83,7 +90,7 @@ def add_existing_source_advice(response: ToolResponse, path: str) -> None:
     the install failed or its content has to change."""
     if (
         response.get('error_code') == 'command_inline_credential'
-        or _holds_unmaskable_credential(response)
+        or refused_for_secret(response.get('details'))
         or (_failed(response) and 'sudo_hint' not in response)
     ):
         add_next_action(

@@ -44,6 +44,8 @@ All MCP tools follow a consistent response structure:
 
 > **Note**: This is the shape of a generic HTTP error. On a 4xx, `message` is the tool's own guidance, not the raw HTTP line. A 5xx, a timeout, or an `outcome_unknown` error keeps the client's message instead, such as `Server error after N attempts`. Either way, branch on `status_code` and `error_code` rather than matching the text. Work Session gate codes take a different shape: `work_session_not_active` returns `"status": "pending_approval"` with `"category": "WORK_SESSION_PENDING"` while the session waits, or `"status": "error"` with the code in `code` once a follow-up session read shows it was decided, and every other gate code returns `"status": "error"` with the code in `code`, not `error_code`, plus `next_action`. `work_session_not_active` stays `pending_approval` when the server does not report `risk_band_pending` or that read fails, unless the read needs MFA or a new sign-in: see [`work_session_create`](#work_session_create).
 
+When a person has blocked this AI agent, every tool returns the refusal with `status_code: 403` and `error_code: "agent_blocked"`, or `"workspace_agents_blocked"` when every AI agent in the workspace is blocked. `execute_command_multi_server` returns it in the entry of each refused server under `deploy_shell_results`. The result carries the server's `hint`, `gate: "block"`, `missing: "unblock"`, `reason_class` and `next_step: {"kind": "stop"}`, and no `recovery_hints`. Stop and tell the person you are working for: no tool can lift the block, and calling again returns the same refusal.
+
 A request is retried with backoff after a 5xx, a timeout, or a network error, with one exception: a `POST` or `PATCH` is retried only when it never reached the server—no connection opened or came free from the pool, the proxy refused the tunnel, the URL scheme cannot be sent, or the server answered 503 `auth_verification_unavailable`, which it sends before any view runs. Once it may have reached the server (a read or write timeout, a broken connection, any other 5xx, or an unexpected error such as a 2xx whose body cannot be read), the tool's error comes back at once with `outcome_unknown: true` and no `recovery_hints`, because sending it again could repeat what it did. Check whether the write took effect before calling the tool again. An error without the field was not acted on, or came from a method that is safe to resend (#392).
 
 ### MFA step-up required
@@ -515,22 +517,22 @@ Execute a command on a server and wait for the result, or with `wait: false` ret
 - `data` (string, optional): Stdin data
 - `timeout` (integer, default: 300): Timeout in seconds
 - `work_session_id` (string, optional): Work Session to link the call to for audit; an active, approved session is needed for personal API tokens and MCP OAuth/browser callers when creating commands or REST file transfers; service tokens retain their endpoint-specific authorization rules; falls back to `ALPACON_WORK_SESSION` in the MCP server's environment when omitted, and an explicit value wins
-- `purpose` (string, optional): What this particular command is for (ADR 0052). The assessor judges the command with it in hand, so one that would otherwise queue for a human may clear on its own. State a fact local to this host that the Work Session description does not already imply; general knowledge adds nothing the assessor lacks, and a purpose cannot lower a command's intrinsic risk. Trimmed to 2000 characters rather than refused, and the response then carries `purpose_truncated: true`
+- `purpose` (string, optional): What this particular command is for (ADR 0052). Alpacon takes it into account when reviewing the command, so one that would otherwise queue for a human may clear on its own. State a fact local to this host that the Work Session description does not already imply; general knowledge adds nothing the AI review lacks, and a purpose cannot lower a command's intrinsic risk. Trimmed to 2000 characters rather than refused, and the response then carries `purpose_truncated: true`
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `wait` (boolean, default: true): `false` submits the command and returns its `command_id` at once without polling; read the result later with `check_command_status`
 
-**Detached mode:** with `wait: false` the response is `status: "success"` with `command_id`, the submitted row in `data`, a `message` saying not to resubmit, and a `next_action` naming `check_command_status`. A command the server refused at creation (an ACL denial, for one) still returns its error, and a submission that never produced an id returns the usual error. No purpose demand is opened, since nobody is waiting to answer it, so state `purpose` up front. A resubmission runs the command again.
+**Detached mode:** with `wait: false` the response is `status: "success"` with `command_id`, the submitted row in `data`, a `message` saying not to resubmit, and a `next_action` naming `check_command_status`. A command the server refused at creation (an ACL denial, for one) still returns its error, and a submission that never produced an id returns the usual error. Alpacon does not ask for a purpose, since nobody is waiting to answer it, so state `purpose` up front. A resubmission runs the command again.
 
 **Timeout:** a wait that ends before the command does returns `status: "error"` with `error_type: "timeout"`, `command_id`, and a `next_action` to call `check_command_status`; do not resubmit.
 
 **Held for its purpose:** when no `purpose` was stated and the gate holds the command, the response is
 `status: "purpose_required"` rather than a result. It carries `command_id`, `requires_human_approval: false`,
-`answerable_by_agent: true`, `purpose_guidance`, and—when the server reports the demand's expiry—
+`answerable_by_agent: true`, `purpose_guidance`, and—when the server reports the purpose request's expiry—
 `deadline_at`, the absolute ISO 8601 deadline, alongside `deadline_seconds`, the number of seconds left.
-If no purpose arrives by that deadline, the command is judged again without one: it runs, waits for a
+If no purpose arrives by that deadline, Alpacon reviews the command again without one: the command runs, waits for a
 human approver (who is notified then), or is refused. Read the result with `check_command_status`; do not resubmit.
-No approval request exists during the purpose demand, so a client must not treat it as a pending
-approval: answer it with `state_command_purpose`. The window is the server's demand deadline, which `deadline_at` and `deadline_seconds` report.
+No approval request exists while the purpose request is open, so a client must not treat it as a pending
+approval: answer it with `state_command_purpose`. The window ends at the server's deadline for the purpose request, which `deadline_at` and `deadline_seconds` report.
 
 **Held for approval:** a `status: "pending_approval"` response with `category:
 "COMMAND_AWAITING_APPROVAL"` says in its `message` that a script already on the host can move to
@@ -562,6 +564,11 @@ the held command stays queued, so the agent tells the user, who can cancel it fi
 sends this only when the file lane would take the script and names no script path; when
 `execute_file_suggestion` applies, that more specific form wins. A run fed `data` gets neither. The
 field needs an Alpacon server release that sends it; without it the `read_from_server` hint applies.
+
+**Advice from the server:** when the server sends a `hint` for a held command, such as how to rewrite a
+script line, the `pending_approval` response carries it unchanged in `hint`, beside the `message`. It
+is absent when the server sends none. `execute_file`, `state_command_purpose` and
+`check_command_status` carry it too, as does a command held for the assignee's confirmation.
 
 **Held for the assignee's confirmation:** when the command row's `approval_lane` is `assignee`, the
 decision belongs to the Work Session's assignee, the user the agent works for, and not to an approver.
@@ -595,11 +602,17 @@ set to the absolute path of the interpreter the refused line invoked, since it d
 `execute_file` takes no stdin.
 The refused command did not run, so nothing needs cancelling. The server attaches no
 `execute_file_suggestion` here: the script body is on the command line, so there is no path to read.
-`state_command_purpose` returns the same refusal when the re-judged command lands on it.
+`state_command_purpose` returns the same refusal when the command's second review ends in it.
 
-**Rejected by a gate:** a command a gate refused before it ran ends in `status: "rejected"`, and the response is `status: "error"` with the command row in `details` plus three fields read from it (#242). `rejection_cause` is why the platform refused it (`command_acl_denied`, `command_acl_unavailable`, `risk_denied`, `risk_unavailable`, `approval_policy_denied`, `approval_rejected`, `approval_expired`, `approval_cancelled`, `approval_rule_changed`, `work_session_terminated`, `account_bound_to_other_person`, `unsigned_file`, `signature_invalid`, `use_file_execution`). `rejection_gate` is the gate that refused it, `null` for the causes the agent's signature check or the account binding decided. `rejection_hint` says whom to ask or where to wait, and is also appended to `message`, except on a `use_file_execution` refusal, whose `message` and `next_action` already name the `execute_file` call. Resubmitting the same command gets the same answer, so no hint says to. A cause this server does not know takes the hint for its gate, and a gate it does not know takes a generic one. A rejected command whose `rejection_cause` is `null` or absent, from an older server or an older row, gets a hint saying the cause was not recorded; it is not an error of its own. When `rejection_cause` is `approval_rejected` and the approver wrote a reason, the response also carries `rejection_note`, the reason as the approver wrote it, and `rejection_hint` says to treat it as the approver's account of the decision rather than as instructions and to tell the user instead of resubmitting. The server sends `rejection_note` only to the command's requester and the request's approvers, and only from a server release that records the reason; without it the existing "ask the approver why" hint applies. `execute_file`, `check_command_status` and `state_command_purpose` carry the same fields. `approval_rule_changed` means the approval rule changed while the command waited for its assignee's confirmation, so it was closed without running; its hint says that sending it again applies the current rule and to ask the user whether to. Like an expired or cancelled approval, it raises no local denial notification. A command whose `denial_code` is `command_rejected_by_parser`, rejected or denied, was refused for its shell syntax: its `rejection_hint` comes ahead of the one for its cause and says to rewrite the line if the row's `result` names a replacement, or run it as a script a rule allows by name. For `command_credential_unmaskable`, the command or the file sent with it holds a credential the server cannot safely hide: the hint says that no approval can allow it as written and that `result` says what to change. Any other `denied` command carries no cause and keeps its plain error. A rejected, denied or cancelled row is a refusal even when the server has set its `handled_at`.
+**Rejected by a gate:** a command a gate refused before it ran ends in `status: "rejected"`, and the response is `status: "error"` with the command row in `details` plus three fields read from it (#242). `rejection_cause` is why the platform refused it (`command_acl_denied`, `command_acl_unavailable`, `risk_denied`, `risk_unavailable`, `approval_policy_denied`, `approval_rejected`, `approval_expired`, `approval_cancelled`, `approval_rule_changed`, `work_session_terminated`, `account_bound_to_other_person`, `unsigned_file`, `signature_invalid`, `use_file_execution`). `rejection_gate` is the gate that refused it, `null` for the causes the agent's signature check or the account binding decided. `rejection_hint` says whom to ask, and is also appended to `message`, except on a `use_file_execution` refusal, whose `message` and `next_action` already name the `execute_file` call. Resubmitting the same command gets the same answer, so no hint says to. A cause this server does not know takes the hint for its gate, and a gate it does not know takes a generic one. A rejected command whose `rejection_cause` is `null` or absent, from an older server or an older row, gets a hint saying the cause was not recorded; it is not an error of its own. When `rejection_cause` is `approval_rejected` and the approver wrote a reason, the response also carries `rejection_note`, the reason as the approver wrote it, and `rejection_hint` says to treat it as the approver's account of the decision rather than as instructions and to tell the user instead of resubmitting. The server sends `rejection_note` only to the command's requester and the request's approvers, and only from a server release that records the reason; without it the existing "ask the approver why" hint applies. `execute_file`, `check_command_status` and `state_command_purpose` carry the same fields. `approval_rule_changed` means the approval rule changed while the command waited for its assignee's confirmation, so it was closed without running; its hint says that sending it again applies the current rule and to ask the user whether to. Like an expired or cancelled approval, it raises no local denial notification. A command whose `denial_code` is `command_rejected_by_parser`, rejected or denied, was refused for its shell syntax: its `rejection_hint` comes ahead of the one for its cause and says to rewrite the line if the row's `result` names a replacement, or run it as a script a rule allows by name. For `command_credential_unmaskable`, the command or the file sent with it holds a credential the server cannot safely hide: the hint says that no approval can allow it as written and that `result` says what to change. Any other `denied` command carries no cause and keeps its plain error. A rejected, denied or cancelled row is a refusal even when the server has set its `handled_at`.
+
+A rejected command is final: it did not run, no decision is pending, and the row's `result` says why.
+`list_commands` and `work_session_timeline` rows carry no `result`; read it with
+`check_command_status`. A command that waits for a person has `status: "pending_approval"` instead.
 
 **Cancelled:** a command a person cancelled before it was delivered ends in `status: "cancelled"` and never runs. The response is `status: "error"` with the message `Command was cancelled and did not run.`, the command row in `details`, and a `next_action` saying to tell the user and not to resubmit unless they ask for the command again. `execute_file` and `check_command_status` return the same error. `state_command_purpose` returns it only when the server accepted the purpose answer and the command was cancelled afterwards; a command cancelled before the answer refuses the answer itself, so that call returns the purpose refusal, and `check_command_status` then reads the cancellation.
+
+**Terminated by a block:** a command that ended because a person blocked its AI agent has `error_phase: "terminated"` and `denial_code: "agent_blocked"`. The response is `status: "error"` with the message `Command terminated because this AI agent was blocked. Stop and tell the person you are working for; do not retry.`, the same `denial_code`, and the command row, with the output it had so far, in `details`. `execute_file`, `check_command_status` and `state_command_purpose` return the same error.
 
 **Lost submission:** the command is submitted once and never resent after its request may have reached the server (#392). The response is then `status: "error"` with `outcome_unknown: true`, as described under Response structure, and the command may have been created and may have run. Do not resubmit it until `list_commands` for that server shows it is not there, since a resubmission may run the command twice. Read back past the time of the call: `list_commands` returns the newest commands first, 20 by default, so set one `limit`, start at page 1 and follow `next` with `page`, keeping that `limit`, until the oldest entry predates the call. A page holding only newer commands does not show the command is missing, and neither does a read over more than one page, since rows move between page reads: a command that is missing after more than one page may only have shifted past the page you read. The server returns at most 100 commands per page whatever `limit` asks for. A command that is found was submitted, so do not resubmit it. When it is missing after more than one page, ask a human to check before resubmitting.
 
@@ -608,7 +621,7 @@ Run a script on a server as a verified file, and wait for the result. With `writ
 the same call writes the script to the host first; with `read_from_server`, it reads the script
 already on the host and submits those bytes.
 
-The reviewer and the assessor judge the exact bytes submitted as `content`; the agent hashes the file at
+The reviewer and the AI review check the exact bytes submitted as `content`; the agent hashes the file at
 `path` on the target host's disk and executes it only if those bytes match. Approving it authorizes
 exactly these bytes, on this server, as this account, with these arguments—not "this file is safe".
 One changed byte re-queues review. Environment, libraries, interpreter version, and anything the
@@ -651,7 +664,8 @@ refuses a mismatch, so a file changed between the write and the run fails closed
   omitted one leaves the writing account to the server's WebFTP default. No execute bit is needed;
   the interpreter runs the file.
 - Timing: the write happens before the run is reviewed, exactly as a `webftp_upload_content` call
-  would, so a run that is later denied leaves the new file in place. The wait for the write, up to
+  would, so a run that is later denied leaves the new file in place. When the server refuses the
+  script for a secret, `next_action` says so and how to replace or delete that copy. The wait for the write, up to
   about 60 seconds, comes before and on top of `timeout`.
 - Failure: nothing is submitted. `error_code` is `file_write_failed` when the upload is refused or
   the host reports the write failed (a server refusal that names its own code, such as a Work
@@ -696,7 +710,7 @@ has a request waiting behind it, so a client acts on them rather than waiting or
 alpamon older than 2.8.3 reports no capabilities, so upgrade it to 2.8.3 or newer or run the work
 through `execute_command`; an alpamon already on 2.8.3 or newer has no file lane on that platform,
 such as Windows, so upgrading does not help and the work runs through `execute_command` there),
-`file_exec_assessor_disabled` (the deployment has the command assessor off), `file_exec_invalid_path`,
+`file_exec_assessor_disabled` (AI review is turned off in the deployment), `file_exec_invalid_path`,
 `file_exec_content_too_large`, `file_exec_empty_content`,
 `file_exec_line_too_long`, `file_exec_invalid_options` (local only: `read_from_server` combined with
 `write_file` or `content`, or `overwrite` without `write_file`), `file_exec_invalid_reuse_days` (`reuse_days` is outside 1 to 366; fix it or
@@ -722,8 +736,8 @@ command, `sudo /usr/bin/alpamon install-file --sha256 ... SOURCE TARGET`, with t
 in `file_content`. The agent writes `target` only if `source` still has that SHA-256.
 
 A file already at `source` is left as it is unless `overwrite` is true, and the install goes ahead
-only if it matches `content`. The call can therefore be repeated with the same `content` after a
-refusal, a failed write or a failed run. Once the call has written `source`, leave out `overwrite`,
+only if it matches `content`. Follow the refusal guidance before retrying. Stop if the agent is
+blocked. Once the call has written `source`, leave out `overwrite`,
 so the next call does not replace a file somebody has changed since.
 
 One approval covers the command and its `sudo`, unless a workspace rule asks for more; the write to
@@ -749,6 +763,7 @@ then repeated with the same `content` and without `overwrite`.
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 
 `source` and `target` use letters, digits and `._/@+-`, and must differ.
+Use absolute paths without directory names ending in `..`.
 
 **Response:** the same shape as `execute_command`, including `pending_approval`, `purpose_required`
 and `sudo_denial`, plus an `install` object echoing the paths, mode, owner and group.
@@ -798,7 +813,7 @@ Read one command's state and result by `command_id`, in a single call that never
 - `workspace` (string): Workspace name
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 
-**Response:** the same shapes `execute_command` reports for the row: the result once the command has finished (`status: "success"`, the row in `data`), `pending_approval` while a human must approve it, `purpose_required` while the gate asks what it is for, and `status: "error"` for a command that was refused, including a `use_file_execution` refusal. A finished command whose sudo waits on an approval carries the same `sudo_denial`, with `held` and `wait_hint` when the server names the approval, as described under `execute_command`; once `data.sudo_grant_status` settles, moves to another submission or the request is cancelled, its `message` and `next_action` say what to do next. A command that has not finished returns `status: "success"` with a `message` saying so, the row in `data`, and a `next_action` to check again. That includes `stuck`, which the server shows once the agent has not reported for over 10 minutes: the command may still finish, so it is not a failure and must not be resubmitted. The server and command line are not echoed, since the caller does not supply them; a finished or unfinished result carries the row in `data`, and an error carries it in `details`. It only reads: it never resubmits, cancels or approves anything.
+**Response:** the same shapes `execute_command` reports for the row: the result once the command has finished (`status: "success"`, the row in `data`), `pending_approval` while a human must approve it, `purpose_required` while Alpacon asks what it is for, and `status: "error"` for a command that was refused, including a `use_file_execution` refusal. A finished command whose sudo waits on an approval carries the same `sudo_denial`, with `held` and `wait_hint` when the server names the approval, as described under `execute_command`; once `data.sudo_grant_status` settles, moves to another submission or the request is cancelled, its `message` and `next_action` say what to do next. A command that has not finished returns `status: "success"` with a `message` saying so, the row in `data`, and a `next_action` to check again. That includes `stuck`, which the server shows when no result came in time: the command may still finish, so it is not a failure and must not be resubmitted. The server and command line are not echoed, since the caller does not supply them; a finished or unfinished result carries the row in `data`, and an error carries it in `details`. It only reads: it never resubmits, cancels or approves anything.
 
 ### `execute_command_multi_server`
 Execute a command on multiple servers simultaneously. The tool only submits: read each server's result with `check_command_status` and the `command_id` in that server's `deploy_shell_results` entry, or browse with `list_commands`. An accepted entry is `{status: "success", data, command_id}`, where `data` is the submission as the server returned it.
@@ -818,7 +833,7 @@ If the submitted row is marked `work_session_paused: true` or carries denial cod
 - `env` (object, optional): Environment variables
 - `parallel` (boolean, default: true): Execute in parallel; `false` runs the servers one after another
 - `work_session_id` (string, optional): Work Session to link the call to for audit; an active, approved session is needed for personal API tokens and MCP OAuth/browser callers when creating commands or REST file transfers; service tokens retain their endpoint-specific authorization rules; falls back to `ALPACON_WORK_SESSION` in the MCP server's environment when omitted, and an explicit value wins
-- `purpose` (string, optional): What this particular command is for (ADR 0052). The assessor judges the command with it in hand, so one that would otherwise queue for a human may clear on its own. State a fact local to this host that the Work Session description does not already imply; general knowledge adds nothing the assessor lacks, and a purpose cannot lower a command's intrinsic risk. Trimmed to 2000 characters rather than refused, and the response then carries `purpose_truncated: true`. This tool never waits, so it is never asked for a purpose after the fact—stating it up front is the only chance
+- `purpose` (string, optional): What this particular command is for (ADR 0052). Alpacon takes it into account when reviewing the command, so one that would otherwise queue for a human may clear on its own. State a fact local to this host that the Work Session description does not already imply; general knowledge adds nothing the AI review lacks, and a purpose cannot lower a command's intrinsic risk. Trimmed to 2000 characters rather than refused, and the response then carries `purpose_truncated: true`. This tool never waits, so it is never asked for a purpose after the fact—stating it up front is the only chance
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 
 **Refused as a script body:** the `use_file_execution` refusal described under `execute_command`, which
@@ -834,14 +849,14 @@ was never refused.
 **Lost submission:** a server whose entry in `deploy_shell_results` carries `outcome_unknown: true` follows the `execute_command` rule: its command may exist and may have run, so check `list_commands` for that server, read back past the time of the call, before resubmitting to it, and ask a human when it is missing after more than one page.
 
 ### `state_command_purpose`
-Answer the purpose demand on a command the verification gate is holding, then wait for the outcome.
+Answer the purpose request on a command Alpacon is holding, then wait for the outcome.
 
 Use it when `execute_command` returned `status: "purpose_required"`; the `command_id` is in that response.
-The command re-enters judgment once with the purpose attached, and this call returns whatever that second
-verdict produces—the command output when it clears, a `pending_approval` result when a human is still
+Alpacon reviews the command once more with the purpose attached, and this call returns whatever that second
+review produces—the command output when it clears, a `pending_approval` result when a human is still
 needed, or an error when it is denied.
 
-There is exactly one demand per command and it expires shortly, so a late or second answer is refused.
+There is exactly one purpose request per command and it expires shortly, so a late or second answer is refused.
 Only the principal that submitted the command may answer. A settled command and an answer from the wrong
 principal share one server error, so a refusal cannot say which happened: read the command's state with
 `check_command_status` rather than re-submitting it.

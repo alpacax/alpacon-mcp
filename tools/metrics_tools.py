@@ -11,6 +11,7 @@ from pydantic import Field, TypeAdapter
 from utils.api_call import http_call_response
 from utils.common import (
     UnexpectedResponseShapeError,
+    agent_block_refusal,
     build_list_params,
     error_response,
     expect_json_object,
@@ -880,6 +881,9 @@ async def get_top_servers(
             data=result, metric_type=f'{metric}_top', region=region, workspace=workspace
         )
 
+    if blocked := agent_block_refusal(results, region=region, workspace=workspace):
+        return blocked
+
     # Multiple metrics - combine into dict
     combined_data: dict[str, object] = {}
     for metric, result in zip(tasks.keys(), results, strict=False):
@@ -1063,6 +1067,14 @@ async def get_server_metrics_summary(
         ),
     )
 
+    if blocked := agent_block_refusal(
+        [partitions_result, interfaces_result],
+        server_id=server_id,
+        region=region,
+        workspace=workspace,
+    ):
+        return blocked
+
     def is_root(p: _ProcRecord) -> bool:
         mount_points = p.get('mount_points')
         return isinstance(mount_points, list) and '/' in mount_points
@@ -1115,6 +1127,11 @@ async def get_server_metrics_summary(
     for r in gathered:
         if isinstance(r, BaseException) and not isinstance(r, Exception):
             raise r
+
+    if blocked := agent_block_refusal(
+        gathered, server_id=server_id, region=region, workspace=workspace
+    ):
+        return blocked
 
     metric_results = dict(zip(tasks, gathered, strict=True))
 
