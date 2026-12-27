@@ -49,8 +49,8 @@ _SUDO_DENIAL_HINTS: dict[str, str] = {
         'Re-run once it is set.'
     ),
     'SUDO_INTENT_DEVIATION': (
-        'sudo was denied: this command was judged off-purpose for the Work '
-        "Session's declared intent, and an approval request was created. Either "
+        'sudo was denied: Alpacon found that the command falls outside the Work '
+        "Session's stated purpose, and an approval request was created. Either "
         'wait for a reviewer, or—if the session description understates the work '
         'it was always meant to cover—restate that purpose in prose with '
         'work_session_update(description=...) and re-run. Never put the command '
@@ -66,6 +66,25 @@ _SUDO_DENIAL_HINTS: dict[str, str] = {
         'sudo was denied: the Work Session does not carry the sudo scope. Add '
         'it with work_session_update(scopes=[...]), or open a session that has '
         'it. ' + WORK_SESSION_PURPOSE_APPROVAL_HINT
+    ),
+    # These three never advise a re-run: another sudo call in the same command may
+    # carry a rejected or expired approval, which rules one out.
+    'WORK_SESSION_SERVER_NOT_ALLOWED': (
+        'sudo was denied: the Work Session does not include this server. Add it '
+        'with work_session_update(servers=[...]), listing every server the session '
+        'keeps, or open a session that has it. On an approved or active session the '
+        'change may need approval and counts only once it applies.'
+    ),
+    'WORK_SESSION_EXPIRED': (
+        'sudo was denied: the Work Session has expired, and an expired session '
+        'cannot be extended. The work needs a new session from work_session_create, '
+        'once it is approved.'
+    ),
+    'WORK_SESSION_NOT_ACTIVE': (
+        'sudo was denied: the Work Session is not active. Read data.status from '
+        'work_session_get: pending or approved can still become active, so wait for '
+        'that; completed, rejected, cancelled, expired or revoked cannot, so the work '
+        'needs a new session from work_session_create, once it is approved.'
     ),
     'SUDO_SESSION_MISSING': (
         'sudo was denied: the server could not tie this sudo request back to '

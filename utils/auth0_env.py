@@ -19,14 +19,25 @@ _warned_legacy_names: set[str] = set()
 _warning_lock = Lock()
 
 
+def _read_setting(name: str) -> str | None:
+    value = os.getenv(name)
+    if (
+        value
+        and value.isspace()
+        and name in ('AUTH0_ALPACON_USER_AUDIENCE', 'AUTH0_AUDIENCE')
+    ):
+        return ''
+    return value
+
+
 def get_auth0_env(name: str, default: str = '') -> str:
     """Prefer the target name; an empty target falls back to a set legacy name."""
-    value = os.getenv(name)
+    value = _read_setting(name)
     if value:
         return value
 
     legacy_name = _LEGACY_NAMES[name]
-    legacy_value = os.getenv(legacy_name)
+    legacy_value = _read_setting(legacy_name)
     if not legacy_value:
         if value is not None:
             return value
@@ -42,3 +53,13 @@ def get_auth0_env(name: str, default: str = '') -> str:
                 name,
             )
     return legacy_value
+
+
+def require_user_audience() -> str:
+    audience = get_auth0_env('AUTH0_ALPACON_USER_AUDIENCE')
+    if not audience:
+        raise ValueError(
+            'AUTH0_ALPACON_USER_AUDIENCE is required in hosted mode and when '
+            'running main.py with ALPACON_MCP_AUTH_ENABLED=true'
+        )
+    return audience

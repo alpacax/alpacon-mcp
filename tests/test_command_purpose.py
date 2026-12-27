@@ -362,7 +362,7 @@ class TestPurposeDemand:
         assert 'state_command_purpose' in exec_text
 
         answer_text = descriptions['state_command_purpose']
-        assert 'one demand per command' in answer_text
+        assert 'one purpose request per command' in answer_text
 
     @pytest.mark.asyncio
     async def test_purpose_parameters_teach_what_makes_a_purpose_useful(self):
@@ -417,10 +417,10 @@ class TestPurposeDemandWindow:
         assert result['deadline_at'] == expiry.isoformat()
         assert (
             f'If no purpose arrives by {expiry.isoformat()} '
-            f'(about {result["deadline_seconds"]} s), the command is judged again '
-            'without one: it runs, waits for a human approver (who is notified '
-            'then), or is refused. Read the result with check_command_status; do not '
-            'resubmit.'
+            f'(about {result["deadline_seconds"]} s), Alpacon reviews the '
+            'command again without one: the command runs, waits for a human approver '
+            '(who is notified then), or is refused. Read the result with '
+            'check_command_status; do not resubmit.'
         ) in result['message']
 
     @pytest.mark.asyncio
@@ -434,8 +434,8 @@ class TestPurposeDemandWindow:
         assert result['deadline_at'] == expiry.isoformat()
         assert (
             f'If no purpose arrives by {expiry.isoformat()} (about 0 s), '
-            'the command is judged again without one: it runs, waits for a '
-            'human approver (who is notified then), or is refused. Read the '
+            'Alpacon reviews the command again without one: the command runs, waits '
+            'for a human approver (who is notified then), or is refused. Read the '
             'result with check_command_status; do not resubmit.'
         ) in result['message']
 
@@ -449,7 +449,7 @@ class TestPurposeDemandWindow:
 
         assert 'deadline_seconds' not in result
         assert 'deadline_at' not in result
-        assert 'the command is judged again without one' in result['message']
+        assert 'Alpacon reviews the command again without one' in result['message']
         assert (
             'Read the result with check_command_status; do not resubmit.'
             in result['message']

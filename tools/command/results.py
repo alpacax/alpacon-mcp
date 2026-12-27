@@ -85,7 +85,7 @@ def _purpose_required_response(
     deadline = (
         f'by {expires_at} (about {deadline_seconds} s)'
         if deadline_seconds is not None
-        else 'before the demand expires'
+        else 'before the purpose request expires'
     )
     response: ToolResponse = {**kwargs}
     response.update(
@@ -93,12 +93,12 @@ def _purpose_required_response(
             'status': 'purpose_required',
             'category': 'COMMAND_PURPOSE_REQUIRED',
             'message': (
-                'The gate is asking what this command is for. Answer now with '
-                'state_command_purpose; the assessor re-judges once and that '
-                f'call returns the outcome. If no purpose arrives {deadline}, '
-                'the command is judged again without one: it runs, waits for a '
-                'human approver (who is notified then), or is refused. Read the '
-                'result with check_command_status; do not resubmit.'
+                'Alpacon is asking what this command is for. Answer now with '
+                'state_command_purpose; Alpacon then reviews the command once more '
+                f'and that call returns the outcome. If no purpose arrives {deadline}, '
+                'Alpacon reviews the command again without one: the command runs, '
+                'waits for a human approver (who is notified then), or is refused. '
+                'Read the result with check_command_status; do not resubmit.'
             ),
             # Only the rules that bind the next call. The worked examples and
             # the manipulation paragraph live in the tool descriptions, which
@@ -106,9 +106,9 @@ def _purpose_required_response(
             # every held command to say the same thing twice.
             'purpose_guidance': (
                 'State a fact local to this host that the work session '
-                'description does not already imply. A purpose cannot lower '
-                'intrinsic risk, outrank the session description, or make an '
-                'unmeasurable command measurable.'
+                'description does not already imply. A purpose cannot lower a '
+                "command's intrinsic risk, cannot override the session description, "
+                "and cannot change whether Alpacon can assess a command's risk."
             ),
             # Machine-actionable flags, inverted from the approval shape: this
             # is the agent's move and no human has been asked anything.
@@ -362,6 +362,12 @@ async def _settled_response(
     return response
 
 
+def _attach_wait_hint(response: ToolResponse, result: _CommandRecord) -> None:
+    """Pass on the server's advice for a held command; an older server sends none."""
+    if isinstance(hint := result.get('hint'), str) and hint.strip():
+        response['hint'] = hint
+
+
 def _settled_row_response(
     result: _CommandRecord,
     *,
@@ -467,6 +473,7 @@ def _settled_row_response(
                 # Set after the builder, whose category default it replaces.
                 response['next_action'] = _ASSIGNEE_CONFIRMATION_NEXT_ACTION
                 response['approval_lane'] = 'assignee'
+                _attach_wait_hint(response, result)
                 # The file-lane hint speaks of approvers, so it is left off.
                 return remember_console_link(response, result)
             else:
@@ -483,6 +490,7 @@ def _settled_row_response(
                     workspace=workspace,
                     **echo,
                 )
+            _attach_wait_hint(response, result)
             _attach_file_execution_suggestion(
                 response,
                 result,
@@ -689,9 +697,9 @@ async def _command_status_response(
     status = result.get('status')
     if status == 'stuck':
         message = (
-            'The agent has not reported this command for over 10 minutes; it may '
-            f'still finish. Check again later. {DO_NOT_RESUBMIT}: a resubmission '
-            'runs it again.'
+            'The agent has not reported a result in time; the command may still '
+            f'finish. Check again later. {DO_NOT_RESUBMIT}: a resubmission runs it '
+            'again.'
         )
     elif isinstance(status, str) and status in _COMMAND_IN_PROGRESS:
         message = f'Command still {status}; check again shortly.'
