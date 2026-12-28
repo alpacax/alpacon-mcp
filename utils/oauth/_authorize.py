@@ -55,6 +55,25 @@ from utils.oauth._sealing import (
 # value checked here is the one forwarded upstream.
 _PKCE_CHALLENGE_PATTERN = re.compile(r'^[A-Za-z0-9\-._~]{43,128}\Z')
 
+# What a sign-in takes from the client; client_id, audience and response_type are
+# set here, and redirect_uri and state are replaced before the redirect.
+_CLIENT_AUTHORIZE_PARAMS = (
+    'redirect_uri',
+    'state',
+    'scope',
+    'code_challenge',
+    'code_challenge_method',
+    'nonce',
+    'organization',
+    'connection',
+    'prompt',
+    'login_hint',
+    'max_age',
+    'acr_values',
+    'ui_locales',
+    'screen_hint',
+)
+
 
 async def oauth_authorize(request: Request) -> Response:
     """Validate redirect_uri and PKCE, then redirect to Auth0 with the configured
@@ -99,19 +118,18 @@ class _AuthorizeRequest(NamedTuple):
 def _normalize_authorize_request(
     request: Request, config: dict[str, str]
 ) -> _AuthorizeRequest:
-    """Pin client_id, fill audience and response_type, and leave the scope with
+    """Take the sign-in parameters, set the server's own, and leave the scope with
     offline_access, exactly one `device:` token, and no pseudo-scopes."""
-    params = dict(request.query_params)
-    client_id = params.get('client_id', '')
+    query = request.query_params
+    params = {name: query[name] for name in _CLIENT_AUTHORIZE_PARAMS if name in query}
+    client_id = query.get('client_id', '')
     registered_device_id = _registered_device_id(client_id)
     # Treat stale registrations as unregistered so /token's invalid_client
     # response makes the client register again.
     # Pinned so this endpoint cannot proxy arbitrary Auth0 clients.
     params['client_id'] = config['client_id']
-    if 'audience' not in params:
-        params['audience'] = config['audience']
-    if 'response_type' not in params:
-        params['response_type'] = _RESPONSE_TYPE_CODE
+    params['audience'] = config['audience']
+    params['response_type'] = _RESPONSE_TYPE_CODE
 
     # Without offline_access Auth0 issues no refresh token.
     scope = params.get('scope', '')

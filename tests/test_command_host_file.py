@@ -21,6 +21,7 @@ from tests.conftest import VALID_SERVER_ID, tool_descriptions
 from tools.command.host_file import FILE_CONTENT_MAX_BYTES, _get_capped
 from tools.command_tools import execute_file
 from utils.types import JsonValue
+from utils.webftp_storage import UploadTarget
 
 
 class _Route(Protocol):  # an http_client.get side effect
@@ -121,12 +122,15 @@ class TestExecuteFileWriteFile:
             'name': 'deploy.sh',
             'path': '/opt/deploy.sh',
             'allow_overwrite': False,
+            'declared_size': 21,
+            'expected_sha256': '5c5e977e8cf6a3681672e53d14aae40f9a53ceca353ec9f665b25eaa3fc3bbc4',
             'username': 'deploy',
             'work_session': 'ws-1',
         }
         # The bytes on disk are the bytes under review: no normalization.
         mock_put.assert_awaited_once_with(
-            'https://s3.example/put', script.encode('utf-8')
+            UploadTarget('https://s3.example/put', None),
+            script.encode('utf-8'),
         )
         assert mock_submit.call_args.kwargs['content'] == script
         endpoints = [c.kwargs['endpoint'] for c in mock_http_client.get.call_args_list]
@@ -1053,7 +1057,7 @@ class TestGetCapped:
         transport = httpx.MockTransport(handler)
         real = httpx.AsyncClient
         return patch(
-            'tools.command.host_file.httpx.AsyncClient',
+            'utils.webftp_storage.httpx.AsyncClient',
             lambda *a, **kw: real(transport=transport),
         )
 
@@ -1077,9 +1081,9 @@ class TestGetCapped:
     @pytest.mark.asyncio
     async def test_a_transport_error_is_a_message(self):
         def _boom(req):
-            raise httpx.ConnectError('down')
+            raise httpx.ConnectError('transport-marker-726')
 
         with self._client(_boom):
             result = await _get_capped('https://s3.example/get', 10)
         assert isinstance(result, str)
-        assert 'down' in result
+        assert 'ConnectError' in result and 'transport-marker-726' not in result

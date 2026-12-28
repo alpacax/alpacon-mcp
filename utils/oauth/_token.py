@@ -7,7 +7,7 @@ import httpx
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from utils.ledger_grant import wrap_access_token
+from utils.ledger_grant import audiences_of, wrap_access_token
 from utils.logger import escape_for_log
 from utils.oauth._http import (
     _AUTH0_TIMEOUT_SECONDS,
@@ -47,7 +47,17 @@ from utils.oauth._sealing import (
     ledger_grant_key,
 )
 
-_ALLOWED_GRANT_TYPES = frozenset({_GRANT_AUTHORIZATION_CODE, _GRANT_REFRESH_TOKEN})
+_CLIENT_TOKEN_PARAMS = {
+    _GRANT_AUTHORIZATION_CODE: (
+        'grant_type',
+        'client_id',
+        'scope',
+        'code',
+        'code_verifier',
+    ),
+    _GRANT_REFRESH_TOKEN: ('grant_type', 'client_id', 'scope', 'refresh_token'),
+}
+_UNEXPECTED_FORMAT = 'Auth0 returned unexpected response format'
 
 
 @_allow_browser_clients
@@ -56,8 +66,13 @@ async def oauth_token(request: Request) -> Response:
     only authorization_code and refresh_token grants, over sealed values."""
     try:
         config = _require_oauth_config()
-        params = await _parse_token_request(request)
-        grant_type = _require_grant_type(params)
+        body = await _parse_token_request(request)
+        grant_type = _require_grant_type(body)
+        params = {
+            name: body[name]
+            for name in _CLIENT_TOKEN_PARAMS[grant_type]
+            if name in body
+        }
         registered_device_id = _registered_device_id(params.get('client_id'))
         _inject_client_credentials(params, config)
         _strip_client_scope(params)
@@ -72,6 +87,8 @@ async def oauth_token(request: Request) -> Response:
         # Auth0 requires the redirect_uri /authorize sent, which is always ours.
         if grant_type == _GRANT_AUTHORIZATION_CODE:
             params['redirect_uri'] = _callback_url(_get_server_url(request))
+            if not isinstance(params.get('code_verifier'), str):
+                params.pop('code_verifier', None)
         return await _proxy_token_request(config, params, grant_type, grant)
     except _OAuthRequestError as e:
         return e.response
@@ -128,12 +145,12 @@ def _require_grant_type(params: dict[str, object]) -> str:
                 _ERROR_INVALID_REQUEST, 'grant_type must be a non-empty string'
             )
         )
-    if grant_type not in _ALLOWED_GRANT_TYPES:
+    if grant_type not in _CLIENT_TOKEN_PARAMS:
         raise _OAuthRequestError(
             _oauth_error_response(
                 _ERROR_UNSUPPORTED_GRANT_TYPE,
                 f'Grant type "{grant_type}" is not supported. '
-                f'Allowed: {", ".join(sorted(_ALLOWED_GRANT_TYPES))}',
+                f'Allowed: {", ".join(sorted(_CLIENT_TOKEN_PARAMS))}',
             )
         )
     return grant_type
@@ -189,8 +206,6 @@ def _unseal_grant(params: dict[str, object], grant_type: str) -> _OpenedSeal:
         if opened is None:
             _reject_unsealed('authorization code', params.get('code'))
         params['code'] = opened.value
-        # The code carried the id in the scope sent to /authorize.
-        params.pop('device_id', None)
         return opened
 
     opened = _open_seal(_SEAL_KIND_REFRESH, params.get('refresh_token', ''))
@@ -220,7 +235,7 @@ async def _proxy_token_request(
                 data=params,
                 headers=_FORM_HEADERS,
             )
-        return _token_response(response, grant_type, grant)
+        return _token_response(response, grant_type, grant, config['audience'])
     except httpx.HTTPError as e:
         logger.error('Auth0 token request failed: %s', e)
         raise _OAuthRequestError(
@@ -236,24 +251,36 @@ def _token_response(
     response: httpx.Response,
     grant_type: str,
     grant: _OpenedSeal,
+    audience: str,
 ) -> JSONResponse:
-    """Auth0's answer with the ledger grant wrapped into the access token and the
-    refresh token sealed, status kept."""
+    """Auth0's answer, status kept: an error as `error` and `error_description`, a
+    success, once the access token's `aud` is checked, with the ledger grant wrapped
+    into the access token and the refresh token sealed."""
+    succeeded = HTTPStatus.OK <= response.status_code < HTTPStatus.MULTIPLE_CHOICES
     try:
         response_data = response.json()
     except Exception:
-        if grant_type != _GRANT_REFRESH_TOKEN:
+        if succeeded or grant_type != _GRANT_REFRESH_TOKEN:
             logger.warning('Auth0 returned non-JSON response: %s', response.status_code)
-        response_data = {
-            'error': _ERROR_SERVER_ERROR,
-            'error_description': 'Auth0 returned unexpected response format',
-        }
+        if succeeded:
+            raise _OAuthRequestError(
+                _oauth_error_response(
+                    _ERROR_SERVER_ERROR,
+                    _UNEXPECTED_FORMAT,
+                    status=HTTPStatus.BAD_GATEWAY,
+                )
+            ) from None
+        response_data = _error_body(None)
+
+    if not succeeded:
+        _log_token_failure(response.status_code, response_data, grant_type)
+        return _token_json(_error_body(response_data), response.status_code)
+
+    _require_configured_api(response_data, grant_type, audience)
 
     # The ledger allows no refresh, so a grant rides only until its own expiry
     # and a lapsed one is dropped here.
-    carried = None
-    if response.status_code == HTTPStatus.OK and isinstance(response_data, dict):
-        carried = _carried_ledger_grant(grant.ledger, response_data.get('access_token'))
+    carried = _carried_ledger_grant(grant.ledger, response_data['access_token'])
     if carried is not None:
         response_data['access_token'] = wrap_access_token(
             ledger_grant_key(), response_data['access_token'], carried
@@ -261,32 +288,21 @@ def _token_response(
 
     # Auth0 rotates refresh tokens, so every one that leaves here is sealed under
     # the grant's id or the next refresh loses it.
-    if (
-        grant.device_id
-        and response.status_code == HTTPStatus.OK
-        and isinstance(response_data, dict)
-        and isinstance(response_data.get('refresh_token'), str)
-    ):
+    if grant.device_id and isinstance(response_data.get('refresh_token'), str):
         response_data['refresh_token'] = _seal_refresh_token(
             response_data['refresh_token'],
             grant.device_id,
             grant.ledger if carried is not None else '',
         )
 
-    if grant_type == _GRANT_REFRESH_TOKEN and response.status_code != HTTPStatus.OK:
-        data = response_data if isinstance(response_data, dict) else {}
-        logger.warning(
-            'Auth0 refresh failed - error: %s, description_class: %s, '
-            'status: %s, grant_type: refresh_token, rotating: unknown',
-            _refresh_log_error(data.get('error')),
-            _refresh_log_description(data.get('error'), data.get('error_description')),
-            response.status_code,
-        )
-    else:
-        _log_token_response(response.status_code, response_data, grant_type)
+    _log_token_response(response.status_code, response_data, grant_type)
+    return _token_json(response_data, response.status_code)
+
+
+def _token_json(body: object, status: int) -> JSONResponse:
     return JSONResponse(
-        response_data,
-        status_code=response.status_code,
+        body,
+        status_code=status,
         headers={
             'Cache-Control': _CACHE_CONTROL_NO_STORE,
             'Pragma': 'no-cache',
@@ -294,11 +310,62 @@ def _token_response(
     )
 
 
+def _error_body(response_data: object) -> dict[str, str]:
+    """`error` and `error_description` of Auth0's error answer, or server_error for
+    one that names no error."""
+    if isinstance(response_data, dict):
+        error = response_data.get('error')
+        description = response_data.get('error_description')
+        if isinstance(error, str) and error:
+            if isinstance(description, str):
+                return {'error': error, 'error_description': description}
+            return {'error': error}
+    return {'error': _ERROR_SERVER_ERROR, 'error_description': _UNEXPECTED_FORMAT}
+
+
+def _log_token_failure(
+    status_code: int, response_data: object, grant_type: str
+) -> None:
+    if grant_type != _GRANT_REFRESH_TOKEN:
+        _log_token_response(status_code, response_data, grant_type)
+        return
+    data = response_data if isinstance(response_data, dict) else {}
+    logger.warning(
+        'Auth0 refresh failed - error: %s, description_class: %s, '
+        'status: %s, grant_type: refresh_token, rotating: unknown',
+        _refresh_log_error(data.get('error')),
+        _refresh_log_description(data.get('error'), data.get('error_description')),
+        status_code,
+    )
+
+
+def _require_configured_api(
+    response_data: object, grant_type: str, audience: str
+) -> None:
+    """Check the access token's `aud` against the configured API, as Auth0TokenVerifier
+    does; a mismatch answers invalid_grant, so the client signs in again."""
+    access_token = (
+        response_data.get('access_token') if isinstance(response_data, dict) else None
+    )
+    if isinstance(access_token, str) and audience in audiences_of(access_token):
+        return
+    logger.warning(
+        'Token audience does not match the configured API - grant_type: %s',
+        grant_type,
+    )
+    raise _OAuthRequestError(
+        _oauth_error_response(
+            _ERROR_INVALID_GRANT,
+            'The token audience does not match this server; sign in again',
+        )
+    )
+
+
 def _log_token_response(
     status_code: int, response_data: object, grant_type: str
 ) -> None:
     if isinstance(response_data, dict):
-        if status_code == HTTPStatus.OK:
+        if HTTPStatus.OK <= status_code < HTTPStatus.MULTIPLE_CHOICES:
             logger.debug(
                 'Auth0 token response - grant_type: %s, '
                 'has_access_token: %s, has_refresh_token: %s, '
@@ -313,7 +380,7 @@ def _log_token_response(
                 'Auth0 token request failed - grant_type: %s, status: %s, error: %s',
                 grant_type,
                 status_code,
-                escape_for_log(response_data.get('error', 'unknown')),
+                escape_for_log(_error_body(response_data)['error']),
             )
     else:
         logger.warning(

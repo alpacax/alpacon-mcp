@@ -56,8 +56,8 @@ servers and their UUIDs for the calls above.
 @mcp.prompt()
 def guarded_execution(work_session_id: str) -> str:
     """EXECUTION: run commands and transfers inside an approved session, handling HITL."""
-    return f"""You are executing work inside Work Session `{work_session_id}`. Every action
-here is judged in real time and recorded. Follow this discipline.
+    return f"""You are executing work inside Work Session `{work_session_id}`. Alpacon
+reviews commands and records every action here. Follow this discipline.
 
 1. Confirm the session is `active` with `work_session_get` before any action. Read the
    session state from `data.status`, not the top-level `status` (that is just the
@@ -70,8 +70,9 @@ here is judged in real time and recorded. Follow this discipline.
    scoped action):
    - Commands: `execute_command` (single host), `execute_file` (a script on the host,
      verified by digest), or `execute_command_multi_server` (fleet).
-   - File transfers: `webftp_download_file`. `webftp_upload_file` is local-mode only—in
-     remote/OAuth mode it returns `remote_mode_unsupported`.
+   - File transfers: `webftp_download_file`. In hosted mode use the returned `file_id` with
+     `webftp_download_link` when ready to fetch. Use `webftp_upload_content` for uploads there.
+     `webftp_upload_file` is local-mode only and returns `remote_mode_unsupported` in hosted mode.
 
 3. Expect risk verdicts. Each action is scored. You cannot self-approve (an agent has no
    presence/MFA). A HIGH-risk command is held: the result is `pending_approval`, so surface
@@ -90,10 +91,10 @@ here is judged in real time and recorded. Follow this discipline.
    and `category` on a `pending_approval` result or inside `sudo_denial`. Adjust
    the command, narrow the target, or escalate to a human. Never re-run the identical
    denied command in a loop. Some denials have a second path you can start yourself:
-   `SUDO_INTENT_DEVIATION` means the command was judged off-purpose for the session, so
-   besides waiting for the approval it created you may restate in prose what the session
-   is for with `work_session_update(description=...)`—never paste the command text into
-   the description, which is read by the approver and never executed.
+   `SUDO_INTENT_DEVIATION` means Alpacon found that the command falls outside the
+   session's stated purpose, so besides waiting for the approval it created you may
+   restate in prose what the session is for with `work_session_update(description=...)`—never
+   paste the command text into the description, which is read by the approver and never executed.
    `WORK_SESSION_SCOPE_NOT_ALLOWED` means you may add the missing scope with
    `work_session_update(scopes=[...])`, and `WORK_SESSION_SERVER_NOT_ALLOWED` the missing
    server with `work_session_update(servers=[...])`, listing every server the session
