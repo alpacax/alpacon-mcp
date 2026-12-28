@@ -323,6 +323,9 @@ async def execute_command(
     # result with a denied sudo call already says what to do next.
     if (
         response.get('status') == 'success'
+        # A paused Work Session also answers 'success', with the row still queued.
+        and isinstance(row := response.get('data'), dict)
+        and row.get('handled_at')
         and 'sudo_denial' not in response
         and 'sudo_hint' not in response
         and wait

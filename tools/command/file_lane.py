@@ -113,7 +113,7 @@ _SAVE_WHOLE_LINE = (
 )
 _SAVE_DECODED = (
     'put the script itself, decoded, in one file with any sudo, ssh or '
-    'container command it runs under'
+    'container command it runs under, list the arguments it was given in args'
 )
 _SCRIPT_RAN_WHY = (
     ' Keep the server, account and Work Session of this call. The reviewer can '
@@ -126,14 +126,25 @@ _SCRIPT_RAN_WHY = (
 _SCRIPT_INTERPRETERS = r'(?:(?:ba|z|da|k)?sh|python[0-9.]*|perl|ruby|node)'
 _SCRIPT_SUFFIXES = r'\.(?:sh|bash|py|pl|rb)'
 _HEREDOC_RE = re.compile(r'(?:^|[^<])<<-?\s*\\?[\'"]?[A-Za-z_]\w*[\'"]?[^\n]*\n')
+_HEREDOC_START_RE = re.compile(r'(?<!<)<<-?[ \t]*\\?([\'"]?)([A-Za-z_]\w*)\1')
 _INLINE_PROGRAM_RE = re.compile(
     rf'(?:^|[\s;&|(/\'"]){_SCRIPT_INTERPRETERS}\s+(?:-\w+\s+)*-\w*[ce]\s'
 )
-_DECODED_SCRIPT_RE = re.compile(
-    r'base64\s+(?:-d|-D|--decode)\b[^\n]*?'
-    rf'(?:\|\s*(?:sudo\s+)?(?:/\S*/)?{_SCRIPT_INTERPRETERS}\b'
+#: What follows an interpreter that reads its program from -c, -e or a script
+#: file, so its stdin is data. A shell's -e only stops on errors.
+_STDIN_IS_DATA = (
+    r'(?:(?:\s+-(?!\w*s)\w+)*\s+'
+    rf'(?:-\w*c\b|/\S|[^\s\-\'"|&;<>()]\S*{_SCRIPT_SUFFIXES}\b)'
+    r'|(?<!sh)(?:\s+-\w+)*\s+-\w*e\b)'
+)
+_DECODE_RE = re.compile(r'base64\s+(?:-d|-D|--decode)\b')
+#: Where decoded output becomes a script: an interpreter's stdin or a script file.
+_SCRIPT_SINK_RE = re.compile(
+    rf'(?:\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?{_SCRIPT_INTERPRETERS}\b'
+    rf'(?!\.?\d)(?!{_STDIN_IS_DATA})'
     rf'|(?:>|\btee\s)\s*\S+{_SCRIPT_SUFFIXES}\b)'
 )
+_PIPE_LINE_BREAK_RE = re.compile(r'\|[ \t]*\n\s*')
 _SHEBANG_RE = re.compile(r'#!\s*/\S')
 #: A shell's -n, which reads a script without running it.
 _SYNTAX_CHECK_RE = re.compile(
@@ -222,13 +233,38 @@ def _script_path_ran_hint(command: str) -> str | None:
     )
 
 
+def _without_heredoc_bodies(command: str) -> str:
+    """``command`` with the lines inside each heredoc left out."""
+    kept: list[str] = []
+    delimiter: str | None = None
+    for line in command.split('\n'):
+        if delimiter is not None:
+            if line.strip() == delimiter:
+                delimiter = None
+            continue
+        kept.append(line)
+        if start := _HEREDOC_START_RE.search(line):
+            delimiter = start[2]
+    return '\n'.join(kept)
+
+
+def _decodes_a_script(command: str) -> bool:
+    """Whether a line decodes a payload and runs it or saves it as a script."""
+    return any(
+        (decode := _DECODE_RE.search(line)) is not None
+        and _SCRIPT_SINK_RE.search(line, decode.end()) is not None
+        for line in _PIPE_LINE_BREAK_RE.sub('| ', command).split('\n')
+    )
+
+
 def _script_ran_hint(command: str) -> str | None:
     """The execute_file pointer for a finished command line that carried a
     script body or ran a script by its path, or None."""
-    if _SYNTAX_CHECK_RE.search(command):
+    # A check inside a heredoc is one step of the script, not the whole run.
+    if _SYNTAX_CHECK_RE.search(_without_heredoc_bodies(command)):
         return None
     # An encoded payload saved as it is would still hide the script.
-    if _DECODED_SCRIPT_RE.search(command):
+    if _decodes_a_script(command):
         return _SCRIPT_BODY_RAN_HINT.format(save=_SAVE_DECODED) + _SCRIPT_RAN_WHY
     if (
         _SHEBANG_RE.search(command)

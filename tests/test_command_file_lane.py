@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
+import tools.webftp_tools  # noqa: F401 - registers the upload tools
 from tests.command_support import mock_http_client as mock_http_client
 from tests.conftest import VALID_SERVER_ID, tool_descriptions
 from tools.command.file_lane import (
@@ -797,7 +798,11 @@ class TestFinishedScriptPointsAtExecuteFile:
             r"bash -c \#!/bin/bash$'\n'set\ -u",
             "bash -c 'echo one\necho two'",
             "kubectl exec -i pod -- python - <<'PY'\nprint(1)\nPY",
+            "bash -s <<'EOF'\nbash -n /etc/x.sh\nEOF",
             'echo ZGYgLWg= | base64 -d | bash',
+            'echo ZGYgLWg= | base64 -d | bash -e',
+            'echo ZGYgLWg= | base64 -d | python3.11 -',
+            "base64 -d <<'EOF' | bash\nZGYgLWg=\nEOF",
             'echo ZGYgLWg= | base64 --decode > /var/tmp/x.sh && bash /var/tmp/x.sh',
         ],
     )
@@ -810,6 +815,26 @@ class TestFinishedScriptPointsAtExecuteFile:
         assert ('move the whole line' in hint) is ('base64' not in command)
         assert 'Set interpreter to the absolute path' in hint
         assert 'do not use it only to save or check one' in hint
+
+    def test_decoded_script_keeps_its_arguments(self):
+        hint = _script_ran_hint('echo ZGYgLWg= | base64 -d | bash -s -- /srv daily')
+        assert hint is not None
+        assert 'the script itself, decoded' in hint
+        assert 'list the arguments it was given in args' in hint
+
+    @pytest.mark.parametrize(
+        'program',
+        [
+            "python3 -c 'import sys\nprint(sys.stdin.read())'",
+            "/usr/bin/python3.11 -u -c 'import sys\nprint(sys.stdin.read())'",
+            "bash -ec 'read x\necho $x'",
+            "perl -ne 'chomp;\nprint'",
+        ],
+    )
+    def test_decoded_input_data_is_not_the_script(self, program):
+        hint = _script_ran_hint(f'echo ZGYgLWg= | base64 -d | {program}')
+        assert hint is not None
+        assert 'move the whole line' in hint
 
     @pytest.mark.parametrize(
         ('command', 'expected'),
@@ -848,6 +873,10 @@ class TestFinishedScriptPointsAtExecuteFile:
             'ssh web-2 bash /srv/x.sh',
             'bash -n /srv/x.sh',
             'echo ZGYgLWg= | base64 -d > /tmp/x.sh && bash -n /tmp/x.sh',
+            "bash -n <<'EOF'\necho hi\nEOF",
+            "cat > /tmp/x.sh <<'EOF'\necho hi\nEOF\nbash -n /tmp/x.sh",
+            "echo ZGYgLWg= | base64 -d | python3 -c 'print(input())'",
+            'echo ZGYgLWg= | base64 -d | python3 /opt/load.py',
             'sudo bash /srv/x.sh',
             'cd /srv && bash /srv/x.sh',
             "bash /srv/x.sh 'a b'",
@@ -898,7 +927,11 @@ class TestFinishedScriptPointsAtExecuteFile:
         ):
             mock_submit.return_value = {'id': 'cmd-s2'}
             for field in ('sudo_denial', 'sudo_hint'):
-                mock_settle.return_value = {'status': 'success', field: 'x'}
+                mock_settle.return_value = {
+                    'status': 'success',
+                    'data': {'handled_at': '2024-01-01T00:00:01Z'},
+                    field: 'x',
+                }
 
                 result = await execute_command(
                     server_id=VALID_SERVER_ID,
@@ -907,6 +940,29 @@ class TestFinishedScriptPointsAtExecuteFile:
                 )
 
                 assert 'script_hint' not in result
+
+    @pytest.mark.asyncio
+    async def test_a_command_held_by_a_paused_session_gets_no_hint(
+        self, mock_token_manager
+    ):
+        with (
+            patch('tools.command_tools._submit_command') as mock_submit,
+            patch('tools.command_tools._settle_submission') as mock_settle,
+        ):
+            mock_submit.return_value = {'id': 'cmd-s3'}
+            mock_settle.return_value = {
+                'status': 'success',
+                'data': {'status': 'queued', 'handled_at': None},
+                'work_session_paused': True,
+            }
+
+            result = await execute_command(
+                server_id=VALID_SERVER_ID,
+                command='bash /tmp/x.sh',
+                workspace='testworkspace',
+            )
+
+        assert 'script_hint' not in result
 
     @pytest.mark.asyncio
     async def test_upload_tools_name_execute_file(self):
