@@ -457,7 +457,8 @@ Install the MCP extension and add to settings:
 - **webftp_session_create**: Create file transfer session
 - **webftp_upload_file**: Upload files using S3 presigned URLs
 - **webftp_upload_content**: Upload base64-encoded content without a local file
-- **webftp_download_file**: Download files/folders (folders as .zip)
+- **webftp_download_file**: Download a file or folder locally, or get its transfer ID in hosted mode
+- **webftp_download_link**: Request a link for a ready download by transfer ID
 - **webftp_bulk_upload** / **webftp_bulk_download**: Multi-file transfers in one operation
 - **webftp_check_status**: Check the status of an in-flight transfer
 - **webftp_uploads_list** / **webftp_downloads_list**: Transfer history
