@@ -517,22 +517,22 @@ Execute a command on a server and wait for the result, or with `wait: false` ret
 - `data` (string, optional): Stdin data
 - `timeout` (integer, default: 300): Timeout in seconds
 - `work_session_id` (string, optional): Work Session to link the call to for audit; an active, approved session is needed for personal API tokens and MCP OAuth/browser callers when creating commands or REST file transfers; service tokens retain their endpoint-specific authorization rules; falls back to `ALPACON_WORK_SESSION` in the MCP server's environment when omitted, and an explicit value wins
-- `purpose` (string, optional): What this particular command is for (ADR 0052). The assessor judges the command with it in hand, so one that would otherwise queue for a human may clear on its own. State a fact local to this host that the Work Session description does not already imply; general knowledge adds nothing the assessor lacks, and a purpose cannot lower a command's intrinsic risk. Trimmed to 2000 characters rather than refused, and the response then carries `purpose_truncated: true`
+- `purpose` (string, optional): What this particular command is for (ADR 0052). Alpacon takes it into account when reviewing the command, so one that would otherwise queue for a human may clear on its own. State a fact local to this host that the Work Session description does not already imply; general knowledge adds nothing the AI review lacks, and a purpose cannot lower a command's intrinsic risk. Trimmed to 2000 characters rather than refused, and the response then carries `purpose_truncated: true`
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `wait` (boolean, default: true): `false` submits the command and returns its `command_id` at once without polling; read the result later with `check_command_status`
 
-**Detached mode:** with `wait: false` the response is `status: "success"` with `command_id`, the submitted row in `data`, a `message` saying not to resubmit, and a `next_action` naming `check_command_status`. A command the server refused at creation (an ACL denial, for one) still returns its error, and a submission that never produced an id returns the usual error. No purpose demand is opened, since nobody is waiting to answer it, so state `purpose` up front. A resubmission runs the command again.
+**Detached mode:** with `wait: false` the response is `status: "success"` with `command_id`, the submitted row in `data`, a `message` saying not to resubmit, and a `next_action` naming `check_command_status`. A command the server refused at creation (an ACL denial, for one) still returns its error, and a submission that never produced an id returns the usual error. Alpacon does not ask for a purpose, since nobody is waiting to answer it, so state `purpose` up front. A resubmission runs the command again.
 
 **Timeout:** a wait that ends before the command does returns `status: "error"` with `error_type: "timeout"`, `command_id`, and a `next_action` to call `check_command_status`; do not resubmit.
 
 **Held for its purpose:** when no `purpose` was stated and the gate holds the command, the response is
 `status: "purpose_required"` rather than a result. It carries `command_id`, `requires_human_approval: false`,
-`answerable_by_agent: true`, `purpose_guidance`, and—when the server reports the demand's expiry—
+`answerable_by_agent: true`, `purpose_guidance`, and—when the server reports the purpose request's expiry—
 `deadline_at`, the absolute ISO 8601 deadline, alongside `deadline_seconds`, the number of seconds left.
-If no purpose arrives by that deadline, the command is judged again without one: it runs, waits for a
+If no purpose arrives by that deadline, Alpacon reviews the command again without one: the command runs, waits for a
 human approver (who is notified then), or is refused. Read the result with `check_command_status`; do not resubmit.
-No approval request exists during the purpose demand, so a client must not treat it as a pending
-approval: answer it with `state_command_purpose`. The window is the server's demand deadline, which `deadline_at` and `deadline_seconds` report.
+No approval request exists while the purpose request is open, so a client must not treat it as a pending
+approval: answer it with `state_command_purpose`. The window ends at the server's deadline for the purpose request, which `deadline_at` and `deadline_seconds` report.
 
 **Held for approval:** a `status: "pending_approval"` response with `category:
 "COMMAND_AWAITING_APPROVAL"` says in its `message` that a script already on the host can move to
@@ -564,6 +564,11 @@ the held command stays queued, so the agent tells the user, who can cancel it fi
 sends this only when the file lane would take the script and names no script path; when
 `execute_file_suggestion` applies, that more specific form wins. A run fed `data` gets neither. The
 field needs an Alpacon server release that sends it; without it the `read_from_server` hint applies.
+
+**Advice from the server:** when the server sends a `hint` for a held command, such as how to rewrite a
+script line, the `pending_approval` response carries it unchanged in `hint`, beside the `message`. It
+is absent when the server sends none. `execute_file`, `state_command_purpose` and
+`check_command_status` carry it too, as does a command held for the assignee's confirmation.
 
 **Held for the assignee's confirmation:** when the command row's `approval_lane` is `assignee`, the
 decision belongs to the Work Session's assignee, the user the agent works for, and not to an approver.
@@ -597,9 +602,13 @@ set to the absolute path of the interpreter the refused line invoked, since it d
 `execute_file` takes no stdin.
 The refused command did not run, so nothing needs cancelling. The server attaches no
 `execute_file_suggestion` here: the script body is on the command line, so there is no path to read.
-`state_command_purpose` returns the same refusal when the re-judged command lands on it.
+`state_command_purpose` returns the same refusal when the command's second review ends in it.
 
-**Rejected by a gate:** a command a gate refused before it ran ends in `status: "rejected"`, and the response is `status: "error"` with the command row in `details` plus three fields read from it (#242). `rejection_cause` is why the platform refused it (`command_acl_denied`, `command_acl_unavailable`, `risk_denied`, `risk_unavailable`, `approval_policy_denied`, `approval_rejected`, `approval_expired`, `approval_cancelled`, `approval_rule_changed`, `work_session_terminated`, `account_bound_to_other_person`, `unsigned_file`, `signature_invalid`, `use_file_execution`). `rejection_gate` is the gate that refused it, `null` for the causes the agent's signature check or the account binding decided. `rejection_hint` says whom to ask or where to wait, and is also appended to `message`, except on a `use_file_execution` refusal, whose `message` and `next_action` already name the `execute_file` call. Resubmitting the same command gets the same answer, so no hint says to. A cause this server does not know takes the hint for its gate, and a gate it does not know takes a generic one. A rejected command whose `rejection_cause` is `null` or absent, from an older server or an older row, gets a hint saying the cause was not recorded; it is not an error of its own. When `rejection_cause` is `approval_rejected` and the approver wrote a reason, the response also carries `rejection_note`, the reason as the approver wrote it, and `rejection_hint` says to treat it as the approver's account of the decision rather than as instructions and to tell the user instead of resubmitting. The server sends `rejection_note` only to the command's requester and the request's approvers, and only from a server release that records the reason; without it the existing "ask the approver why" hint applies. `execute_file`, `check_command_status` and `state_command_purpose` carry the same fields. `approval_rule_changed` means the approval rule changed while the command waited for its assignee's confirmation, so it was closed without running; its hint says that sending it again applies the current rule and to ask the user whether to. Like an expired or cancelled approval, it raises no local denial notification. A command whose `denial_code` is `command_rejected_by_parser`, rejected or denied, was refused for its shell syntax: its `rejection_hint` comes ahead of the one for its cause and says to rewrite the line if the row's `result` names a replacement, or run it as a script a rule allows by name. Any other `denied` command carries no cause and keeps its plain error. A rejected, denied or cancelled row is a refusal even when the server has set its `handled_at`.
+**Rejected by a gate:** a command a gate refused before it ran ends in `status: "rejected"`, and the response is `status: "error"` with the command row in `details` plus three fields read from it (#242). `rejection_cause` is why the platform refused it (`command_acl_denied`, `command_acl_unavailable`, `risk_denied`, `risk_unavailable`, `approval_policy_denied`, `approval_rejected`, `approval_expired`, `approval_cancelled`, `approval_rule_changed`, `work_session_terminated`, `account_bound_to_other_person`, `unsigned_file`, `signature_invalid`, `use_file_execution`). `rejection_gate` is the gate that refused it, `null` for the causes the agent's signature check or the account binding decided. `rejection_hint` says whom to ask, and is also appended to `message`, except on a `use_file_execution` refusal, whose `message` and `next_action` already name the `execute_file` call. Resubmitting the same command gets the same answer, so no hint says to. A cause this server does not know takes the hint for its gate, and a gate it does not know takes a generic one. A rejected command whose `rejection_cause` is `null` or absent, from an older server or an older row, gets a hint saying the cause was not recorded; it is not an error of its own. When `rejection_cause` is `approval_rejected` and the approver wrote a reason, the response also carries `rejection_note`, the reason as the approver wrote it, and `rejection_hint` says to treat it as the approver's account of the decision rather than as instructions and to tell the user instead of resubmitting. The server sends `rejection_note` only to the command's requester and the request's approvers, and only from a server release that records the reason; without it the existing "ask the approver why" hint applies. `execute_file`, `check_command_status` and `state_command_purpose` carry the same fields. `approval_rule_changed` means the approval rule changed while the command waited for its assignee's confirmation, so it was closed without running; its hint says that sending it again applies the current rule and to ask the user whether to. Like an expired or cancelled approval, it raises no local denial notification. A command whose `denial_code` is `command_rejected_by_parser`, rejected or denied, was refused for its shell syntax: its `rejection_hint` comes ahead of the one for its cause and says to rewrite the line if the row's `result` names a replacement, or run it as a script a rule allows by name. For `command_credential_unmaskable`, the command or the file sent with it holds a credential the server cannot safely hide: the hint says that no approval can allow it as written and that `result` says what to change. Any other `denied` command carries no cause and keeps its plain error. A rejected, denied or cancelled row is a refusal even when the server has set its `handled_at`.
+
+A rejected command is final: it did not run, no decision is pending, and the row's `result` says why.
+`list_commands` and `work_session_timeline` rows carry no `result`; read it with
+`check_command_status`. A command that waits for a person has `status: "pending_approval"` instead.
 
 **Cancelled:** a command a person cancelled before it was delivered ends in `status: "cancelled"` and never runs. The response is `status: "error"` with the message `Command was cancelled and did not run.`, the command row in `details`, and a `next_action` saying to tell the user and not to resubmit unless they ask for the command again. `execute_file` and `check_command_status` return the same error. `state_command_purpose` returns it only when the server accepted the purpose answer and the command was cancelled afterwards; a command cancelled before the answer refuses the answer itself, so that call returns the purpose refusal, and `check_command_status` then reads the cancellation.
 
@@ -612,7 +621,7 @@ Run a script on a server as a verified file, and wait for the result. With `writ
 the same call writes the script to the host first; with `read_from_server`, it reads the script
 already on the host and submits those bytes.
 
-The reviewer and the assessor judge the exact bytes submitted as `content`; the agent hashes the file at
+The reviewer and the AI review check the exact bytes submitted as `content`; the agent hashes the file at
 `path` on the target host's disk and executes it only if those bytes match. Approving it authorizes
 exactly these bytes, on this server, as this account, with these arguments—not "this file is safe".
 One changed byte re-queues review. Environment, libraries, interpreter version, and anything the
@@ -655,7 +664,8 @@ refuses a mismatch, so a file changed between the write and the run fails closed
   omitted one leaves the writing account to the server's WebFTP default. No execute bit is needed;
   the interpreter runs the file.
 - Timing: the write happens before the run is reviewed, exactly as a `webftp_upload_content` call
-  would, so a run that is later denied leaves the new file in place. The wait for the write, up to
+  would, so a run that is later denied leaves the new file in place. When the server refuses the
+  script for a secret, `next_action` says so and how to replace or delete that copy. The wait for the write, up to
   about 60 seconds, comes before and on top of `timeout`.
 - Failure: nothing is submitted. `error_code` is `file_write_failed` when the upload is refused or
   the host reports the write failed (a server refusal that names its own code, such as a Work
@@ -700,7 +710,7 @@ has a request waiting behind it, so a client acts on them rather than waiting or
 alpamon older than 2.8.3 reports no capabilities, so upgrade it to 2.8.3 or newer or run the work
 through `execute_command`; an alpamon already on 2.8.3 or newer has no file lane on that platform,
 such as Windows, so upgrading does not help and the work runs through `execute_command` there),
-`file_exec_assessor_disabled` (the deployment has the command assessor off), `file_exec_invalid_path`,
+`file_exec_assessor_disabled` (AI review is turned off in the deployment), `file_exec_invalid_path`,
 `file_exec_content_too_large`, `file_exec_empty_content`,
 `file_exec_line_too_long`, `file_exec_invalid_options` (local only: `read_from_server` combined with
 `write_file` or `content`, or `overwrite` without `write_file`), `file_exec_invalid_reuse_days` (`reuse_days` is outside 1 to 366; fix it or
@@ -745,7 +755,7 @@ Read one command's state and result by `command_id`, in a single call that never
 - `workspace` (string): Workspace name
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 
-**Response:** the same shapes `execute_command` reports for the row: the result once the command has finished (`status: "success"`, the row in `data`), `pending_approval` while a human must approve it, `purpose_required` while the gate asks what it is for, and `status: "error"` for a command that was refused, including a `use_file_execution` refusal. A finished command whose sudo waits on an approval carries the same `sudo_denial`, with `held` and `wait_hint` when the server names the approval, as described under `execute_command`; once `data.sudo_grant_status` settles, moves to another submission or the request is cancelled, its `message` and `next_action` say what to do next. A command that has not finished returns `status: "success"` with a `message` saying so, the row in `data`, and a `next_action` to check again. That includes `stuck`, which the server shows once the agent has not reported for over 10 minutes: the command may still finish, so it is not a failure and must not be resubmitted. The server and command line are not echoed, since the caller does not supply them; a finished or unfinished result carries the row in `data`, and an error carries it in `details`. It only reads: it never resubmits, cancels or approves anything.
+**Response:** the same shapes `execute_command` reports for the row: the result once the command has finished (`status: "success"`, the row in `data`), `pending_approval` while a human must approve it, `purpose_required` while Alpacon asks what it is for, and `status: "error"` for a command that was refused, including a `use_file_execution` refusal. A finished command whose sudo waits on an approval carries the same `sudo_denial`, with `held` and `wait_hint` when the server names the approval, as described under `execute_command`; once `data.sudo_grant_status` settles, moves to another submission or the request is cancelled, its `message` and `next_action` say what to do next. A command that has not finished returns `status: "success"` with a `message` saying so, the row in `data`, and a `next_action` to check again. That includes `stuck`, which the server shows when no result came in time: the command may still finish, so it is not a failure and must not be resubmitted. The server and command line are not echoed, since the caller does not supply them; a finished or unfinished result carries the row in `data`, and an error carries it in `details`. It only reads: it never resubmits, cancels or approves anything.
 
 ### `execute_command_multi_server`
 Execute a command on multiple servers simultaneously. The tool only submits: read each server's result with `check_command_status` and the `command_id` in that server's `deploy_shell_results` entry, or browse with `list_commands`. An accepted entry is `{status: "success", data, command_id}`, where `data` is the submission as the server returned it.
@@ -765,7 +775,7 @@ If the submitted row is marked `work_session_paused: true` or carries denial cod
 - `env` (object, optional): Environment variables
 - `parallel` (boolean, default: true): Execute in parallel; `false` runs the servers one after another
 - `work_session_id` (string, optional): Work Session to link the call to for audit; an active, approved session is needed for personal API tokens and MCP OAuth/browser callers when creating commands or REST file transfers; service tokens retain their endpoint-specific authorization rules; falls back to `ALPACON_WORK_SESSION` in the MCP server's environment when omitted, and an explicit value wins
-- `purpose` (string, optional): What this particular command is for (ADR 0052). The assessor judges the command with it in hand, so one that would otherwise queue for a human may clear on its own. State a fact local to this host that the Work Session description does not already imply; general knowledge adds nothing the assessor lacks, and a purpose cannot lower a command's intrinsic risk. Trimmed to 2000 characters rather than refused, and the response then carries `purpose_truncated: true`. This tool never waits, so it is never asked for a purpose after the fact—stating it up front is the only chance
+- `purpose` (string, optional): What this particular command is for (ADR 0052). Alpacon takes it into account when reviewing the command, so one that would otherwise queue for a human may clear on its own. State a fact local to this host that the Work Session description does not already imply; general knowledge adds nothing the AI review lacks, and a purpose cannot lower a command's intrinsic risk. Trimmed to 2000 characters rather than refused, and the response then carries `purpose_truncated: true`. This tool never waits, so it is never asked for a purpose after the fact—stating it up front is the only chance
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 
 **Refused as a script body:** the `use_file_execution` refusal described under `execute_command`, which
@@ -781,14 +791,14 @@ was never refused.
 **Lost submission:** a server whose entry in `deploy_shell_results` carries `outcome_unknown: true` follows the `execute_command` rule: its command may exist and may have run, so check `list_commands` for that server, read back past the time of the call, before resubmitting to it, and ask a human when it is missing after more than one page.
 
 ### `state_command_purpose`
-Answer the purpose demand on a command the verification gate is holding, then wait for the outcome.
+Answer the purpose request on a command Alpacon is holding, then wait for the outcome.
 
 Use it when `execute_command` returned `status: "purpose_required"`; the `command_id` is in that response.
-The command re-enters judgment once with the purpose attached, and this call returns whatever that second
-verdict produces—the command output when it clears, a `pending_approval` result when a human is still
+Alpacon reviews the command once more with the purpose attached, and this call returns whatever that second
+review produces—the command output when it clears, a `pending_approval` result when a human is still
 needed, or an error when it is denied.
 
-There is exactly one demand per command and it expires shortly, so a late or second answer is refused.
+There is exactly one purpose request per command and it expires shortly, so a late or second answer is refused.
 Only the principal that submitted the command may answer. A settled command and an answer from the wrong
 principal share one server error, so a refusal cannot say which happened: read the command's state with
 `check_command_status` rather than re-submitting it.
@@ -827,9 +837,9 @@ Get list of WebFTP sessions.
 Results are paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every session.
 
 ### `webftp_upload_file`
-Upload a local file to a server using S3 presigned URLs.
+Upload a local file to a server. This tool and `webftp_upload_content` send the byte count and SHA-256 digest of the exact file, including any ZIP packaging. The client sends the storage headers the server supplies. A missing upload URL, an unsupported multipart upload or the upload trigger path `/api/webftp/uploads/{id}/upload/` on any host returns an error with `upload_id`. Other storage paths can share the workspace host. The client never follows storage redirects.
 
-A create response with no upload URL returns an error with `upload_id` and sends no file content. Current Alpacon servers always return the URL; an upcoming server release withholds it from a token that holds neither `uploaded_file:upload` nor `uploaded_file:bulk_upload`.
+The result identifies the file by `upload_id` and omits `upload_url` and `download_url`. After the upload, the tool waits up to 60 seconds for the host to finish. On `upload_timeout`, run the `webftp_check_status` call in the message before sending the file again. It passes `upload_id` as `file_id` and sets `transfer_type="upload"`. If the token lacks `uploaded_file:status`, success still means the server accepted the processing request.
 
 **Parameters:**
 - `server_id` (string): Server UUID
@@ -842,19 +852,23 @@ A create response with no upload URL returns an error with `upload_id` and sends
 - `allow_overwrite` (boolean, default: true): Allow overwriting existing files
 
 ### `webftp_download_file`
-Download a file or folder from a server. The call waits until the host has run the transfer command and the server reports the transfer succeeded, up to `ALPACON_MCP_WEBFTP_DOWNLOAD_TIMEOUT` seconds (default 60), checking the transfer once more at the deadline.
+Download a file or folder from a server. The tool waits for the transfer to succeed for up to `ALPACON_MCP_WEBFTP_DOWNLOAD_TIMEOUT` seconds (default 60), checking once more at the deadline.
 
-- Local mode: once the transfer is confirmed, streams the file to a temporary name beside `local_file_path` and moves it into place. A failed download leaves any file already at `local_file_path` untouched.
-- Remote mode (streamable-http): returns `download_url`, a presigned URL valid for 24 hours, with a `curl` command in `tip`. The URL is returned only once the file is in place, so it can be fetched at once.
+- Local mode: streams to a temporary file beside `local_file_path`, then moves it into place. A failure leaves an existing destination untouched.
+- Hosted mode: returns `file_id`. Call `webftp_download_link` with that ID when ready to fetch.
 
-A transfer the host or server reports as failed returns `code: "download_failed"` with the server's message, and so does a create response with no download URL, which most likely means the token lacks the WebFTP download scope. A transfer still running when the wait ends returns `code: "download_timeout"` with `file_id`; follow it with `webftp_check_status`. In remote mode that error also carries `download_url`, which works once `webftp_check_status` reports the download completed.
+When status reports `integrity: "verified"`, the client checks the downloaded bytes against each available value (`size` and `sha256`). This applies to local files, folder and bulk ZIPs, and scripts read by `execute_file`. A mismatch leaves the destination untouched or stops script submission. The error includes `error_code: "webftp_checksum_mismatch"`, `file_id` and instructions to rerun the same tool to fetch and check the file again. The client skips this check when the server supplies no verified values.
 
-A scoped API or service token without `command:read` (the `file_download` and `file_transfer` presets) cannot read the host's transfer command. The call then waits on the transfer status alone and fetches the file only after it reports success, so a command the host never runs ends in `download_timeout` rather than an early `download_failed`. `execute_file` with `read_from_server` behaves the same way.
+A failed transfer returns `download_failed` and the reason when available. On `download_timeout`, keep the `file_id` and use the call in the message. With status access, check `webftp_check_status` until `data.success` is true, then call `webftp_download_link`. When the message gives a `webftp_download_link` call directly, that call checks command completion before returning a link.
+
+When the server offers on-demand links, the client checks transfer status first. If the token lacks `downloaded_file:status`, the client waits for the transfer command to finish successfully before requesting a link. The token needs access to that command and `downloaded_file:download` to use this path. If the server reports `webftp_not_ready`, keep the `file_id` and request a link later. A refused request never leads to a fetch from a URL in history.
+
+On older servers the client also checks the transfer command first. If the token lacks `command:read`, it waits on the transfer status alone. The same rules apply to `execute_file` with `read_from_server`.
 
 **Parameters:**
 - `server_id` (string): Server UUID
 - `remote_file_path` (string): Absolute path on server
-- `local_file_path` (string, optional): Absolute destination path. Required in local mode
+- `local_file_path` (string, optional): Absolute destination path. Required in local mode; hosted mode ignores it
 - `workspace` (string): Workspace name
 - `resource_type` (string, default: "file"): "file" or "folder" (folders download as .zip)
 - `username` (string, optional): Username (defaults to authenticated user)
@@ -864,7 +878,7 @@ A scoped API or service token without `command:read` (the `file_download` and `f
 ### `webftp_upload_content`
 Upload base64-encoded bytes as a file, with no local file on disk. Useful in hosted mode, where the server has no access to your filesystem.
 
-Like `webftp_upload_file`, a create response with no upload URL returns an error with `upload_id`.
+The same upload checks, timeout and `upload_id` apply as for `webftp_upload_file`.
 
 On streamable-http, `file_content` is capped at 3 MiB of decoded (original) file bytes—base64 inflates bytes 4/3x, so the encoded string is larger. A file over this limit gets a tool error naming the limit and the size sent; use `webftp_upload_file` in local mode instead. A request far larger than that never reaches the tool at all—MCP SDK 2.x caps the streamable-http request body itself, and an oversized request fails as a plain-text HTTP 413 before any MCP error is produced. This limit is a stopgap around that SDK change; the upload path's design is being reconsidered in #275. Under stdio, no such request-body cap exists, so this tool imposes none either.
 
@@ -880,7 +894,7 @@ On streamable-http, `file_content` is capped at 3 MiB of decoded (original) file
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 
 ### `webftp_bulk_upload`
-Upload several local files to one directory in a single operation.
+Upload several local files to one directory. The client sends the file names together and starts processing only for files that reached storage. Check each row in `data` for its `file_id` and outcome. When the host reports no size, a successful row keeps the number of bytes sent. The call reports `successful_count` and `failed_count`, and returns an error if every file fails. Without `uploaded_file:status`, an uploaded row still means the server accepted it for processing.
 
 **Parameters:**
 - `server_id` (string): Server UUID
@@ -893,7 +907,7 @@ Upload several local files to one directory in a single operation.
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 
 ### `webftp_bulk_download`
-Download several files or folders as one ZIP archive.
+Download several files or folders as one ZIP archive. The same command fallback for on-demand links, destination protection and timeout recovery apply as for `webftp_download_file`. On servers that return only a legacy URL, a token without `downloaded_file:status` can still fetch the ZIP directly. If the server supplies neither a URL nor a link path, the tool reports that processing is in progress and returns the creation record in `data`.
 
 **Parameters:**
 - `server_id` (string): Server UUID
@@ -904,8 +918,20 @@ Download several files or folders as one ZIP archive.
 - `work_session_id` (string, optional): Work Session to link the call to for audit; an active, approved session is needed for personal API tokens and MCP OAuth/browser callers when creating commands or REST file transfers; service tokens retain their endpoint-specific authorization rules; falls back to `ALPACON_WORK_SESSION` in the MCP server's environment when omitted, and an explicit value wins
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 
+### `webftp_download_link`
+Request a link for an existing download. Both this tool and `webftp_check_status` accept file IDs made of ASCII letters, digits, underscores and hyphens. The tool checks status and reads the matching download details. If status access is missing and the server offers on-demand links, the tool waits for command completion as above. On servers without on-demand links, the token needs `downloaded_file:status`. Without it the tool returns the scope refusal. Only a completed transfer can return a link.
+
+Use `download_url` immediately. Anyone holding the URL can fetch the file. Keep the URL out of logs. For HTTP and HTTPS transfers, omit authorization, cookies and the Referer header on every request. Reject URLs containing user credentials. Do not follow redirects. An on-demand link lasts at most five minutes. To resume before `available_until`, call this tool again for a new link. The response gives both `link_expires_at` and `available_until`. Servers without on-demand links supply a legacy URL with null deadlines in the tool result.
+
+History may still display an older URL. Use this tool for retrieval. If the server refuses a link, follow its guidance. On HTTP 429 wait before asking again.
+
+**Parameters:**
+- `file_id` (string): Transfer ID returned by the download tool
+- `workspace` (string): Workspace name
+- `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
+
 ### `webftp_check_status`
-Check the status of an in-flight transfer.
+Check a transfer without requesting a link. A status GET that returns HTTP 409 with `webftp_not_ready` means pending. A status check returns that result immediately. A transfer in progress keeps polling. The client retries other HTTP 409 responses and HTTP 503 with `webftp_storage_unavailable` within the polling deadline. During a transfer, the client also checks the command when available so a rejected command can end the wait even while status is pending. In `data`, `success: null` means pending, `true` means complete and `false` means failed. A successful lookup returns `status: "success"` even when the transfer failed. In that case, `message` describes the failure and the result includes the server's `error_code` when available. A null `size` means unknown and zero means an empty file. Newer servers can include `integrity`, `sha256` and `available_until`.
 
 **Parameters:** `file_id`, `transfer_type` (`upload` or `download`), `workspace`, `region` (`ap1` or `us1`, optional)
 

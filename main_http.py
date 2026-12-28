@@ -1,5 +1,4 @@
-"""Streamable-http entry point with Auth0 JWT auth. Needs AUTH0_ALPACON_DOMAIN and
-AUTH0_ALPACON_LOGIN_CLIENT_ID (the old AUTH0_DOMAIN and AUTH0_CLIENT_ID still work)."""
+"""Streamable-http entry point with Auth0 JWT auth."""
 
 import os
 import sys
@@ -21,7 +20,11 @@ def main() -> None:
     # Validate required Auth0 configuration (fail fast on missing env vars)
     missing = [
         var
-        for var in ('AUTH0_ALPACON_DOMAIN', 'AUTH0_ALPACON_LOGIN_CLIENT_ID')
+        for var in (
+            'AUTH0_ALPACON_DOMAIN',
+            'AUTH0_ALPACON_LOGIN_CLIENT_ID',
+            'AUTH0_ALPACON_USER_AUDIENCE',
+        )
         if not get_auth0_env(var)
     ]
 
@@ -29,8 +32,10 @@ def main() -> None:
         # One record, not print(): JSON mode owns stdout, and Datadog reads the level.
         logger.error(
             'Required environment variable(s) not set: %s. AUTH0_ALPACON_DOMAIN is the '
-            'Auth0 tenant domain and AUTH0_ALPACON_LOGIN_CLIENT_ID the application client ID; '
-            'see docs/configuration.md',
+            'Auth0 tenant domain, AUTH0_ALPACON_LOGIN_CLIENT_ID is the application client ID, '
+            'and AUTH0_ALPACON_USER_AUDIENCE is the user API identifier. '
+            'main.py also requires the audience when ALPACON_MCP_AUTH_ENABLED=true. '
+            'See docs/configuration.md',
             ', '.join(missing),
         )
         sys.exit(1)
