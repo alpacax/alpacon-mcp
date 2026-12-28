@@ -451,13 +451,14 @@ Install the MCP extension and add to settings:
 - **list_commands**: List recent command history
 - **check_command_status**: Read one command's state and result by `command_id` without waiting
 - **execute_command_multi_server**: Execute on multiple servers simultaneously
-- **state_command_purpose**: Answer the verification gate's purpose demand on a held command, then wait for the re-judgment
+- **state_command_purpose**: Answer the purpose request on a held command, then wait for the outcome of its second review
 
 #### WebFTP (file management)
 - **webftp_session_create**: Create file transfer session
 - **webftp_upload_file**: Upload files using S3 presigned URLs
 - **webftp_upload_content**: Upload base64-encoded content without a local file
-- **webftp_download_file**: Download files/folders (folders as .zip)
+- **webftp_download_file**: Download a file or folder locally, or get its transfer ID in hosted mode
+- **webftp_download_link**: Request a link for a ready download by transfer ID
 - **webftp_bulk_upload** / **webftp_bulk_download**: Multi-file transfers in one operation
 - **webftp_check_status**: Check the status of an in-flight transfer
 - **webftp_uploads_list** / **webftp_downloads_list**: Transfer history
@@ -552,7 +553,7 @@ These tools need a JWT/OAuth session (hosted server), a browser session, or a lo
 - **list_iam_users**: List workspace IAM users with pagination
 - **get_iam_user**: Get detailed user information
 - **create_iam_user**: Create a new IAM user
-- **update_iam_user**: Update a user's email, name, or active status
+- **update_iam_user**: Update a user's email, name, or active status. Alpacon 2.48.0 or later needs the web console to reactivate a user; MCP credentials and personal API tokens receive HTTP 403
 - **delete_iam_user**: Remove a user from the workspace. Alpacon 2.50.0 requires a signed-in session for deletion, with or without `archive_home`. MCP credentials and personal API tokens receive HTTP 403. Sign in to the Alpacon web console to delete the user. Alpacon 2.50.0 with Alpamon 2.9.2 or later keeps the home directory by default. An authorized deletion can request an archive on Debian- and RHEL-family Linux with `openat2`. Older servers or agents may archive homes by default.
 - **invite_workspace_user**: Send an email invitation to join the workspace
 

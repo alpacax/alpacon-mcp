@@ -10,7 +10,7 @@
     "EGRESS": "open",
     "IDP": "auth0"
   },
-  "server_commit": "bbc42402452be37b006fe9cbab28d2f9da155ed4",
+  "server_commit": "0f13d9a8d2cb8d1b5a83bc3e7933dcb301e67eb4",
   "paths": {
     "/api/alerts/": {
       "GET": {"query": {"properties": ["acknowledged", "added_at__gte", "added_at__lte", "alert_type", "dismissed", "ordering", "page", "page_size", "resolved", "rule", "search", "server", "server_name", "severity"], "required": []}}
@@ -367,6 +367,12 @@
     "/api/webftp/downloads/bulk/": {
       "POST": {"body": [{"properties": ["channel", "groupname", "path", "server", "username", "work_session"], "required": ["path", "server"]}], "query": {"properties": [], "required": []}}
     },
+    "/api/webftp/downloads/{id}/": {
+      "GET": {"query": {"properties": [], "required": []}}
+    },
+    "/api/webftp/downloads/{id}/download-link/": {
+      "POST": {"query": {"properties": [], "required": []}}
+    },
     "/api/webftp/downloads/{id}/status/": {
       "GET": {"query": {"properties": [], "required": []}}
     },
@@ -376,7 +382,7 @@
     },
     "/api/webftp/uploads/": {
       "GET": {"query": {"properties": ["groupname", "ordering", "page", "page_size", "search", "server", "user", "username"], "required": []}},
-      "POST": {"body": [{"properties": ["allow_overwrite", "allow_unzip", "channel", "content", "groupname", "id", "name", "path", "server", "username", "work_session"], "required": ["server"]}], "query": {"properties": [], "required": []}}
+      "POST": {"body": [{"properties": ["allow_overwrite", "allow_unzip", "channel", "content", "declared_size", "expected_sha256", "groupname", "name", "path", "server", "username", "work_session"], "required": ["server"]}], "query": {"properties": [], "required": []}}
     },
     "/api/webftp/uploads/bulk-upload/": {
       "POST": {"body": [{"properties": ["ids"], "required": ["ids"]}], "query": {"properties": [], "required": []}}

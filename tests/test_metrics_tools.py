@@ -1968,6 +1968,23 @@ class TestListLatestMetrics:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('unit', ['bytes_per_sec', 'bits_per_sec'])
+    async def test_list_latest_metrics_keeps_the_servers_network_unit(
+        self, mock_http_client, mock_token_manager, unit
+    ):
+        """Older servers label the same bits-per-second value differently; the
+        description says so and the response is not rewritten."""
+        cell = {'value': 3145728.0, 'unit': unit}
+        mock_http_client.get.return_value = {'count': 1, 'results': [{'net': cell}]}
+
+        result = await list_latest_metrics(workspace='testworkspace', region='ap1')
+
+        assert result['data']['results'][0]['net'] == {
+            'value': 3145728.0,
+            'unit': unit,
+        }
+
+    @pytest.mark.asyncio
     async def test_list_latest_metrics_forwards_all_filters(
         self, mock_http_client, mock_token_manager
     ):
