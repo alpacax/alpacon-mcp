@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When a sudo approval is cancelled, the `sudo_denial` on a command detail read keeps saying so on servers that end the grant at once (#581). Those servers send `data.sudo_grant_status` `expired` with a new `data.sudo_grant_reason` of `approval_cancelled`, where older ones left the status at `pending_approval` with `held` null; both are told not to wait and to ask the user. Clients can read `sudo_grant_reason` for why a rejected or expired grant ended. Older servers omit it.
 - A rejected command no longer tells the agent to wait for a human decision (#583). For `rejection_cause` `risk_denied`, `command_acl_denied` and `approval_policy_denied`, and for a cause this server does not know, `rejection_hint`, also in `message`, now says that the command did not run, that no decision is pending, and that `result` says why. A command that waits for approval still returns `pending_approval` with the same text.
 - A command refused with `denial_code` `command_credential_unmaskable` no longer says that a human reviewer decides whether it may run, since no approval can allow it. Its `rejection_hint`, also in `message`, now says that the row's `result` tells what to change. Clients parse no new field.
 - `execute_file` with `write_file` now says in `next_action`, when the server refuses the script for a secret, that the copy it wrote is still on the host, and to replace it with `overwrite` or delete it if the script holds the secret.
