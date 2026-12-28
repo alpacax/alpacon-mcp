@@ -519,6 +519,7 @@ class TestHeldSudoApproval:
             {
                 'sudo_grant_status': 'expired',
                 'sudo_grant_reason': 'approval_cancelled',
+                'sudo_approval_request_id': None,
             },
         ],
         ids=['an older server keeps it pending', 'the grant ended'],
