@@ -452,8 +452,9 @@ TOOL_VALUES: dict[str, dict[str, object]] = {
     'update_file_acl': {'action': 'upload'},
     'update_server_acl': {'service_token_id': None},
     'work_session_create': {'scopes': ['command']},
+    'work_session_preview_update': {'scopes': ['command', 'sudo']},
     'work_session_timeline': {'include_records': None},
-    'work_session_update': {'scopes': ['command']},
+    'work_session_update': {'scopes': ['command', 'sudo']},
 }
 EXTRA_VARIANTS: dict[str, list[dict[str, object]]] = {
     'bulk_server_acl': [
@@ -783,6 +784,27 @@ async def test_registered_tools_conform_to_the_tenant_request_contract(
         ),
     ]
     assert not failures, '\n'.join(['', *failures, FAILURE_HINT])
+
+
+@pytest.mark.asyncio
+async def test_samples_with_sudo_policies_carry_the_sudo_scope():
+    for module in sorted(_modules_to_load(None, remote_mode=True)):
+        importlib.import_module(f'{TOOLS_PACKAGE}.{module}')
+    samples = [
+        (tool.name, variant, arguments)
+        for tool in await mcp.list_tools()
+        for variant, arguments in argument_variants(
+            tool.name, tool.input_schema, 'sample.txt'
+        )
+        if arguments.get('sudo_policies')
+    ]
+
+    assert {name for name, _, _ in samples} == {
+        'work_session_preview_update',
+        'work_session_update',
+    }
+    for name, variant, arguments in samples:
+        assert 'sudo' in arguments['scopes'], f'{name} [{variant}]'
 
 
 def test_mismatch_in_an_unlisted_variant_fails_even_when_another_variant_is_allowlisted():

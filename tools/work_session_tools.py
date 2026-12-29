@@ -4,6 +4,7 @@ import json
 from http import HTTPStatus
 from typing import Annotated, NotRequired, TypedDict
 
+from mcp.types import ToolAnnotations
 from pydantic import Field, StrictBool
 
 from utils.api_call import http_call_response
@@ -570,7 +571,7 @@ async def work_session_list(
     return attach_hidden_targets_note(attach_admission_states(response), SESSION_PAGE)
 
 
-# ADDITIVE, not IDEMPOTENT_WRITE: a repeated PATCH cannot stack approval requests
+# Not IDEMPOTENT_WRITE: a repeated PATCH cannot stack approval requests
 # (server WORK_SESSION_MOD_ALREADY_PENDING guard), but one whose sudo_policies hold an
 # entry without an id removes the policy the first call added and asks for a new one.
 @mcp_tool_handler(
@@ -585,7 +586,9 @@ async def work_session_list(
         'Terminal sessions (completed/rejected/cancelled/expired/revoked) cannot be updated. '
         'Related: work_session_get (check status), work_session_extend (extend expiry only).'
     ),
-    annotations=ADDITIVE,
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=True, idempotent_hint=False
+    ),
     meta={
         'anthropic/searchHint': 'work session update modify scopes servers description'
     },

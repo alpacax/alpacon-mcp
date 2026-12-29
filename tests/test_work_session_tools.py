@@ -599,7 +599,7 @@ class TestWorkSessionUpdate:
         annotations = tools['work_session_update'].annotations
         assert annotations is not None
         assert annotations.idempotent_hint is False
-        assert annotations.destructive_hint is False
+        assert annotations.destructive_hint is True
         assert annotations.read_only_hint is False
 
     def test_update_keeps_the_position_of_region(self):
