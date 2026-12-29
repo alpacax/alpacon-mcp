@@ -486,9 +486,10 @@ async def test_approval_after_five_minutes(clock, mock_http_client, monkeypatch)
     mock_http_client.post.assert_awaited_once()
 
 
+@pytest.mark.parametrize('resumed', [False, True])
 @pytest.mark.parametrize('between_calls', [False, True])
 async def test_approved_command_reports_a_new_sudo_hold_immediately(
-    clock, mock_http_client, between_calls
+    clock, mock_http_client, between_calls, resumed
 ):
     sudo = {
         'id': COMMAND,
@@ -498,18 +499,27 @@ async def test_approved_command_reports_a_new_sudo_hold_immediately(
         'held': {'approval_request': REQUEST, 'expires_at': ago(-600)},
         'sudo_grant_status': 'pending_approval',
     }
+    if resumed:
+        sudo.update(work_session_paused=True, work_session_id=SESSION)
     mock_http_client.get.side_effect = [
         *([] if between_calls else [HELD]),
         sudo,
+        *([ACTIVE] if resumed else []),
         {**sudo, 'held': None, 'sudo_grant_status': 'authorized'},
     ]
     result = await check_command_status(
         **TARGET, command_id=COMMAND, wait_since=ago(899 if between_calls else 100)
     )
-    assert clock.sleeps == ([] if between_calls else [3])
     assert result['data'] == sudo
-    follow(result['sudo_denial'], 'check_command_status', command_id=COMMAND)
     assert result['sudo_denial']['waited_seconds'] == 0
+    args = follow(result['sudo_denial'], 'check_command_status', command_id=COMMAND)
+    assert clock.sleeps == ([] if between_calls else [3])
+    if resumed:
+        assert result['work_session_status'] == 'active'
+        mock_http_client.get.side_effect = [sudo, ACTIVE]
+        again = await check_command_status(**args)
+        assert again['sudo_denial']['next_tool_call']['arguments'] == args
+        assert again['sudo_denial']['waited_seconds'] == 3
 
 
 @pytest.mark.parametrize('cutoff', [False, True])

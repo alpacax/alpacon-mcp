@@ -712,15 +712,17 @@ async def _command_status_response(
 
     def pending(row: _CommandRecord) -> bool:
         nonlocal waiting_for_command
-        if not _command_pending(row):
-            return False
         if row.get('status') == 'awaiting_approval':
             waiting_for_command = True
-        elif waiting_for_command or approval_wait.wait_predates(row.get('handled_at')):
-            # Approval let the command run. Its sudo hold is a separate request.
+        elif (
+            (handled_at := row.get('handled_at')) is not None
+            and (waiting_for_command or approval_wait.wait_predates(handled_at))
+            and _live_sudo_approval(row)
+        ):
+            # A historical pause can defer the session check past this transition.
             approval_wait.end_current_wait()
             return False
-        return True
+        return _command_pending(row)
 
     result = await approval_wait.poll(
         _get_command_result,
