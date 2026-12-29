@@ -1,10 +1,11 @@
-"""Tests for the setup wizard's region validation."""
+"""Tests for the setup wizard: region validation, the token file and the connection test."""
 
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from utils.setup_wizard import add_workspace, run_setup_wizard
+from utils.setup_wizard import add_workspace, list_workspaces, run_setup_wizard
 from utils.setup_wizard import test_connection as run_test_connection
 from utils.setup_wizard import test_credentials as run_test_credentials
 
@@ -95,3 +96,70 @@ class TestConnectionResponseShape:
                 ),
             ):
                 assert run_test_connection('ap1', 'myws', 'tok') is expected
+
+
+@pytest.fixture
+def home_token_file(tmp_path, monkeypatch):
+    """The global token.json path under a temporary home and working directory."""
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / '.alpacon-mcp' / 'token.json'
+    path.parent.mkdir()
+    return path
+
+
+# Each command's answers, up to the token prompt, for ap1/production.
+WRITERS = [
+    pytest.param(run_setup_wizard, ['ap1', 'production'], id='setup'),
+    pytest.param(add_workspace, ['1', 'ap1', 'production', 'y'], id='add'),
+]
+
+
+def _run(command, answers):
+    with (
+        patch('builtins.input', side_effect=answers),
+        patch('utils.setup_wizard.getpass', return_value='new'),
+        patch('utils.setup_wizard.test_connection', return_value=True),
+    ):
+        command()
+
+
+class TestUnusableTokenFile:
+    """A token.json that cannot be read as an object may still hold tokens."""
+
+    @pytest.mark.parametrize(
+        ('content', 'cause'),
+        [
+            (b'{"ap1": {"production": "old"},}', 'JSON decode error'),
+            (b'{"ap1": {"production": "old\xff"}}', 'not valid text'),
+            (b'[]', 'must hold a JSON object of regions, found list'),
+        ],
+    )
+    @pytest.mark.parametrize(('command', 'answers'), WRITERS)
+    def test_a_writer_stops_and_leaves_the_file_unchanged(
+        self, home_token_file, capsys, command, answers, content, cause
+    ):
+        home_token_file.write_bytes(content)
+
+        with pytest.raises(SystemExit) as exited:
+            _run(command, answers)
+
+        assert exited.value.code == 1
+        assert home_token_file.read_bytes() == content
+        output = capsys.readouterr().out
+        assert cause in output
+        assert str(home_token_file) in output
+        assert 'run the command again' in output
+
+    def test_list_names_the_cause_and_still_lists_the_other_file(
+        self, home_token_file, tmp_path, capsys
+    ):
+        home_token_file.write_text('["ap1"]')
+        (tmp_path / 'config').mkdir()
+        (tmp_path / 'config' / 'token.json').write_text('{"us1": {"staging": "t"}}')
+
+        list_workspaces()
+
+        output = capsys.readouterr().out
+        assert 'must hold a JSON object of regions, found list' in output
+        assert '- staging' in output

@@ -25,6 +25,32 @@ class AuthStatus(TypedDict):
     token_file: str
 
 
+class TokenFileError(Exception):
+    """A token file that exists but holds no usable token object; names the cause."""
+
+
+def read_token_file(path: Path) -> dict[str, JsonValue]:
+    """Return the file's token object, {} if there is no file. Raises TokenFileError for
+    any other failure: the file may still hold tokens, so it must not be overwritten."""
+    try:
+        with open(path) as f:
+            tokens: JsonValue = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except json.JSONDecodeError as e:
+        raise TokenFileError(f'JSON decode error in {path}: {e}') from e
+    except UnicodeDecodeError as e:
+        raise TokenFileError(f'{path} is not valid text: {e}') from e
+    except OSError as e:
+        raise TokenFileError(f'IO error reading {path}: {e}') from e
+
+    if not isinstance(tokens, dict):  # an array or scalar parses too
+        raise TokenFileError(
+            f'{path} must hold a JSON object of regions, found {type(tokens).__name__}'
+        )
+    return tokens
+
+
 class TokenManager:
     """Reads and writes the region -> workspace -> token store in the config file."""
 
@@ -79,21 +105,9 @@ class TokenManager:
             return {}
 
         try:
-            with open(self.token_file) as f:
-                tokens = json.load(f)
-        except json.JSONDecodeError as e:
-            logger.error('JSON decode error in %s: %s', self.token_file, e)
-            return {}
-        except OSError as e:
-            logger.error('IO error reading %s: %s', self.token_file, e)
-            return {}
-
-        if not isinstance(tokens, dict):  # an array or scalar parses too
-            logger.error(
-                '%s must hold a JSON object of regions, found %s',
-                self.token_file,
-                type(tokens).__name__,
-            )
+            tokens = read_token_file(self.token_file)
+        except TokenFileError as e:
+            logger.error('%s', e)
             return {}
 
         logger.info('Loaded tokens from %s: %s regions', self.token_file, len(tokens))
@@ -113,7 +127,13 @@ class TokenManager:
         self._save_tokens_to_file(self.tokens, self.token_file)
 
     def set_token(self, region: str, workspace: str, token: str) -> dict[str, str]:
-        """Store the token under region and workspace, persisting to the config file."""
+        """Store the token under region and workspace, persisting to the config file;
+        an error dict if the file cannot be read, which leaves it unchanged."""
+        try:
+            self.tokens = read_token_file(self.token_file)
+        except TokenFileError as e:
+            return {'status': 'error', 'message': str(e)}
+
         workspaces = self.tokens.get(region)
         if not isinstance(workspaces, dict):  # absent, or not an object to add to
             workspaces = self.tokens[region] = {}
@@ -225,7 +245,13 @@ class TokenManager:
         return None
 
     def remove_token(self, region: str, workspace: str) -> dict[str, str]:
-        """Delete the token, dropping an emptied region; an error dict if absent."""
+        """Delete the token, dropping an emptied region; an error dict if it is absent
+        or the file cannot be read, which leaves the file unchanged."""
+        try:
+            self.tokens = read_token_file(self.token_file)
+        except TokenFileError as e:
+            return {'status': 'error', 'message': str(e)}
+
         workspaces = self.tokens.get(region)
         if isinstance(workspaces, dict) and workspace in workspaces:
             del workspaces[workspace]

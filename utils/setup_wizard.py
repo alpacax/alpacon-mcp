@@ -5,10 +5,11 @@ import json
 import sys
 from getpass import getpass
 from pathlib import Path
+from typing import cast
 
 from .error_handler import SERVED_REGIONS, validate_region_format
 from .http_client import AlpaconHTTPClient
-from .token_manager import TokenManager
+from .token_manager import TokenFileError, TokenManager, read_token_file
 
 
 def _region_accepted(region: str) -> bool:
@@ -38,15 +39,30 @@ def get_local_config_path() -> Path:
 
 
 def load_existing_config(config_path: Path) -> dict[str, dict[str, str]]:
-    """Load a token.json; an absent or unparseable file reads as empty."""
-    if config_path.exists():
-        try:
-            with open(config_path) as f:
-                config: dict[str, dict[str, str]] = json.load(f)
-            return config
-        except json.JSONDecodeError:
-            return {}
-    return {}
+    """Load a token.json; an absent file reads as empty. Raises TokenFileError for a
+    file that cannot be read as a JSON object."""
+    return cast(dict[str, dict[str, str]], read_token_file(config_path))
+
+
+def _load_config_to_update(config_path: Path) -> dict[str, dict[str, str]]:
+    """Load the token.json a command is about to rewrite. Exits with status 1 if it is
+    unusable, because saving would discard the tokens it may still hold."""
+    try:
+        return load_existing_config(config_path)
+    except TokenFileError as e:
+        print(f'\n❌ Error: {e}')
+        print('   The file was left unchanged.')
+        print('   Fix it, or move it aside to start over, then run the command again.')
+        sys.exit(1)
+
+
+def _load_config_to_list(config_path: Path) -> dict[str, dict[str, str]]:
+    """Load a token.json for display; an unusable one is reported and reads as empty."""
+    try:
+        return load_existing_config(config_path)
+    except TokenFileError as e:
+        print(f'\n❌ Error: {e}')
+        return {}
 
 
 def save_config(config: dict[str, dict[str, str]], config_path: Path) -> None:
@@ -115,7 +131,7 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
         print(f'📁 Using global config: {config_path}')
 
     # Load existing config
-    config = load_existing_config(config_path)
+    config = _load_config_to_update(config_path)
 
     # Get region
     print('\n' + '-' * 60)
@@ -169,11 +185,9 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
 
 def list_workspaces() -> None:
     global_config_path = get_global_config_path()
-    global_config = load_existing_config(global_config_path)
+    global_config = _load_config_to_list(global_config_path)
     local_config_path = get_local_config_path()
-    local_config = (
-        load_existing_config(local_config_path) if local_config_path.exists() else {}
-    )
+    local_config = _load_config_to_list(local_config_path)
 
     print('\n' + '=' * 60)
     print('📋 Configured Workspaces')
@@ -215,7 +229,7 @@ def add_workspace() -> None:
     config_path = get_local_config_path() if force_local else get_global_config_path()
 
     # Load and update config
-    config = load_existing_config(config_path)
+    config = _load_config_to_update(config_path)
 
     region = input('\nEnter region (default: ap1): ').strip() or 'ap1'
     if not _region_accepted(region):

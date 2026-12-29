@@ -64,6 +64,34 @@ class TestLoadTokens:
         assert len(caplog.records) == 1
 
 
+class TestUnusableFileIsNotOverwritten:
+    """Saving must not replace a file whose tokens could not be loaded."""
+
+    @pytest.mark.parametrize('content', ['{"ap1": {"production": "old"},}', '[]'])
+    def test_set_token_reports_the_cause_and_keeps_the_file(self, tmp_path, content):
+        path = tmp_path / 'token.json'
+        path.write_text(content)
+        tm = TokenManager(config_file=str(path))
+
+        result = tm.set_token('ap1', 'staging', 'new')
+
+        assert result['status'] == 'error'
+        assert str(path) in result['message']
+        assert path.read_text() == content
+
+    @pytest.mark.parametrize('method', ['set_token', 'remove_token'])
+    def test_a_file_broken_after_the_load_is_kept(self, token_file, tmp_path, method):
+        tm = token_file({'ap1': {'production': 'old'}})
+        path = tmp_path / 'token.json'
+        path.write_text('{oops')
+
+        args = ('new',) if method == 'set_token' else ()
+        result = getattr(tm, method)('ap1', 'production', *args)
+
+        assert result['status'] == 'error'
+        assert path.read_text() == '{oops'
+
+
 class TestGetTokenForms:
     """Both the legacy string form and the object form yield the token string."""
 
