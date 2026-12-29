@@ -144,10 +144,15 @@ class TestWorkSessionPause:
 
         assert result['status'] == 'error'
         assert result['message'] == 'Command was cancelled and did not run.'
-        assert result['next_action'] == (
-            'Tell the user. Do not resubmit it unless the user asks for '
-            'the command again.'
-        )
+        if session_status == 'paused':
+            assert result['next_action'].startswith(self._PAUSED)
+        elif session_status == 'expired':
+            assert 'Stop polling' in result['next_action']
+        else:
+            assert result['next_action'] == (
+                'Tell the user. Do not resubmit it unless the user asks for '
+                'the command again.'
+            )
         assert result['details']['status'] == 'cancelled'
         assert 'requires_human_approval' not in result
         assert result['work_session_paused'] is True

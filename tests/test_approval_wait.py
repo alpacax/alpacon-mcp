@@ -18,6 +18,9 @@ from tools.command_tools import (
     check_command_status,
     execute_command,
     execute_command_multi_server,
+    execute_file,
+    list_commands,
+    state_command_purpose,
 )
 from tools.webftp_tools import webftp_download_file
 from tools.work_session_tools import (
@@ -746,17 +749,235 @@ async def test_resumed_command_offer(clock, mock_http_client, age, interval):
     assert clock.sleeps == [interval]
 
 
-@pytest.mark.parametrize('status', ['paused', 'expired'])
-@pytest.mark.parametrize('waiting', [True, False])
-async def test_queued_command_after_decision(clock, mock_http_client, status, waiting):
-    queued = {'id': COMMAND, 'status': 'queued', 'work_session': {'status': status}}
-    mock_http_client.get.side_effect = [HELD, queued] if waiting else [queued]
-    result = await check_command_status(
-        **TARGET, command_id=COMMAND, wait_since=ago(2) if waiting else None
+@pytest.mark.parametrize(
+    'path',
+    [
+        'status',
+        'status_wait',
+        'history',
+        'shell',
+        'detached',
+        'file',
+        'purpose',
+        'fleet',
+        'fleet_list',
+    ],
+)
+@pytest.mark.parametrize('session', ['active', 'paused', 'expired'])
+@pytest.mark.parametrize(
+    'state', ['completed', 'queued', 'running', 'awaiting_approval']
+)
+async def test_command_session_guidance(
+    mock_http_client, clock, monkeypatch, path, session, state
+):
+    row = {
+        'id': COMMAND,
+        'status': state,
+        'work_session': {'id': SESSION, 'status': session},
+    }
+    if state == 'completed':
+        row.update(
+            handled_at=ago(30),
+            result='Alpacon denied this sudo command (SUDO_APPROVAL_REQUIRED).',
+            sudo_grant_status='authorized',
+            held=None,
+        )
+    if state == 'awaiting_approval':
+        row.update(
+            hint='Use execute_file next time.',
+            file_execution_suggestion={
+                'path': '/tmp/check.sh',
+                'interpreter': '/bin/bash',
+            },
+        )
+    mock_http_client.post.return_value = row
+    mock_http_client.get.return_value = row
+    monkeypatch.setattr('tools.command.results.asyncio.sleep', clock.sleep)
+    polling = path in ('shell', 'file', 'purpose')
+    if polling and state in ('queued', 'running'):
+        # Only an active session should advance to the next command read.
+        mock_http_client.get.side_effect = [
+            row,
+            {'id': COMMAND, 'status': 'completed', 'handled_at': ago(0)},
+        ]
+    if path == 'history':
+        mock_http_client.get.return_value = {'results': [row], 'count': 1}
+        response = (await list_commands(**TARGET))['data']['results'][0]
+    elif path.startswith('fleet'):
+        mock_http_client.post.return_value = [row] if path == 'fleet_list' else row
+        batch = await execute_command_multi_server(
+            **TARGET, server_ids=[VALID_SERVER_ID], command='date'
+        )
+        response = batch['deploy_shell_results'][VALID_SERVER_ID]
+    elif path == 'file':
+        response = await execute_file(
+            **TARGET, server_id=VALID_SERVER_ID, path='/tmp/check.sh', content='date'
+        )
+    elif path == 'purpose':
+        response = await state_command_purpose(
+            **TARGET, command_id=COMMAND, purpose='Check system time'
+        )
+    elif path in ('shell', 'detached'):
+        response = await execute_command(
+            **TARGET, server_id=VALID_SERVER_ID, command='date', wait=path == 'shell'
+        )
+    elif path == 'status_wait':
+        if state == 'completed':
+            grant = {
+                **row,
+                'work_session': ACTIVE,
+                'sudo_grant_status': 'pending_approval',
+                'held': {'approval_request': REQUEST, 'expires_at': ago(-600)},
+            }
+            mock_http_client.get.side_effect = [grant, row]
+        elif state != 'awaiting_approval':
+            mock_http_client.get.side_effect = [HELD, row]
+        response = await check_command_status(
+            **TARGET, command_id=COMMAND, wait_since=ago(10)
+        )
+    else:
+        response = await check_command_status(**TARGET, command_id=COMMAND)
+
+    assert mock_http_client.post.await_count == int(
+        polling or path in ('detached', 'fleet', 'fleet_list')
     )
-    assert result['work_session_status'] == status
-    assert ('Resume' if status == 'paused' else 'Stop polling') in result['next_action']
-    assert 'next_tool_call' not in result
+    if session == 'active':
+        assert response.get('work_session_status') in (None, 'active')
+        assert 'The Work Session is paused.' not in str(response)
+        if state == 'completed' and not path.startswith('fleet') and path != 'history':
+            assert (
+                're-submit the whole command' in response['sudo_denial']['next_action']
+            )
+        if state == 'awaiting_approval' and path != 'history':
+            follow(response, 'check_command_status', command_id=COMMAND)
+        if polling and state in ('queued', 'running'):
+            assert mock_http_client.get.await_count == 2
+        return
+
+    assert response['work_session_status'] == session
+    assert mock_http_client.get.await_count == int(
+        polling or path in ('status', 'status_wait', 'history')
+    ) + int(path == 'status_wait' and state != 'awaiting_approval')
+    assert 'next_tool_call' not in str(response)
+    assert 'execute_file_suggestion' not in response
+    assert 'hint' not in response
+    action = 'resume' if session == 'paused' else 'stop polling'
+    assert action in response['next_action'].lower()
+    if state == 'completed' and not path.startswith('fleet'):
+        denial = response['sudo_denial']
+        assert action in denial['next_action'].lower()
+        assert action in denial['message'].lower()
+        assert action in response['sudo_hint'].lower()
+    for instruction in (
+        're-submit',
+        'rerun',
+        'run again',
+        'then retry',
+        'runs automatically',
+        'use execute_file next time',
+    ):
+        assert instruction not in str(response).lower()
+
+
+@pytest.mark.parametrize('session', ['paused', 'expired'])
+async def test_session_overrides_sudo_wait(clock, mock_http_client, session):
+    row = {
+        'id': COMMAND,
+        'status': 'failed',
+        'handled_at': ago(60),
+        'result': 'Alpacon denied this sudo command (SUDO_APPROVAL_REQUIRED).',
+        'held': {'approval_request': REQUEST, 'expires_at': ago(-600)},
+        'sudo_grant_status': 'pending_approval',
+        'work_session_paused': True,
+        'work_session_id': SESSION,
+    }
+    mock_http_client.get.side_effect = [row, {'id': SESSION, 'status': session}]
+    response = await check_command_status(
+        **TARGET, command_id=COMMAND, wait_since=ago(10)
+    )
+    denial = response['sudo_denial']
+    assert denial['held']['approval_request'] == REQUEST
+    assert 'next_tool_call' not in denial
+    assert 're-submit' not in str(response)
+    assert denial['wait_hint'] == denial['next_action']
+    assert ('Resume' if session == 'paused' else 'Stop polling') in denial['wait_hint']
+
+
+@pytest.mark.parametrize('state', ['failed', 'rejected'])
+async def test_paused_script_has_no_retry_hints(mock_http_client, state):
+    row = {
+        'id': COMMAND,
+        'status': state,
+        'handled_at': ago(10),
+        'work_session': {'status': 'paused'},
+    }
+    if state == 'rejected':
+        row.update(
+            next_step={'hint': 'Run the script as a file.'},
+            decision_receipt={
+                'decision': 'denied',
+                'next_step': {'hint': 'Run the script as a file.'},
+            },
+            rejection_cause='use_file_execution',
+            result='Run the script as a file instead.',
+        )
+    else:
+        row.update(error_phase='file_read', result='Output from the host')
+    mock_http_client.post.return_value = {'id': COMMAND}
+    mock_http_client.get.return_value = row
+    response = await execute_command(
+        **TARGET, server_id=VALID_SERVER_ID, command='bash /tmp/check.sh'
+    )
+    assert 'resume' in response['next_action'].lower()
+    assert 'Run the script' not in str(response)
+    assert not {'script_hint', 'error_phase_hint', 'rejection_hint'} & response.keys()
+    if state == 'failed':
+        assert response['data']['result'] == 'Output from the host'
+    else:
+        assert response['details']['decision_receipt'] == {'decision': 'denied'}
+
+
+async def test_ended_session_keeps_termination_reason(mock_http_client):
+    mock_http_client.get.return_value = {
+        'id': COMMAND,
+        'status': 'failed',
+        'error_phase': 'terminated',
+        'denial_code': 'agent_blocked',
+        'result': 'Partial output',
+        'work_session': {'status': 'revoked'},
+    }
+    response = await check_command_status(**TARGET, command_id=COMMAND)
+    assert 'Stop polling' in response['next_action']
+    assert 'agent was blocked' in response['message']
+    assert response['details']['result'] == 'Partial output'
+
+
+async def test_paused_file_keeps_copy_warning(mock_http_client, monkeypatch):
+    async def uploaded(**kwargs):
+        return None
+
+    monkeypatch.setattr('tools.command_tools._write_file_to_host', uploaded)
+    mock_http_client.post.return_value = {'id': COMMAND}
+    mock_http_client.get.return_value = {
+        'id': COMMAND,
+        'status': 'rejected',
+        'denial_code': 'command_secret_exposed',
+        'rejection_cause': 'risk_denied',
+        'result': 'Remove the secret and run the command again.',
+        'work_session': {'status': 'paused'},
+    }
+    response = await execute_file(
+        **TARGET,
+        server_id=VALID_SERVER_ID,
+        path='/tmp/check.sh',
+        content='date',
+        write_file=True,
+    )
+    assert 'resume' in response['next_action'].lower()
+    assert 'still at /tmp/check.sh' in response['next_action']
+    assert 'overwrite=true' not in str(response)
+    assert 'run the command again' not in str(response)
+    assert response['details']['denial_code'] == 'command_secret_exposed'
 
 
 @pytest.mark.parametrize('status', [429, 503])

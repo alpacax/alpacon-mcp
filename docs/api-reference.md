@@ -35,7 +35,7 @@ When a response offers `next_tool_call`, call its `tool` with the supplied `argu
 | --- | --- |
 | `work_session_get` | Admission changes. Only `data.status: "active"` permits work. An approved session may still have to start. |
 | `work_session_get` with `change_request_id` | That modification or extension leaves the pending fields, even if another takes its place. Follow the one-time `get_approval_request` call for the original decision and verify the session fields. Clearance alone does not mean approval. |
-| `check_command_status` | The command leaves `awaiting_approval` or its held sudo grant resolves. Keep the same command ID for execution progress. A finished sudo denial has separate rerun rules below. |
+| `check_command_status` | The command leaves `awaiting_approval` or its held sudo grant resolves. Keep the same command ID for execution progress. Wait for Resume if the session is paused and stop if it ended, even after sudo approval. |
 | `get_approval_request` | The request leaves `pending`. Read `data.status` and verify the resource after approval. |
 
 Copy the `wait_since` string unchanged. It starts a read of up to 45 seconds, checking about every three seconds for the first two minutes from `wait_since` and every ten seconds after that. Each read counts against the caller's rate limit. Concurrent waits on the same service token share that budget. Omit `wait_since` for an immediate read. A write starts the clock locally when it returns. A read can start from the request's `added_at`. For commands the clock starts when the hold is first seen. Future or unreadable values start now. `waited_seconds` counts the elapsed time across calls. Repeat quietly while the answer offers another wait. A temporary read error can also carry the same call. Honor the delay in `next_action` before repeating it. If the delay would reach the 15-minute reminder, the agent stops checking and reports the delay. Follow any sign-in or intervention instructions.
@@ -502,7 +502,13 @@ result in `partial_result`. A sign-in that another request of the call needs, su
 server's submission with `parallel: false`, still replaces the result. A call that sent nothing,
 such as `check_command_status`, asks for MFA or the sign-in as before.
 A paused result also carries `work_session_paused_at` when the server supplies `paused_at`.
-Cancelled commands keep their cancellation guidance and any available pause metadata.
+For every command, the current Work Session takes precedence over retry advice,
+including `sudo_denial` after authorization. Wait for a person to select Resume on
+a paused session and stop when the session ends. In both cases, results omit
+conflicting hints and suggestions, including `next_step` on the row and its decision receipt.
+A refused command can omit the server's retry text in `result` when it carries
+a refusal code or cause. Command output and approver notes remain available.
+Cancelled commands keep their cancellation message and any available pause metadata.
 If a true trigger's current status cannot be verified, its desktop alert says the session
 was paused and asks the person to check its current status, without claiming it is still paused.
 Session reads are reused only within one batch or history call, never across calls.

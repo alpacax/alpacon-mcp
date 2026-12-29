@@ -7,7 +7,8 @@ _WAIT = """Surface a human request once. Follow `next_tool_call` now unless `nex
 Repeat quietly with the same `wait_since` while offered. Never resubmit accepted work. At 15 minutes,
 tell the user once what is waiting, for whom and where. Stop checking and say you
 can resume when they tell you after approval. On refusal, cancellation or expiry,
-stop and report the reason."""
+stop and report the reason. The Work Session takes priority even after sudo approval.
+Wait for Resume if paused and stop if the session ended."""
 
 
 @mcp.prompt()

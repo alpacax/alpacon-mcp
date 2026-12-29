@@ -333,7 +333,7 @@ def _echo(server_id: str, command: str, shell: str) -> dict[str, str]:
 
 
 async def _settled_response(
-    result: _CommandRecord,
+    result: dict[str, JsonValue],
     *,
     command_id: str,
     region: str,
@@ -669,22 +669,18 @@ async def _poll_command_result(
             ) is not None:
                 return settled
 
-            if result.get('work_session_paused') is True or (
-                isinstance(pause_code := result.get('denial_code'), str)
-                and pause_code in PAUSE_DENIAL_CODES
-            ):
-                paused = success_response(
-                    data=result,
-                    command_id=command_id,
-                    region=region,
-                    workspace=workspace,
-                    **echo,
-                )
-                await _attach_work_session_pause(
-                    paused, result, region=region, workspace=workspace, token=token
-                )
-                if 'next_action' in paused:
-                    return paused
+            progress = success_response(
+                data=result,
+                command_id=command_id,
+                region=region,
+                workspace=workspace,
+                **echo,
+            )
+            await _attach_work_session_pause(
+                progress, result, region=region, workspace=workspace, token=token
+            )
+            if 'next_action' in progress:
+                return progress
 
             # Still advancing—reset deadline (within hard cap) so a slow AI
             # verification or delayed delivery does not time out a command
@@ -796,6 +792,5 @@ async def _command_status_response(
         region=region,
         workspace=workspace,
         token=token,
-        checking_progress=True,
     )
     return response

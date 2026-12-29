@@ -24,6 +24,8 @@ An approval request names only the servers you can reach: its `work_session`, `m
 
 ## Sudo
 
+Check the command's Work Session first, even after sudo approval. If paused, wait for a person to select Resume. If it ended, stop.
+
 Do not prefix a command with `sudo` unless it needs root and the Work Session has the `sudo` scope. A sudo the session does not cover is refused inside the command, and the command result can still have `status="success"`. Read these fields on every command result, successful or not:
 
 - `sudo_denial`: a person can resolve it. It carries a `category` and a `next_action` like a `pending_approval` result, but the command result's own `status` does not change. The sudo did not run; follow `next_action`, which says when to rerun the command, since a person may also reject it. A rerun runs the whole line again, not only the sudo part. This is the opposite of a held command.

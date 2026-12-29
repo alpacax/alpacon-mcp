@@ -2,12 +2,13 @@
 
 from collections.abc import MutableMapping
 
-from tools.command.submission import _COMMAND_IN_PROGRESS, _CommandRecord
+from tools.command.submission import _COMMAND_IN_PROGRESS
 from utils import approval_wait, mfa_step_up, request_signal
 from utils.common import (
     PAUSE_DENIAL_CODES,
     WORK_SESSION_ENDED_STATUSES,
     WORK_SESSION_PAUSED_NEXT_ACTION,
+    terminated_by_agent_block,
 )
 from utils.decorators import sign_in_due, validate_path_identifier
 from utils.error_handler import MfaStepUpRequired, UpstreamAuthError
@@ -99,11 +100,7 @@ def _work_session_status(session: JsonValue) -> str | None:
         in (
             'paused',
             'active',
-            'completed',
-            'revoked',
-            'expired',
-            'rejected',
-            'cancelled',
+            *WORK_SESSION_ENDED_STATUSES,
             'pending',
             'approved',
         )
@@ -111,32 +108,100 @@ def _work_session_status(session: JsonValue) -> str | None:
     )
 
 
+def _session_blocks_command(status: object) -> bool:
+    return status == 'paused' or status in WORK_SESSION_ENDED_STATUSES
+
+
+def _prioritize_session(
+    response: MutableMapping[str, JsonValue],
+    row: MutableMapping[str, JsonValue],
+    status: str,
+) -> None:
+    """A sudo grant cannot override a pause or reopen an ended session."""
+    paused = status == 'paused'
+    action = (
+        'The Work Session is paused. Wait for a person to select Resume in the Alpacon web console.'
+        if paused
+        else f'The Work Session is {status}. Stop polling and tell the user.'
+    )
+    # The response can be the row itself or contain it under data or details.
+    for key in (
+        'hint',
+        'next_step',
+        'file_execution_suggestion',
+        'script_body_suggestion',
+    ):
+        row.pop(key, None)
+    if isinstance(receipt := row.get('decision_receipt'), dict):
+        receipt.pop('next_step', None)
+    if (
+        row.get('status') in ('denied', 'rejected')
+        and not terminated_by_agent_block(row)
+        and (row.get('rejection_cause') or row.get('denial_code'))
+    ):
+        # A refused command never ran. Its result can instruct a resubmission.
+        row.pop('result', None)
+    for key in (
+        'hint',
+        'execute_file_suggestion',
+        'script_body_suggestion',
+        'error_phase_hint',
+        'rejection_hint',
+        'purpose_guidance',
+        'answerable_by_agent',
+    ):
+        response.pop(key, None)
+    if 'sudo_hint' in response:
+        response['sudo_hint'] = action
+    if isinstance(denial := response.get('sudo_denial'), dict):
+        for key in ('message', 'next_action', 'wait_hint'):
+            if key in denial:
+                denial[key] = action
+
+    cancelled = row.get('status') == 'cancelled'
+    if not cancelled and not terminated_by_agent_block(row):
+        response['message'] = action
+    response['next_action'] = WORK_SESSION_PAUSED_NEXT_ACTION if paused else action
+    if not paused:
+        response.pop('requires_human_approval', None)
+        if response.get('status') == 'pending_approval':
+            response['status'] = 'success'
+            response['data'] = dict(row)
+            response.pop('category', None)
+        return
+    if cancelled:
+        return
+    response['requires_human_approval'] = True
+    if (
+        row.get('status') == 'awaiting_approval'
+        or row.get('status') in _COMMAND_IN_PROGRESS
+    ):
+        response['message'] = (
+            'The Work Session is paused. Any pending command approval can still be '
+            'decided. Approval recorded while paused does not release the command. '
+            'Command delivery waits for both approval and Resume.'
+        )
+        response['next_action'] = WORK_SESSION_PAUSED_NEXT_ACTION + (
+            ' Any pending command approval must also be decided. Resume does not '
+            'approve a held command or replay a refused command.'
+        )
+
+
 async def _attach_work_session_pause(
     response: MutableMapping[str, JsonValue],
-    result: _CommandRecord,
+    result: MutableMapping[str, JsonValue],
     *,
     region: str,
     workspace: str,
     token: str | None,
     sessions: dict[str, JsonValue] | None = None,
-    checking_progress: bool = False,
 ) -> None:
     """Keep pause history separate from the visible current Work Session state."""
     marked = result.get('work_session_paused') is True
     code = result.get('denial_code')
     pause_code = code if isinstance(code, str) and code in PAUSE_DENIAL_CODES else None
     visible = _work_session_status(result.get('work_session'))
-    blocked = visible == 'paused' or visible in WORK_SESSION_ENDED_STATUSES
-    if not (
-        marked
-        or pause_code
-        or (blocked and result.get('status') == 'awaiting_approval')
-        or (
-            blocked
-            and checking_progress
-            and result.get('status') in _COMMAND_IN_PROGRESS
-        )
-    ):
+    if not (marked or pause_code or _session_blocks_command(visible)):
         return
     if marked:
         response['work_session_paused'] = True
@@ -147,7 +212,7 @@ async def _attach_work_session_pause(
     if isinstance(session, dict):
         session_id = session.get('id') or session_id
     unread: str | None = None
-    if _work_session_status(session) is None:
+    if visible is None:
         session, unread = await _guidance_session(
             session_id,
             region=region,
@@ -162,53 +227,23 @@ async def _attach_work_session_pause(
     if status == 'paused' and isinstance(session, dict):
         if isinstance(paused_at := session.get('paused_at'), str):
             response['work_session_paused_at'] = paused_at
-    if result.get('status') == 'cancelled':
+    if status is not None and _session_blocks_command(status):
+        _prioritize_session(response, result, status)
+    elif result.get('status') == 'cancelled':
         _lead_next_action(response, unread)
-        return
-    if status != 'paused':
-        if status in WORK_SESSION_ENDED_STATUSES:
-            response['message'] = f'The Work Session is {status}; it cannot resume.'
-            response['next_action'] = (
-                'The Work Session has ended. Stop polling and tell the user; '
-                'do not resubmit a command against this session.'
-            )
-            response.pop('requires_human_approval', None)
-            if response.get('status') == 'pending_approval':
-                response['status'] = 'success'
-                response['data'] = dict(result)
-                response.pop('category', None)
-        elif status is None:
-            response['next_action'] = approval_wait.follow_up_delay(
-                session, awaiting_approval=result.get('status') == 'awaiting_approval'
-            ) or (
-                'This command records a past Work Session pause. Check work_session_get '
-                'for its current status before proceeding; continue only if active, '
-                'wait for a person if paused, and stop if completed, revoked or expired.'
-            )
-            _lead_next_action(response, unread)
-            if result.get('status') == 'awaiting_approval':
-                response['message'] = (
-                    'The current Work Session status could not be verified. Any '
-                    'pending command approval or confirmation may still be decided; '
-                    'if the session is paused, that decision is recorded but '
-                    'delivery also waits for Resume.'
-                )
-        return
-    response['requires_human_approval'] = True
-    response['next_action'] = WORK_SESSION_PAUSED_NEXT_ACTION
-    if response.get('status') == 'error':
-        if isinstance(message := response.get('message'), str):
-            response['message'] = message + ' The Work Session is paused.'
-    elif (
-        result.get('status') == 'awaiting_approval'
-        or result.get('status') in _COMMAND_IN_PROGRESS
-    ):
-        response['message'] = (
-            'The Work Session is paused. Any pending command approval can still be '
-            'decided. Approval recorded while paused does not release the command; '
-            'delivery waits for both approval and Resume.'
+    elif status is None:
+        response['next_action'] = approval_wait.follow_up_delay(
+            session, awaiting_approval=result.get('status') == 'awaiting_approval'
+        ) or (
+            'This command records a past Work Session pause. Check work_session_get '
+            'for its current status before proceeding; continue only if active, '
+            'wait for a person if paused, and stop if completed, revoked or expired.'
         )
-        response['next_action'] = WORK_SESSION_PAUSED_NEXT_ACTION + (
-            ' Any pending command approval must also be decided. Resume does not '
-            'approve a held command or replay a refused command.'
-        )
+        _lead_next_action(response, unread)
+        if result.get('status') == 'awaiting_approval':
+            response['message'] = (
+                'The current Work Session status could not be verified. Any '
+                'pending command approval or confirmation may still be decided; '
+                'if the session is paused, that decision is recorded but '
+                'delivery also waits for Resume.'
+            )
