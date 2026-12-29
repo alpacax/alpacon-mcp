@@ -4,9 +4,12 @@
 
 import json
 import logging
+import os
+import sys
 
 import pytest
 
+from utils.setup_wizard import save_config
 from utils.token_manager import TokenManager
 
 
@@ -90,6 +93,44 @@ class TestUnusableFileIsNotOverwritten:
 
         assert result['status'] == 'error'
         assert path.read_text() == '{oops'
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX file modes')
+class TestTokenFileMode:
+    """A new token file is owner-only from its creation, not after a later chmod."""
+
+    @pytest.fixture(params=['wizard', 'manager'])
+    def save(self, request, tmp_path):
+        path = tmp_path / 'token.json'
+        if request.param == 'wizard':
+            return lambda: save_config({'ap1': {'production': 't'}}, path)
+        manager = TokenManager(config_file=str(path))
+        return lambda: manager.set_token('ap1', 'production', 't')
+
+    def test_a_new_file_is_created_owner_only(self, save, tmp_path, monkeypatch):
+        def refuse(*args, **kwargs):
+            raise AssertionError('the mode must be set when the file is created')
+
+        monkeypatch.setattr(os, 'chmod', refuse)
+        monkeypatch.setattr(os, 'fchmod', refuse)
+        previous = os.umask(0)
+        try:
+            save()
+        finally:
+            os.umask(previous)
+
+        path = tmp_path / 'token.json'
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert json.loads(path.read_text()) == {'ap1': {'production': 't'}}
+
+    def test_an_existing_file_keeps_its_mode(self, save, tmp_path):
+        path = tmp_path / 'token.json'
+        path.write_text('{}')
+        path.chmod(0o640)
+
+        save()
+
+        assert path.stat().st_mode & 0o777 == 0o640
 
 
 class TestGetTokenForms:

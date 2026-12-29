@@ -2,6 +2,7 @@
 
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TypedDict
 
@@ -49,6 +50,13 @@ def read_token_file(path: Path) -> dict[str, JsonValue]:
             f'{path} must hold a JSON object of regions, found {type(tokens).__name__}'
         )
     return tokens
+
+
+def write_token_file(tokens: Mapping[str, JsonValue], path: Path) -> None:
+    """Write the tokens, creating a new file owner-only from the start; an existing file
+    keeps its mode. Windows ignores the mode, and the folder's ACL applies there."""
+    with open(path, 'w', opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
+        json.dump(tokens, f, indent=2)
 
 
 def entry_with_token(entry: JsonValue, token: str) -> JsonValue:
@@ -125,8 +133,7 @@ class TokenManager:
         """Write the tokens to file_path."""
         # Ensure directory exists
         file_path.parent.mkdir(exist_ok=True)
-        with open(file_path, 'w') as f:
-            json.dump(tokens, f, indent=2)
+        write_token_file(tokens, file_path)
 
     def _save_tokens(self) -> None:
         """Persist the tokens to the config file."""

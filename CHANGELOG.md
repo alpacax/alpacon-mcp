@@ -48,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `execute_command`, `execute_file`, `state_command_purpose` and `check_command_status` now report a refused command (status `rejected`, `denied` or `cancelled`) as `status: "error"` even when its row carries `handled_at`, which the server sets when it rejects a command (#539). Before, such a row came back as `status: "success"` with the row in `data`, so a client could read a rejected command as a finished one; it now finds the row in `details`, with any `rejection_hint`. A refusal over environment variables (`command_dangerous_env`, `command_invalid_env`) still has no `details`: its `message` and `denial_code` say why.
 - `alpacon-mcp setup` and `add` no longer replace a `token.json` they cannot read. Invalid JSON, or a top-level value that is not an object, now stops the command with the cause and how to fix it, and the file stays unchanged. `list` reports the same cause.
 - Replacing a workspace's token with `alpacon-mcp setup` or `add` keeps the entry's pinned `url` and any other field. It used to reduce the entry to the token alone.
+- `alpacon-mcp setup` and `add` create a new token file readable by its owner only on macOS and Linux. An existing file keeps its mode; `docs/installation.md` has the `chmod` commands for it.
 
 ## [1.30.2] - 2026-12-08
 

@@ -14,6 +14,7 @@ from .token_manager import (
     TokenManager,
     entry_with_token,
     read_token_file,
+    write_token_file,
 )
 from .types import JsonValue
 
@@ -72,8 +73,7 @@ def _load_config_to_list(config_path: Path) -> dict[str, dict[str, JsonValue]]:
 
 
 def save_config(config: dict[str, dict[str, JsonValue]], config_path: Path) -> None:
-    with open(config_path, 'w') as f:
-        json.dump(config, f, indent=2)
+    write_token_file(config, config_path)
 
 
 def test_connection(region: str, workspace: str, token: str) -> bool:

@@ -355,6 +355,8 @@ docker-compose up -d
 
 ### File permissions
 
+`alpacon-mcp setup` and `add` create a new `token.json` readable by its owner only (mode 600) on macOS and Linux. They keep the mode of a file that already exists, so set it yourself for a file you wrote by hand or created with an earlier version. On Windows, access follows the permissions of the folder that holds the file.
+
 ```bash
 # Secure configuration directory
 chmod 700 config/
