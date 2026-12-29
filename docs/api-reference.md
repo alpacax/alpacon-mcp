@@ -513,7 +513,10 @@ previous command for up to 60 seconds, or `timeout` if shorter, and stop once it
 finishes, ends without running, or waits for its purpose or a person's approval.
 `previous_command` holds its `command_id`, its `status`, `finished`, and
 `exit_code` once it has finished; only `command_id` is present when it could not
-be read. `next_action` says what to do in that state. With `wait: false`, and in an
+be read. A command that was denied, rejected or cancelled never ran, so its
+`finished` is `false`. `next_action` says what to do in that state: when the
+previous step failed or never ran, it is to tell the user, not to send the next
+step. With `wait: false`, and in an
 `execute_command_multi_server` entry, the held result returns at once with only
 `command_id`; a batch counts the entry in `failed_count`, since the command was
 not accepted. The tool never resends the command: decide what to send next.

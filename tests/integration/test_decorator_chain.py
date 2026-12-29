@@ -1215,6 +1215,61 @@ class TestPlanStepWait:
         assert len(_one_submission(requests)) == 1
         assert fake_clock.sleeps == []
 
+    @pytest.mark.parametrize('status', ['denied', 'rejected', 'cancelled'])
+    async def test_a_refused_previous_step_never_reads_as_finished(
+        self, status: str, patched_http_client, mock_token_for_integration, fake_clock
+    ) -> None:
+        refused = {
+            'id': _PREDECESSOR,
+            'status': status,
+            'handled_at': '2026-12-14T10:00:02Z',
+            'success': False,
+            'exit_code': 1,
+        }
+        patched_http_client.set_handler(
+            _plan_step_server([httpx.Response(200, json=refused)], [])
+        )
+
+        body = _held(await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS))
+
+        assert body['previous_command'] == {
+            'command_id': _PREDECESSOR,
+            'status': status,
+            'finished': False,
+        }
+        assert f'ended as {status} without running' in str(body['message'])
+        assert 'did not run' in str(body['next_action'])
+
+    @pytest.mark.parametrize(
+        ('success', 'exit_code', 'tells_user'),
+        [(False, 2, True), (False, None, True), (True, 0, False)],
+    )
+    async def test_the_next_action_follows_the_previous_steps_result(
+        self,
+        success: bool,
+        exit_code: int | None,
+        tells_user: bool,
+        patched_http_client,
+        mock_token_for_integration,
+        fake_clock,
+    ) -> None:
+        finished = {
+            'id': _PREDECESSOR,
+            'status': 'success' if success else 'failed',
+            'handled_at': '2026-12-14T10:00:02Z',
+            'success': success,
+            'exit_code': exit_code,
+        }
+        patched_http_client.set_handler(
+            _plan_step_server([httpx.Response(200, json=finished)], [])
+        )
+
+        body = _held(await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS))
+
+        next_action = str(body['next_action'])
+        assert ('Tell the user' in next_action) is tells_user
+        assert ('do not send this command again' in next_action) is tells_user
+
     @pytest.mark.parametrize(
         ('status', 'next_action'),
         [

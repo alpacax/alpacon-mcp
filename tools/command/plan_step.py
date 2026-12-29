@@ -23,6 +23,10 @@ _PLAN_STEP_FINISHED_NEXT_ACTION = (
     'The previous step has finished. Send this command again only if it is '
     'still the step to run.'
 )
+_PLAN_STEP_FAILED_NEXT_ACTION = (
+    'The previous step has finished but failed, so this one cannot follow it. '
+    'Tell the user, and do not send this command again unless the user asks.'
+)
 _PLAN_STEP_ENDED_NEXT_ACTION = (
     'The previous step did not run, so this one cannot follow it. Tell the '
     'user, and do not send this command again unless the user asks.'
@@ -100,21 +104,27 @@ async def _await_previous_step(
         state = 'That command could not be read.'
     else:
         status = row.get('status')
-        finished = row.get('handled_at') is not None
+        # The server also sets handled_at when it refuses a command.
+        refused = isinstance(status, str) and status in _COMMAND_REFUSED
+        finished = row.get('handled_at') is not None and not refused
         if isinstance(status, str):
             previous['status'] = status
         previous['finished'] = finished
         exit_code = row.get('exit_code')
-        if finished:
-            next_action = _PLAN_STEP_FINISHED_NEXT_ACTION
+        if refused:
+            next_action = _PLAN_STEP_ENDED_NEXT_ACTION
+            state = f'That command ended as {status} without running.'
+        elif finished:
+            next_action = (
+                _PLAN_STEP_FAILED_NEXT_ACTION
+                if row.get('success') is False
+                else _PLAN_STEP_FINISHED_NEXT_ACTION
+            )
             if isinstance(exit_code, int) and not isinstance(exit_code, bool):
                 previous['exit_code'] = exit_code
                 state = f'That command has since finished with exit code {exit_code}.'
             else:
                 state = 'That command has since finished.'
-        elif isinstance(status, str) and status in _COMMAND_REFUSED:
-            next_action = _PLAN_STEP_ENDED_NEXT_ACTION
-            state = f'That command ended as {status} without running.'
         elif isinstance(status, str) and status in _PLAN_STEP_PARKED:
             state, next_action = _PLAN_STEP_PARKED[status]
         else:
