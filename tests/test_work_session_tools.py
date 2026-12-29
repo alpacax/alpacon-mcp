@@ -64,7 +64,9 @@ class TestWorkSessionCreate:
             'If you need more servers, use work_session_update with '
             f'session_id="{SESSION_ID}" and every server the session keeps (the '
             'list replaces the current one) to widen this session instead of '
-            'creating another one.'
+            'creating another one. If you need sudo later, update this session '
+            'with every scope you want to keep plus "sudo". Name known commands in '
+            'sudo_commands once active. Wait for any required approval.'
         )
 
     @pytest.mark.asyncio
@@ -1546,6 +1548,27 @@ class TestWorkSessionAnalyze:
         assert 'terminal state' in result['message']
 
 
+@pytest.mark.asyncio
+async def test_create_help_explains_when_to_request_sudo():
+    create = next(t for t in await mcp.list_tools() if t.name == 'work_session_create')
+    scopes = create.input_schema['properties']['scopes']['description']
+
+    assert 'open the session with scopes=["command","sudo"]' in scopes
+    assert 'scopes=["command"]' in scopes
+    assert create.description is not None
+    for text in (create.description, scopes):
+        assert 'editing its own files or restarting its own user service' in text
+        assert text.index(
+            'changes system files, packages or system services'
+        ) < text.index('sudo_commands')
+        assert (
+            text.index('sudo_commands')
+            < text.index('a second time')
+            < text.index('scopes=["command"]')
+        )
+    assert 'add it to this session with work_session_update' in create.description
+
+
 class TestDescriptionIsNotAnExecutionChannel:
     """Agents have pasted the commands they meant to run into `description`;
     the schema has to say outright that nothing there is executed.
@@ -1629,7 +1652,10 @@ class TestWorkSessionParameterDescriptions:
             '"sudo" (privilege elevation)',
         ):
             assert meaning in field['description']
-        assert 'Request "sudo" only when' in field['description']
+        if tool_name == 'work_session_update':
+            assert 'For system changes or protected reads' in field['description']
+        else:
+            assert 'protected files or logs' in field['description']
         for phrase in (
             '(execute_command, execute_file)',
             '(file transfers)',

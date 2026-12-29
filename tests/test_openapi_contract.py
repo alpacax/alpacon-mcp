@@ -326,7 +326,7 @@ KNOWN_MISMATCHES: dict[Mismatch, tuple[set[str], str]] = {
         'body',
         'sudo_policies',
     ): (
-        {'full'},
+        {'full', 'extra-1'},
         (
             'OpenAPI documents the pending-session update body; only the modification '
             'body of an approved or active session accepts sudo_policies.'
@@ -454,7 +454,11 @@ TOOL_VALUES: dict[str, dict[str, object]] = {
     'work_session_create': {'scopes': ['command']},
     'work_session_preview_update': {'scopes': ['command', 'sudo']},
     'work_session_timeline': {'include_records': None},
-    'work_session_update': {'scopes': ['command', 'sudo']},
+    'work_session_update': {
+        'scopes': ['command', 'sudo'],
+        'sudo_commands': None,
+        'sudo_reason': None,
+    },
 }
 EXTRA_VARIANTS: dict[str, list[dict[str, object]]] = {
     'bulk_server_acl': [
@@ -479,6 +483,13 @@ EXTRA_VARIANTS: dict[str, list[dict[str, object]]] = {
     'update_api_token': [{'expires_at': None, 'clear_expires_at': True}],
     'webftp_check_status': [{'transfer_type': 'upload'}],
     'webftp_download_file': [{'resource_type': 'folder'}],
+    'work_session_update': [
+        {
+            'sudo_policies': None,
+            'sudo_commands': ['systemctl restart nginx'],
+            'sudo_reason': 'Reload configuration',
+        }
+    ],
 }
 
 
@@ -582,6 +593,13 @@ def canned_response(tool, method, path, params) -> JsonValue:
         return {'devices': ['sda']}
     if tool.startswith('work_session_') and method != 'GET':
         return cast(JsonValue, work_session_body())
+    if tool == 'work_session_update' and method == 'GET':
+        return {
+            'id': VALID_SERVER_ID,
+            'status': 'active',
+            'scopes': ['command'],
+            'sudo_policies': [],
+        }
     if tool == 'work_session_get':
         return cast(JsonValue, work_session_body())
     if path.startswith('/api/events/commands/'):

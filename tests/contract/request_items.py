@@ -52,6 +52,7 @@ class SudoPolicy(TypedDict):
         list[Annotated[str, Field(min_length=1, max_length=512)]], Field(min_length=1)
     ]
     session_authorized: NotRequired[bool]
+    allow_bypass_mfa: NotRequired[bool]
     reason: NotRequired[Annotated[str, Field(max_length=1024)]]
     valid_until: NotRequired[AwareDatetime | None]
     users: NotRequired[list[UUID]]

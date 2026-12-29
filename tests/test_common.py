@@ -299,8 +299,9 @@ class TestSudoDenialNextActions:
         # silently pointing at it still passes a non-emptiness check.
         text = _NEXT_ACTION_BY_CATEGORY['SUDO_POLICY_MFA_REQUIRED']
         assert 'session-authorized sudo policy' in text
-        assert 'session_authorized' in text
-        assert 'Alpacon web console' in text
+        assert 'work_session_update' in text
+        assert 'sudo_commands' in text
+        assert 'approve in the web console' in text
 
     def test_intent_deviation_states_both_paths(self):
         text = _NEXT_ACTION_BY_CATEGORY['SUDO_INTENT_DEVIATION']
