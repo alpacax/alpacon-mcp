@@ -6,7 +6,7 @@ from server import mcp
 _WAIT = """Surface a human request once. Follow `next_tool_call` now unless `next_action` gives a delay.
 Repeat quietly with the same `wait_since` while offered. Never resubmit accepted work. At 15 minutes,
 tell the user once what is waiting, for whom and where. Stop checking and say you
-can resume when they tell you after approval. On refusal, cancellation or expiry,
+can resume when they tell you it is ready. On refusal, cancellation or expiry,
 stop and report the reason. The Work Session takes priority even after sudo approval.
 Wait for Resume if paused and stop if the session ended."""
 
@@ -55,7 +55,7 @@ must belong to an approved Work Session.
      `revoked`, or `completed`, since those never become active.
    - `error` with a gate `code` (`work_session_required`, `work_session_scope_not_allowed`,
      `work_session_server_not_allowed`, `work_session_expired`, ...): read `next_action`,
-     narrow the scope or server set, and retry deliberately—never brute-force.
+     stop if the session ended and retry only a refused operation once permitted.
 
 3. Once the session is `active`, proceed to execution. Confirm with `work_session_get`
    and read the session state from `data.status` (the top-level `status` is just the
@@ -90,10 +90,10 @@ reviews commands and records every action here.
 
 3. Expect risk verdicts. Each action is scored. You cannot self-approve (an agent has no
    presence/MFA). A HIGH-risk command is held: the result is `pending_approval`, so surface
-   it once and follow the wait. The command runs automatically on approval. A `sudo` inside a command
+   it once and follow the wait. Delivery needs approval and an active session. A `sudo` inside a command
    does not wait: unless a Work Session sudo policy already covers it, the server denies it
    at once and the command finishes with the denial in its result. Surface a `sudo_denial`
-   to a human and follow its `next_action`, which says when to rerun the command. A `sudo_hint` with no `sudo_denial` is
+   to a human and follow its `next_action`, which says whether to rerun the command. A `sudo_hint` with no `sudo_denial` is
    a hard denial with no request behind it, so waiting on it never ends. When the
    `sudo_denial` says another sudo call was denied outright, `sudo_hint` names that call,
    and a rerun hits it again. So do not prefix commands with `sudo` by default—a

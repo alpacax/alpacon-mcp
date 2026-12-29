@@ -136,10 +136,11 @@ _HELD_STATUS_PATH_RE = re.compile(r'(/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+/?')
 _HELD_STATUS_PATH_MAX_LENGTH = 256
 
 _HELD_WAIT_HINT = (
-    '{deadline} Approval does not resume this command. Follow next_action. When calling '
+    '{deadline} Approval does not resume this command. When calling '
     'check_command_status with command_id {command_id}, read '
-    'data.sudo_grant_status: once it reads authorized, re-submit the whole '
-    'command; on rejected, stop; on expired, ask the user whether to re-submit '
+    'data.sudo_grant_status. Only if authorized, the Work Session still permits '
+    'execution and any deadline has not passed, re-submit the whole command. '
+    'On rejected, stop. On expired, ask the user whether to re-submit '
     'it for a new approval; on null or used, another submission of the line '
     'took the approval, so stop and ask the user. held turning null while it '
     'still reads pending_approval means the request was cancelled, so stop and '
@@ -360,6 +361,19 @@ def _attach_sudo_denial(
     others = dict.fromkeys(
         c for c in human if c not in _SUDO_APPROVAL_CODES and c != code
     )
+    if held and 'message' not in held and not hard and not others:
+        reason = (
+            'The command fell outside the Work Session’s stated purpose.'
+            if code == 'SUDO_INTENT_DEVIATION'
+            else 'The sudo invocation needed human approval.'
+        )
+        sudo_denial['message'] = (
+            f'{reason} The command finished with a sudo denial. Approval cannot restart it.'
+        )
+        sudo_denial['next_action'] = (
+            'Tell the user once. Use check_command_status for this command_id. '
+            'Do not resubmit while the grant is pending.'
+        )
     notes = [
         *([_HELD_HARD_NOTE.format(code=hard)] if hard else []),
         *(

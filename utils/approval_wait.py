@@ -128,7 +128,7 @@ def _retry_read(
     if seconds + (wait.retry_after or 0) >= _REPORT_AFTER:
         result['next_action'] = (
             f'Tell the user once that the decision for {", ".join(ids.values())} '
-            f'in {workspace} could not be verified. Stop checking. Check the Alpacon web console. '
+            f'in {workspace} could not be verified. Stop checking. The user can check the Alpacon web console. '
             'Say you can resume when they tell you it is ready. Do not resubmit.'
         )
     elif call := next_read(
@@ -364,7 +364,7 @@ def offer(
     if seconds >= _REPORT_AFTER:
         response['next_action'] = (
             f'After 15 minutes, tell the user once that {subject} in {workspace} is still waiting for {reviewer}. '
-            'Stop checking. Say “I can resume as soon as you tell me once it is ready.” '
+            'Stop checking. Say “I can resume when you tell me it is ready.” '
             'Do not resubmit.'
         )
         return

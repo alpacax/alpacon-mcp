@@ -52,8 +52,8 @@ DO_NOT_RESUBMIT = 'Do not resubmit the command'
 _ASSIGNEE_CONFIRMATION_MESSAGE = (
     "Command is waiting for the user's own confirmation. As this Work "
     "Session's assignee, the user must confirm it themselves in the Alpacon "
-    'web console. It then runs automatically. Tell the user once. '
-    f'Read the result with check_command_status. {DO_NOT_RESUBMIT}: a '
+    'web console. It then runs automatically. The check_command_status tool '
+    f'reports progress and the result. {DO_NOT_RESUBMIT}: a '
     'resubmission is held again and may double-execute the command.'
 )
 _ASSIGNEE_CONFIRMATION_NEXT_ACTION = (
@@ -535,8 +535,8 @@ def _settled_row_response(
                 response = pending_approval_response(
                     'Command is awaiting human approval. A human must '
                     'approve it out-of-band (Alpacon web console or Slack); '
-                    'it then runs automatically. Retrieve the '
-                    f'result with check_command_status. {DO_NOT_RESUBMIT}: a '
+                    'it then runs automatically. The check_command_status tool '
+                    f'reports progress and the result. {DO_NOT_RESUBMIT}: a '
                     'resubmission needs its own approval and may '
                     'double-execute the command.',
                     category='COMMAND_AWAITING_APPROVAL',

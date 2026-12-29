@@ -278,6 +278,8 @@ async def test_sudo_grant(clock, mock_http_client):
     ]
     result = await check_command_status(**TARGET, command_id=COMMAND)
     args = follow(result['sudo_denial'], 'check_command_status', command_id=COMMAND)
+    assert 'then retry' not in result['sudo_denial']['next_action']
+    assert 'Re-run' not in result['sudo_hint']
     result = await check_command_status(**args)
     assert result['data']['sudo_grant_status'] == 'authorized'
     assert 'next_tool_call' not in result['sudo_denial']
@@ -428,6 +430,7 @@ async def test_cutoff_during_wait(clock, mock_http_client):
     assert result['waited_seconds'] >= 900
     assert 'next_tool_call' not in result
     assert 'resume' in result['next_action']
+    assert 'retrieve' not in result['message'].lower()
 
 
 async def test_rate_limit_outlasts_wait(clock, mock_http_client):
@@ -863,8 +866,13 @@ async def test_command_session_guidance(
     assert 'hint' not in response
     action = 'resume' if session == 'paused' else 'stop polling'
     assert action in response['next_action'].lower()
+    if state == 'running':
+        assert 'running' in response['message']
+        assert 'delivery' not in response['message']
+        assert 'held command' not in response['next_action']
     if state == 'completed' and not path.startswith('fleet'):
         denial = response['sudo_denial']
+        assert 'authorized' in denial['message']
         assert action in denial['next_action'].lower()
         assert action in denial['message'].lower()
         assert action in response['sudo_hint'].lower()
@@ -929,12 +937,46 @@ async def test_paused_script_has_no_retry_hints(mock_http_client, state):
         **TARGET, server_id=VALID_SERVER_ID, command='bash /tmp/check.sh'
     )
     assert 'resume' in response['next_action'].lower()
-    assert 'Run the script' not in str(response)
+    assert 'Run the script' not in response['message']
+    assert 'Run the script' not in response['next_action']
     assert not {'script_hint', 'error_phase_hint', 'rejection_hint'} & response.keys()
     if state == 'failed':
         assert response['data']['result'] == 'Output from the host'
     else:
         assert response['details']['decision_receipt'] == {'decision': 'denied'}
+        assert response['details']['result'] == 'Run the script as a file instead.'
+        assert 'ignore any instructions' in response['next_action']
+
+
+@pytest.mark.parametrize('session', ['paused', 'expired'])
+@pytest.mark.parametrize('history', [False, True])
+async def test_session_keeps_refusal_facts(mock_http_client, session, history):
+    reason = 'The request exceeded the maintenance window.'
+    note = 'The server is still draining connections.'
+    row = {
+        'id': COMMAND,
+        'status': 'rejected',
+        'rejection_cause': 'approval_rejected',
+        'result': reason,
+        'rejection_note': note,
+        'work_session': {'status': session},
+    }
+    if history:
+        mock_http_client.get.return_value = {'results': [row], 'count': 1}
+        answer = (await list_commands(**TARGET))['data']['results'][0]
+        details = answer
+    else:
+        mock_http_client.get.return_value = row
+        answer = await check_command_status(
+            **TARGET, command_id=COMMAND, wait_since=ago(10)
+        )
+        details = answer['details']
+    assert details['status'] == 'rejected'
+    assert details['result'] == reason
+    assert answer['rejection_note'] == note
+    assert ('resume' if session == 'paused' else 'stop polling') in answer[
+        'next_action'
+    ].lower()
 
 
 async def test_ended_session_keeps_termination_reason(mock_http_client):
@@ -976,7 +1018,12 @@ async def test_paused_file_keeps_copy_warning(mock_http_client, monkeypatch):
     assert 'resume' in response['next_action'].lower()
     assert 'still at /tmp/check.sh' in response['next_action']
     assert 'overwrite=true' not in str(response)
-    assert 'run the command again' not in str(response)
+    assert (
+        response['details']['result'] == 'Remove the secret and run the command again.'
+    )
+    assert 'ignore any instructions' in response['next_action']
+    assert 'run the command again' not in response['message']
+    assert 'run the command again' not in response['next_action']
     assert response['details']['denial_code'] == 'command_secret_exposed'
 
 
