@@ -519,7 +519,8 @@ be read. A command that was denied, rejected or cancelled never ran, so its
 previous step failed or never ran, it is to tell the user, not to send the next
 step. A previous command that the session's assignee must confirm also carries
 `approval_lane: "assignee"`. A paused or ended session adds `work_session_status`
-and the other pause fields described above to the held result. When
+and the other pause fields described above to the held result, also when the
+previous command has finished or never ran. When
 `execute_file` already wrote the script with `write_file`, `next_action` says to
 leave out `write_file` and `overwrite` when sending it again. With `wait: false`
 on `execute_command`, and in an `execute_command_multi_server` entry, the held

@@ -112,8 +112,6 @@ async def _await_previous_step(
 
     async def halted(command: dict[str, JsonValue]) -> bool:
         pause.clear()
-        if command.get('status') in _COMMAND_REFUSED:
-            return False
         await _attach_work_session_pause(
             pause, command, region=region, workspace=workspace, token=token
         )
@@ -142,7 +140,8 @@ async def _await_previous_step(
         state, next_action = 'That command could not be read.', _PLAN_STEP_NEXT_ACTION
     else:
         state, next_action = _previous_step_state(row, previous, seconds)
-        if not previous['finished'] and 'next_action' in pause:
+        # A session that is active again has nothing left to report.
+        if pause and pause['work_session_status'] != 'active':
             state, next_action = _paused_state(held, pause, row, state, next_action)
     held['message'] = f'{_PLAN_STEP_HELD} {state} {_PLAN_STEP_DECIDE}'
     held['next_action'] = next_action
@@ -202,9 +201,18 @@ def _paused_state(
         for key, value in pause.items()
         if key not in ('message', 'next_action', 'denial_code')
     )
-    paused = pause.get('message') or 'That command records a Work Session pause.'
-    if pause['work_session_status'] in WORK_SESSION_ENDED_STATUSES:
-        return paused, pause['next_action']
-    if row.get('status') in _PLAN_STEP_PARKED:
+    session, status = pause['work_session_status'], row.get('status')
+    paused = pause.get('message') or (
+        'The Work Session is paused.'
+        if session == 'paused'
+        else 'That command records a Work Session pause.'
+    )
+    ended = session in WORK_SESSION_ENDED_STATUSES
+    settled = row.get('handled_at') is not None or status in _COMMAND_REFUSED
+    # None for a cancelled command, or a session neither paused nor ended.
+    guidance = pause.get('next_action')
+    if guidance is None or settled or (status in _PLAN_STEP_PARKED and not ended):
         paused = f'{state} {paused}'
-    return paused, f'{pause["next_action"]} {next_action}'
+    if guidance is None:
+        return paused, next_action
+    return paused, guidance if ended else f'{guidance} {next_action}'

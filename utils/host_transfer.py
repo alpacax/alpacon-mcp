@@ -202,7 +202,8 @@ async def await_command_settled(
         if not isinstance(command, dict):
             return None
         last = command
-        if command.get('handled_at') is not None or await halted(command):
+        # Asked for a finished command too, so its caller sees the last row.
+        if await halted(command) or command.get('handled_at') is not None:
             return command
         status = command.get('status')
         if isinstance(status, str) and status in _COMMAND_STOPPED:
