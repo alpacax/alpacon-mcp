@@ -596,3 +596,17 @@ async def test_update_transport(monkeypatch, mock_token_manager, case):
     else:
         assert 'did not record' not in result['next_action']
         assert COMMAND in result['next_action']
+
+
+@pytest.mark.parametrize('policies', [[], [{'commands': [LOGS]}]])
+async def test_update_rejects_adding_and_replacing_together(
+    mock_http_client, mock_token_manager, policies
+):
+    mock_http_client.get.return_value = ACTIVE
+    mock_http_client.patch.return_value = QUEUED
+    result = await work_session_update(**UPDATE, sudo_policies=policies)
+    assert result['status'] == 'error'
+    assert 'sudo_commands' in result['message']
+    assert 'sudo_policies' in result['message']
+    mock_http_client.get.assert_not_called()
+    mock_http_client.patch.assert_not_called()

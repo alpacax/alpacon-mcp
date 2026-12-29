@@ -34,7 +34,8 @@ Never close, recreate or reword a session to change its rating. `data.ai_suggest
 
 ## Changing a session
 
-- `work_session_update` with `servers` replaces the whole list, and so does `scopes`. Pass every server and scope the session keeps, not only the new one.
+- Use `sudo_commands` to add commands or `sudo_policies` to replace the list. Choose one per call.
+- `work_session_update` with `servers` replaces the whole list, and so do `scopes` and `sudo_policies`. Pass every server, scope and sudo policy the session keeps, not only the new one; keep a sudo policy by sending its `id` with the fields `work_session_get` shows, `session_authorized` included, since an omitted `session_authorized` turns it off.
 - On an approved or active session, widening it may wait for approval (`category="WORK_SESSION_MOD_PENDING"`); narrowing can apply at once. What waits does not apply until it is decided. Poll `work_session_get` until `pending_modification_request` clears, then check the session shows the change. For sudo commands, check `data.sudo_policies`. A refusal clears the pending request too.
 - `expires_at` changes only while the session is still pending. To get more time on an approved or active session, call `work_session_extend` with a `reason` after the session has started and before `expires_at` passes. It may wait for approval (`category="WORK_SESSION_EXTENSION_PENDING"`); the session keeps its old `expires_at` meanwhile. Do not send the extension again, which files a second request. Once a session has expired, open a new one.
 

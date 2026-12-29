@@ -1,8 +1,11 @@
 """Work Session management tools for Alpacon MCP server."""
 
-from typing import Annotated
+import json
+from http import HTTPStatus
+from typing import Annotated, NotRequired, TypedDict
 
-from pydantic import Field
+from mcp.types import ToolAnnotations
+from pydantic import Field, StrictBool
 
 from utils import work_session_sudo as sudo
 from utils.api_call import http_call_response
@@ -35,7 +38,14 @@ from utils.session_admission import (
     attach_admission_states,
 )
 from utils.tool_annotations import ADDITIVE, DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY
-from utils.types import OptionalServerIds, ServerIds, SessionId, ToolResponse
+from utils.types import (
+    JsonValue,
+    OptionalServerIds,
+    ServerId,
+    ServerIds,
+    SessionId,
+    ToolResponse,
+)
 from utils.unreached_targets import (
     SESSION_PAGE,
     SESSION_TARGETS_DESCRIPTION,
@@ -139,6 +149,203 @@ _SESSION_DESCRIPTION = (
     'the action, and what will not be touched; a bare word like "maintenance" gives '
     'the approver nothing to decide on. Markdown supported.'
 )
+
+_UPDATE_SCOPES_DESCRIPTION = (
+    'Replaces the whole scope list, so list every scope the session keeps. '
+    + _SCOPES_DESCRIPTION
+    + 'For system changes or protected reads, include "sudo". Use "command" alone if your account can do the whole task.'
+)
+
+# Alpacon evaluates every step before it answers, for up to 90 seconds.
+_PREVIEW_TIMEOUT = 100.0
+
+_PREVIEW_UNANSWERED_NEXT_ACTION = (
+    'Nothing was applied: a preview never changes the session. Its result is lost, '
+    'so preview again if you still need it; each preview evaluates every step again '
+    "and counts toward the workspace's AI usage again."
+)
+
+_EXECUTION_PLAN_DESCRIPTION = (
+    "The plan to preview, in the order its steps run: a step's place in the list "
+    'is its order, counted from 0, which evidence_steps name. Each step runs on '
+    'one server as one account, either as an exact command line (line) or as a '
+    'file run (file), never both.'
+)
+
+_SUDO_POLICIES_DESCRIPTION = (
+    "The session's whole set of sudo policies after this change: the list "
+    "replaces the session's sudo policies. Keep a policy by listing it with its "
+    'id and its current fields from work_session_get, add one by leaving out id, '
+    'and remove one by leaving it out; an empty list removes them all. A '
+    'non-empty list needs the "sudo" scope on the session, or in scopes when '
+    'sent. At most 10 entries.'
+)
+
+_UPDATE_SUDO_POLICIES_DESCRIPTION = (
+    _SUDO_POLICIES_DESCRIPTION
+    + ' A change that only removes or narrows policies applies immediately; '
+    'adding or widening one may be queued for human approval. A pending session '
+    'ignores sudo_policies.'
+)
+
+_PREVIEW_SUDO_POLICIES_DESCRIPTION = (
+    _SUDO_POLICIES_DESCRIPTION
+    + " When sent, sudo_gaps is measured against this set instead of the session's "
+    'current policies.'
+)
+
+
+class ExecutionPlanFileInput(TypedDict):
+    """A file step's entrypoint, named as execute_file names it."""
+
+    interpreter: Annotated[
+        str, Field(description='The interpreter that runs the script, such as /bin/sh.')
+    ]
+    path: Annotated[
+        str, Field(description='Absolute path of the script on the server.')
+    ]
+    content: Annotated[str, Field(description='The script itself.')]
+    args: NotRequired[list[str]]
+
+
+class ExecutionPlanStepInput(TypedDict):
+    """One step of an execution plan, sent as given."""
+
+    server: ServerId
+    username: Annotated[str, Field(description='The OS account the step runs as.')]
+    groupname: NotRequired[str]
+    line: NotRequired[
+        Annotated[
+            str,
+            Field(description='The exact command line the step runs. Omit with file.'),
+        ]
+    ]
+    shell: NotRequired[
+        Annotated[
+            str,
+            Field(
+                description=(
+                    '"system", the default and the only shell a plan step may '
+                    'name; only with line.'
+                )
+            ),
+        ]
+    ]
+    file: NotRequired[
+        Annotated[
+            ExecutionPlanFileInput,
+            Field(description='A script to run instead of a line. Omit with line.'),
+        ]
+    ]
+    # A plain string rather than a Literal, so a value the server refuses comes
+    # back with the server's own code instead of a schema error.
+    proposed_class: Annotated[
+        str,
+        Field(
+            description=(
+                'What the step does to the server: "read", "write" or '
+                '"destructive". The evaluation may raise it, never lower it.'
+            )
+        ),
+    ]
+    expected_result: NotRequired[
+        Annotated[
+            str, Field(description='What the step shows when it does what it should.')
+        ]
+    ]
+    evidence_steps: NotRequired[
+        Annotated[
+            list[int],
+            Field(
+                description=(
+                    'Orders of earlier steps this step relies on, ascending, such '
+                    'as the dry run or backup before a destructive step.'
+                )
+            ),
+        ]
+    ]
+
+
+class SudoPolicyInput(TypedDict):
+    """One sudo policy as the session holds it after the change, sent as given."""
+
+    id: NotRequired[
+        Annotated[
+            str,
+            Field(
+                description=(
+                    'The id of a policy already on the session, as '
+                    'work_session_get lists it under sudo_policies, to keep or '
+                    'change that policy. Omit it to add a new one.'
+                )
+            ),
+        ]
+    ]
+    commands: Annotated[
+        list[str],
+        Field(
+            description=(
+                'At least one command pattern the policy allows under sudo, each '
+                'up to 512 characters and written as the command sudo runs, '
+                'without a leading "sudo", such as "systemctl restart nginx". A '
+                "pattern a preview's sudo_gaps names goes in as given. * is a "
+                'wildcard; shell operators are refused.'
+            )
+        ),
+    ]
+    session_authorized: NotRequired[
+        Annotated[
+            StrictBool,
+            Field(
+                description=(
+                    'Whether a matching sudo run is authorized without an MFA '
+                    'prompt. Omitted means false, for a policy kept by id too, so '
+                    'send the value work_session_get shows for each policy you '
+                    'keep. Turning it on never applies directly from this '
+                    "channel: Alpacon queues it for a person's approval or "
+                    'refuses it.'
+                )
+            ),
+        ]
+    ]
+    reason: NotRequired[
+        Annotated[
+            str,
+            Field(
+                description=(
+                    'Why the policy is needed, up to 1024 characters. Omitting it '
+                    'clears the reason of a policy kept by id.'
+                )
+            ),
+        ]
+    ]
+    valid_until: NotRequired[
+        Annotated[
+            str | None,
+            Field(
+                description=(
+                    'When the policy stops applying, as an ISO 8601 datetime. '
+                    'Omitted, a new policy ends with the session and a policy '
+                    'kept by id keeps its expiry; null removes the expiry of a '
+                    'policy kept by id.'
+                )
+            ),
+        ]
+    ]
+    users: NotRequired[
+        Annotated[
+            list[str],
+            Field(
+                description=(
+                    'UUIDs of the users the policy applies to. Omitted, a new '
+                    "policy applies to the session's assignee and a policy kept "
+                    'by id keeps its users; an empty list makes a policy kept by '
+                    'id apply to every workspace member. Only a superuser may '
+                    'name anyone but the assignee.'
+                )
+            ),
+        ]
+    ]
 
 
 @mcp_tool_handler(
@@ -388,13 +595,15 @@ async def work_session_list(
     return attach_hidden_targets_note(attach_admission_states(response), SESSION_PAGE)
 
 
-# Repeating sudo_commands after a decision can add another policy.
+# Not IDEMPOTENT_WRITE: approval requests cannot stack, but repeating a call with an
+# id-less sudo policy replaces the policy the first call added.
 @mcp_tool_handler(
     description=(
         'Update a Work Session (partial update). Only provided fields are sent. '
         'servers replaces the whole server list, so pass every server the session '
         'keeps. '
         'Use sudo_commands to add exact commands once the session is active. '
+        'Use sudo_policies to replace the whole list. Choose one per call. '
         'If it lacks sudo, include every scope to keep plus sudo in the same call. '
         'A person approves in the web console. Check data.sudo_policies with work_session_get. '
         'Other edits to pending sessions apply immediately. Approved/active sessions go through '
@@ -404,7 +613,9 @@ async def work_session_list(
         'Terminal sessions (completed/rejected/cancelled/expired/revoked) cannot be updated. '
         'Related: work_session_get (check status), work_session_extend (extend expiry only).'
     ),
-    annotations=ADDITIVE,
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=True, idempotent_hint=False
+    ),
     meta={
         'anthropic/searchHint': 'work session update modify scopes servers description'
     },
@@ -415,28 +626,32 @@ async def work_session_update(
     title: Annotated[str | None, Field(description=_TITLE_DESCRIPTION)] = None,
     description: Annotated[str | None, Field(description=_SESSION_DESCRIPTION)] = None,
     scopes: Annotated[
-        list[str] | None,
-        Field(
-            description='Replaces the whole scope list, so list every scope the '
-            'session keeps. '
-            + _SCOPES_DESCRIPTION
-            + 'For system changes or protected reads, include "sudo". Use "command" alone if your account can do the whole task.'
-        ),
+        list[str] | None, Field(description=_UPDATE_SCOPES_DESCRIPTION)
     ] = None,
     servers: OptionalServerIds = None,
     expires_at: Annotated[
         str | None, Field(description=_UPDATE_EXPIRES_DESCRIPTION)
     ] = None,
     region: str = '',
+    sudo_policies: Annotated[
+        list[SudoPolicyInput] | None,
+        Field(description=_UPDATE_SUDO_POLICIES_DESCRIPTION),
+    ] = None,
     sudo_commands: sudo.SudoCommands = None,
     sudo_reason: sudo.SudoReason = None,
     **kwargs: str,
 ) -> ToolResponse:
     """Partially update a Work Session."""
     token = kwargs.get('token')
+    if sudo_commands is not None and sudo_policies is not None:
+        return error_response(
+            'Use sudo_commands to add commands or sudo_policies to replace the list. Choose one per call.',
+            region=region,
+            workspace=workspace,
+        )
     if sudo_commands == []:
         return error_response(
-            'This tool only adds commands. Omit sudo_commands or provide at least one command.',
+            'sudo_commands only adds commands. Omit it or provide at least one command.',
             region=region,
             workspace=workspace,
         )
@@ -450,6 +665,7 @@ async def work_session_update(
         scopes=scopes,
         servers=servers,
         expires_at=expires_at,
+        sudo_policies=sudo_policies,
     )
 
     if sudo_commands:
@@ -483,7 +699,7 @@ async def work_session_update(
     if not data:
         return error_response(
             'No fields to update. Provide at least one of: '
-            'title, description, scopes, servers, expires_at, sudo_commands.',
+            'title, description, scopes, servers, expires_at, sudo_policies, sudo_commands.',
             session_id=session_id,
             region=region,
             workspace=workspace,
@@ -540,6 +756,124 @@ async def work_session_update(
         if sudo_commands
         else response
     )
+
+
+@mcp_tool_handler(
+    description=(
+        'Preview a Work Session modification that carries an execution plan, '
+        'without applying it: the session does not change, no approval request is '
+        'opened and the evaluation is not kept. Every call evaluates each step '
+        "again and counts toward the workspace's AI usage, so preview after "
+        'changing the plan or the session, not to poll. Alpacon '
+        'validates and evaluates the body as it would the same modification '
+        'submitted for approval, and data carries its answer unchanged: steps '
+        "(each step's proposed_class, effective_class, risk_level and approved), "
+        'sudo_gaps (each sudo run of a line step that no sudo pattern on the '
+        'session, or in sudo_policies when sent, covers, with the exact pattern '
+        'that would cover it, or null when no single pattern can), advice on the '
+        'plan, and plan_digest. decision is always "allowed". When sudo_gaps or '
+        'advice is not empty, data.next_step is an advisory {"kind": '
+        '"amend_purpose", "session_id": ...}: amend the session, such as by adding '
+        'the missing patterns through sudo_policies, or the plan, and preview it '
+        'again; the preview itself is not refused. Clear sudo_gaps before '
+        'submitting: a submission with any gap left is refused with '
+        'work_session_execution_plan_sudo_not_covered, and a gap whose pattern is '
+        'null needs its step rewritten. A plan or change the evaluation refuses is '
+        'refused here with the error_code the submission would get; a 400 '
+        "refusal also carries the server's whole body in details, such as the "
+        'refused steps, reason_class and next_step. A preview does not check who may '
+        'approve the change, so a submission can still be refused when nobody else '
+        'may approve it. No tool here submits a plan yet; work_session_update sends '
+        'only the other fields. This '
+        'MCP server checks nothing itself. Requires an Alpacon server release that '
+        'serves the preview and accepts execution plans. '
+        'Related: work_session_update (modify the session), work_session_get '
+        '(check status).'
+    ),
+    annotations=READ_ONLY,
+    meta={
+        'anthropic/searchHint': (
+            'work session preview modification execution plan sudo gap advice dry run'
+        )
+    },
+)
+async def work_session_preview_update(
+    session_id: SessionId,
+    workspace: str,
+    execution_plan: Annotated[
+        list[ExecutionPlanStepInput], Field(description=_EXECUTION_PLAN_DESCRIPTION)
+    ],
+    title: Annotated[str | None, Field(description=_TITLE_DESCRIPTION)] = None,
+    description: Annotated[str | None, Field(description=_SESSION_DESCRIPTION)] = None,
+    scopes: Annotated[
+        list[str] | None, Field(description=_UPDATE_SCOPES_DESCRIPTION)
+    ] = None,
+    servers: OptionalServerIds = None,
+    sudo_policies: Annotated[
+        list[SudoPolicyInput] | None,
+        Field(description=_PREVIEW_SUDO_POLICIES_DESCRIPTION),
+    ] = None,
+    region: str = '',
+    **kwargs: str,
+) -> ToolResponse:
+    """Preview a modification carrying an execution plan; nothing is applied."""
+    token = kwargs.get('token')
+
+    data: dict[str, object] = {
+        'execution_plan': execution_plan,
+        **exclude_none(
+            title=title,
+            description=description,
+            scopes=scopes,
+            servers=servers,
+            sudo_policies=sudo_policies,
+        ),
+    }
+
+    result = await http_client.post(
+        region=region,
+        workspace=workspace,
+        endpoint=f'{_API_SESSIONS}{session_id}/modification-preview/',
+        token=token,
+        data=data,
+        timeout=_PREVIEW_TIMEOUT,
+    )
+
+    if err := unwrap_http_result(
+        result,
+        default_message='Failed to preview the Work Session modification',
+        session_id=session_id,
+        region=region,
+        workspace=workspace,
+    ):
+        # The shared reader keeps a 400's code alone, but a plan refusal's body
+        # names the refused steps and why, so it rides along whole.
+        if (body := _bad_request_body(result)) is not None:
+            err['details'] = body
+        if err.get('outcome_unknown') is True:
+            err['next_action'] = _PREVIEW_UNANSWERED_NEXT_ACTION
+        return err
+
+    return success_response(
+        data=result, session_id=session_id, region=region, workspace=workspace
+    )
+
+
+def _bad_request_body(result: JsonValue) -> dict[str, JsonValue] | None:
+    """The JSON object a 400 answered with, or None for anything else."""
+    if (
+        not isinstance(result, dict)
+        or result.get('status_code') != HTTPStatus.BAD_REQUEST
+    ):
+        return None
+    raw = result.get('response')
+    if not isinstance(raw, str):
+        return None
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
 
 
 @mcp_tool_handler(

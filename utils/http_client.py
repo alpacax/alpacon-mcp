@@ -434,13 +434,19 @@ class AlpaconHTTPClient:
         token: str | None = None,
         data: RequestBody | None = None,
         params: QueryParams | None = None,
+        timeout: float | None = None,
     ) -> JsonValue:
         """POST; returns the parsed JSON body or an error dict."""
         base_url = self.get_base_url(region, workspace)
         full_url = urljoin(base_url, endpoint)
 
         return await self.request(
-            method='POST', url=full_url, token=token, json_data=data, params=params
+            method='POST',
+            url=full_url,
+            token=token,
+            json_data=data,
+            params=params,
+            timeout=timeout,
         )
 
     async def put(

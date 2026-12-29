@@ -101,6 +101,8 @@ _SCOPE_NOT_ALLOWED_NEXT_ACTION = (
 # WORK_SESSION_EXTENSION_PENDING is narrower than WORK_SESSION_PENDING: the
 # session itself is already usable at its prior expires_at, so "retry" would
 # mislead—the agent instead polls work_session_get for the new expiry.
+# WORK_SESSION_MOD_PENDING applies by itself on approval as well; sending an id-less
+# sudo policy again would replace the approved one.
 _NEXT_ACTION_BY_CATEGORY: dict[str, str] = {
     'SUDO_APPROVAL_REQUIRED': (
         'A human must approve this out-of-band (Alpacon web console or Slack). '
@@ -148,6 +150,13 @@ _NEXT_ACTION_BY_CATEGORY: dict[str, str] = {
         'yourself. Poll work_session_get and read expires_at once it changes; '
         'do not resubmit work_session_extend, which only files a second '
         'request.'
+    ),
+    'WORK_SESSION_MOD_PENDING': (
+        'A human must approve this modification out-of-band (Alpacon web console '
+        'or Slack); it then applies by itself. You cannot approve it yourself. Poll '
+        'work_session_get until pending_modification_request is cleared, then check '
+        'that the change is there. If it is not, the request was not approved: tell '
+        'the user. Do not send the update again.'
     ),
     'APPROVAL_DECISION_HUMAN_ONLY': (
         'Surface this request to a human reviewer; only a human can approve or '
