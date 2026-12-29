@@ -246,6 +246,29 @@ class TestHeldCommandSuggestsTheFileLane:
         assert 'Do not resubmit the command' in result['message']
 
     @pytest.mark.asyncio
+    async def test_the_script_body_hint_prefers_the_values_the_call_sent(
+        self, mock_http_client, mock_token_manager
+    ):
+        session_id = '550e8400-e29b-41d4-a716-446655440009'
+        result = await self._held(
+            {
+                'server': _OTHER_SERVER_ID,
+                'username': 'row-user',
+                'groupname': 'row-group',
+                'work_session': '550e8400-e29b-41d4-a716-446655440008',
+                'script_body_suggestion': {'signal': 'embedded_script'},
+            },
+            username='deploy',
+            groupname='ops',
+            work_session_id=session_id,
+        )
+
+        assert (
+            f'(known here: server_id={VALID_SERVER_ID}, username=deploy, '
+            f'groupname=ops, work_session_id={session_id})'
+        ) in result['message']
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         'body',
         [
@@ -520,6 +543,7 @@ class TestHeldCommandSuggestsTheFileLane:
         assert result['script_body_suggestion'] == {'signal': 'embedded_script'}
         assert 'write_file=true' in result['message']
         assert 'known here' not in result['message']
+        assert 'personal API token' in result['message']
         assert 'the webftp scope' in result['message']
 
     @pytest.mark.asyncio

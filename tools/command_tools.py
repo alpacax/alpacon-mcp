@@ -46,6 +46,7 @@ from utils.common import (
     build_list_params,
     empty_value_error,
     error_response,
+    exclude_none,
     refuses_blocked_agent,
     success_response,
     unwrap_http_result,
@@ -315,19 +316,14 @@ async def execute_command(
         region=region,
         token=token,
         stdin_fed=bool(data),
+        # A suggested rerun keeps the values this call sent, over the row's.
+        run_as=exclude_none(
+            username=username,
+            groupname=groupname or None,
+            work_session_id=work_session_id,
+        ),
         wait=wait,
     )
-    # The suggested run must keep the held command's account and Work Session,
-    # or following it would submit a run other than the one held. The values
-    # this call sent win over the row's.
-    if suggested := response.get('execute_file_suggestion'):
-        arguments = suggested['arguments']
-        if username is not None:
-            arguments['username'] = username
-        if groupname:
-            arguments['groupname'] = groupname
-        if work_session_id is not None:
-            arguments['work_session_id'] = work_session_id
     # execute_file takes neither stdin nor env, so such a run could not move. A
     # result with a denied sudo call already says what to do next.
     if (

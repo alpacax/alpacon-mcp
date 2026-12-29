@@ -178,6 +178,7 @@ async def _submitted_response(
     workspace: str,
     region: str,
     stdin_fed: bool,
+    run_as: Mapping[str, str] | None = None,
     token: str | None,
 ) -> ToolResponse:
     """A refusal stamped at creation (an ACL denial), else the handle to read it with."""
@@ -192,6 +193,7 @@ async def _submitted_response(
                 workspace=workspace,
                 echo=echo,
                 stdin_fed=stdin_fed,
+                run_as=run_as,
                 token=token,
             )
         )
@@ -256,6 +258,7 @@ async def _settle_submission(
     command: str = '',
     shell: str = '',
     stdin_fed: bool = False,
+    run_as: Mapping[str, str] | None = None,
     wait: bool = True,
 ) -> ToolResponse:
     """Turn a submit response into the tool's answer (refusal, id, then the
@@ -301,6 +304,7 @@ async def _settle_submission(
             region=region,
             token=token,
             stdin_fed=stdin_fed,
+            run_as=run_as,
         )
     else:
         response = await _submitted_response(
@@ -312,6 +316,7 @@ async def _settle_submission(
             workspace=workspace,
             region=region,
             stdin_fed=stdin_fed,
+            run_as=run_as,
             token=token,
         )
     if _purpose_was_truncated(purpose):
@@ -340,6 +345,7 @@ async def _settled_response(
     workspace: str,
     echo: Mapping[str, str],
     stdin_fed: bool,
+    run_as: Mapping[str, str] | None = None,
     token: str | None,
 ) -> ToolResponse | None:
     """The tool answer for a command row, or None while it has nothing to report yet."""
@@ -350,6 +356,7 @@ async def _settled_response(
         workspace=workspace,
         echo=echo,
         stdin_fed=stdin_fed,
+        run_as=run_as,
     )
     if response is not None:
         await _attach_work_session_pause(
@@ -431,6 +438,7 @@ def _settled_row_response(
     workspace: str,
     echo: Mapping[str, str],
     stdin_fed: bool,
+    run_as: Mapping[str, str] | None = None,
 ) -> ToolResponse | None:
     status = result.get('status', '')
 
@@ -554,6 +562,7 @@ def _settled_row_response(
                 region=region,
                 shell_lane='command' in echo,
                 stdin_fed=stdin_fed,
+                run_as=run_as,
             )
             return remember_console_link(response, result)
 
@@ -603,6 +612,7 @@ async def _poll_command_result(
     shell: str = '',
     # Whether the submitting call fed stdin, which some rows do not echo back.
     stdin_fed: bool = False,
+    run_as: Mapping[str, str] | None = None,
 ) -> ToolResponse:
     """Wait for a submitted command to reach a reportable state; shared by
     execute_command and state_command_purpose."""
@@ -664,6 +674,7 @@ async def _poll_command_result(
                     workspace=workspace,
                     echo=echo,
                     stdin_fed=stdin_fed,
+                    run_as=run_as,
                     token=token,
                 )
             ) is not None:
