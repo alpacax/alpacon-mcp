@@ -107,7 +107,6 @@ async def test_create_unrecorded_commands(mock_http_client, mock_token_manager):
 @pytest.mark.parametrize(
     'options',
     [
-        {'sudo_commands': []},
         {'sudo_commands': [' ']},
         {'sudo_commands': [COMMAND, ' sudo\tid']},
         {'sudo_reason': 'Apply changes'},
@@ -160,6 +159,12 @@ QUEUED = {
     [
         (PENDING, 'once the session is active'),
         (QUEUED, 'Wait'),
+        ({**ACTIVE, 'id': SERVER}, 'work_session_get'),
+        ({**ACTIVE, 'id': 'invalid'}, 'work_session_get'),
+        ({**ACTIVE, 'status': 'closed'}, 'status'),
+        ({**ACTIVE, 'status': 'completed'}, 'status'),
+        ({**ACTIVE, 'status': 'paused'}, 'status'),
+        ({**ACTIVE, 'sudo_policies': [OLD, OLD]}, 'web console'),
         ({**ACTIVE, 'scopes': ['command']}, 'every scope'),
         ({**ACTIVE, 'sudo_policies': [{**OLD, 'commands': []}]}, 'web console'),
         ({**ACTIVE, 'sudo_policies': [{}]}, 'web console'),
@@ -268,8 +273,21 @@ async def test_unexpected_policy_change_needs_rejection(
         ('work_session_sudo_policy_id_not_bound', 'retry once'),
         ('work_session_sudo_policy_too_many', '10'),
         ('work_session_mod_already_pending', 'Wait'),
-        ('sudo_policy_bypass_agent_session_needs_presence', 'person'),
-        ('sudo_policy_pattern_has_sudo_prefix', 'leading sudo'),
+        (
+            'sudo_policy_bypass_agent_session_needs_presence',
+            'sign in with MFA and run the command',
+        ),
+        ('work_session_sudo_bypass_console_only', 'Ask a person to run the command.'),
+        ('sudo_policy_pattern_has_sudo_prefix', 'Leave out `sudo` and its options'),
+        ('work_session_sudo_policy_without_scope', 'every scope to keep plus "sudo"'),
+        (
+            'acl_command_not_allowed',
+            'one plain command per item, no pipes or operators',
+        ),
+        (
+            'acl_command_unsupported_syntax',
+            'one plain command per item, no pipes or operators',
+        ),
     ],
 )
 async def test_update_refusal(mock_http_client, mock_token_manager, code, hint):
@@ -293,7 +311,7 @@ async def test_create_console_only(mock_http_client, mock_token_manager):
     }
     result = await work_session_create(**TARGET, **CREATE, sudo_commands=[COMMAND])
     assert 'without sudo_commands' in result['next_action']
-    assert 'web console' in result['next_action']
+    assert 'Once active, run the command' in result['next_action']
     assert 'sudo scope' in result['next_action']
 
 
@@ -315,14 +333,20 @@ async def test_sudo_tool_help():
         assert tool.description is not None
         assert 'sudo_commands' in tool.description
         fields = tool.input_schema['properties']
-        assert 'leading sudo' in fields['sudo_commands']['description']
+        if name == 'work_session_create':
+            assert 'or Slack' in tool.description
+        assert (
+            'Leave out `sudo` and its options' in fields['sudo_commands']['description']
+        )
         assert 'sudo_commands' in fields['sudo_reason']['description']
 
 
-@pytest.mark.parametrize('failure', ['request', 'unexpected', 'refusal'])
+@pytest.mark.parametrize('failure', ['request', 'unexpected', 'refusal', 'connect'])
 async def test_http_logs_omit_commands(failure, caplog):
 
     def handle(request):
+        if failure == 'connect':
+            raise httpx.ConnectError(COMMAND)
         if failure == 'request':
             raise httpx.ReadError(COMMAND)
         if failure == 'unexpected':
@@ -330,6 +354,7 @@ async def test_http_logs_omit_commands(failure, caplog):
         return httpx.Response(400, json={'message': COMMAND})
 
     async with AlpaconHTTPClient(transport=httpx.MockTransport(handle)) as client:
+        client.max_retries = 1
         with caplog.at_level(logging.DEBUG):
             await client.post(
                 **TARGET,
@@ -337,6 +362,8 @@ async def test_http_logs_omit_commands(failure, caplog):
                 token='test',
                 data={'sudo_policies': [POLICY]},
             )
+    if failure == 'connect':
+        assert 'Network error after all retries' in caplog.text
     assert COMMAND not in caplog.text
 
 
@@ -411,3 +438,158 @@ async def test_pending_update_clearing_does_not_promise_approval(
         **TARGET, session_id=SESSION, scopes=['command', 'sudo']
     )
     assert 'rejected' in result['message']
+
+
+async def test_create_trims_commands(mock_http_client, mock_token_manager):
+    commands = [COMMAND, LOGS]
+    mock_http_client.post.return_value = {
+        **PENDING,
+        'proposed_sudo_policies': [{**POLICY, 'commands': commands}],
+    }
+    result = await work_session_create(
+        **TARGET, **CREATE, sudo_commands=[f' {COMMAND} ', f'{LOGS} ']
+    )
+    assert 'did not record' not in result['next_action']
+    assert (
+        mock_http_client.post.call_args.kwargs['data']['sudo_policies'][0]['commands']
+        == commands
+    )
+
+
+@pytest.mark.parametrize('options', [{'sudo_reason': ''}, {'sudo_commands': []}])
+async def test_create_ignores_empty_options(
+    mock_http_client, mock_token_manager, options
+):
+    mock_http_client.post.return_value = PENDING
+    result = await work_session_create(**TARGET, **CREATE, **options)
+    assert result['status'] == 'pending_approval'
+    assert mock_http_client.post.call_args.kwargs['data'] == {
+        'requester_type': 'agent',
+        **CREATE,
+    }
+
+
+async def test_update_only_adds_commands(mock_http_client, mock_token_manager):
+    result = await work_session_update(**TARGET, session_id=SESSION, sudo_commands=[])
+    assert 'only adds commands' in result['message']
+    mock_http_client.get.assert_not_called()
+    mock_http_client.patch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    'command', [' sudo id', '/usr/bin/sudo id', ' -u postgres psql']
+)
+async def test_omit_sudo_and_options(mock_http_client, mock_token_manager, command):
+    result = await work_session_create(**TARGET, **CREATE, sudo_commands=[command])
+    assert 'Leave out `sudo` and its options' in result['message']
+    mock_http_client.post.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    'char',
+    [
+        '\t',
+        '\n',
+        '\x00',
+        '\N{ZERO WIDTH SPACE}',
+        '\N{LINE SEPARATOR}',
+        '\N{PARAGRAPH SEPARATOR}',
+        '\N{NO-BREAK SPACE}',
+    ],
+)
+async def test_plain_visible_characters(mock_http_client, mock_token_manager, char):
+    result = await work_session_create(
+        **TARGET, **CREATE, sudo_commands=[COMMAND, LOGS + char]
+    )
+    assert 'Use plain visible characters.' in result['message']
+    mock_http_client.post.assert_not_called()
+
+
+async def test_update_compares_session_uuids(mock_http_client, mock_token_manager):
+    mock_http_client.get.return_value = ACTIVE
+    mock_http_client.patch.return_value = QUEUED
+    result = await work_session_update(
+        **TARGET, session_id=SESSION.upper(), sudo_commands=[COMMAND]
+    )
+    assert result['status'] == 'pending_approval'
+    mock_http_client.patch.assert_awaited_once()
+
+
+async def test_live_policy_requires_session_authorization(
+    mock_http_client, mock_token_manager
+):
+    mock_http_client.get.return_value = ACTIVE
+    mock_http_client.patch.return_value = ACTIVE
+    result = await work_session_update(
+        **TARGET, session_id=SESSION, sudo_commands=[LOGS]
+    )
+    assert 'did not record' in result['next_action']
+    assert LOGS in result['next_action']
+
+
+async def test_unknown_outcome_precedes_retry_hint(
+    mock_http_client, mock_token_manager
+):
+    mock_http_client.get.return_value = ACTIVE
+    mock_http_client.patch.return_value = {
+        'error': 'Timeout',
+        'outcome_unknown': True,
+        'error_code': 'work_session_sudo_policy_id_not_bound',
+    }
+    result = await work_session_update(**UPDATE)
+    assert result['outcome_unknown'] is True
+    assert result['error_code'] == 'work_session_sudo_policy_id_not_bound'
+    assert 'retry once' not in result.get('next_action', '')
+
+
+@pytest.mark.parametrize('commands', [None, [COMMAND]])
+async def test_create_timeout_checks_list(
+    mock_http_client, mock_token_manager, commands
+):
+    mock_http_client.post.return_value = {'error': 'Timeout', 'outcome_unknown': True}
+    result = await work_session_create(**TARGET, **CREATE, sudo_commands=commands)
+    assert result['outcome_unknown'] is True
+    assert 'work_session_list before trying again' in result['next_action']
+    mock_http_client.post.assert_awaited_once()
+
+
+@pytest.mark.parametrize('case', ['trimmed', 'timeout', 'added'])
+async def test_update_transport(monkeypatch, mock_token_manager, case):
+    requests: list[httpx.Request] = []
+    added = 'cat /var/log/messages'
+
+    def handle(request):
+        requests.append(request)
+        if request.method == 'GET':
+            return httpx.Response(200, json=ACTIVE)
+        if case == 'timeout':
+            raise httpx.ReadTimeout('Timed out')
+        if case == 'added':
+            extra = {
+                **OLD,
+                'id': '550e8400-e29b-41d4-a716-446655440003',
+                'commands': [added],
+            }
+            return httpx.Response(202, json={**QUEUED, 'sudo_policies': [OLD, extra]})
+        return httpx.Response(202, json=QUEUED)
+
+    async with AlpaconHTTPClient(transport=httpx.MockTransport(handle)) as client:
+        monkeypatch.setattr('tools.work_session_tools.http_client', client)
+        command = f' {COMMAND} ' if case == 'trimmed' else COMMAND
+        result = await work_session_update(
+            **TARGET, session_id=SESSION, sudo_commands=[command], sudo_reason=REASON
+        )
+    assert [r.method for r in requests] == ['GET', 'PATCH']
+    assert all(
+        r.url.path == f'/api/work-sessions/sessions/{SESSION}/' for r in requests
+    )
+    assert json.loads(requests[1].content) == {'sudo_policies': [OLD, POLICY]}
+    if case == 'timeout':
+        assert result['outcome_unknown'] is True
+        assert 'work_session_get before trying again' in result['next_action']
+    elif case == 'added':
+        assert 'reject this request' in result['next_action']
+        assert added in result['next_action']
+    else:
+        assert 'did not record' not in result['next_action']
+        assert COMMAND in result['next_action']

@@ -96,7 +96,7 @@ The create result's `next_action` names `work_session_update` and this session's
 
 Ask for the narrowest scope that does the job: `command`, `webftp`, `tunnel`, and `sudo` are the scopes an agent may request. If the task changes system files, packages or system services or reads protected files or logs, open the session with `scopes=["command","sudo"]`. You can request the scope before you know the exact commands. If you know them, name them in `sudo_commands`. Adding sudo later usually asks a person a second time. If your account can do the whole task itself, such as editing its own files or restarting its own user service, `scopes=["command"]` is enough.
 
-If you need sudo later, use `work_session_update` on the same active session. Pass the full commands in `sudo_commands` without the leading `sudo`. If the session lacks `sudo`, include every scope to keep plus `sudo`. A person approves the commands in the web console.
+If you need sudo later, use `work_session_update` on the same active session. Pass the full commands in `sudo_commands`. Leave out `sudo` and its options. If the session lacks `sudo`, include every scope to keep plus `sudo`. A person approves the commands in the web console.
 
 Setting `ALPACON_WORK_SESSION` supplies a default session id, so tools called without `work_session_id` still land inside it. An explicit argument always wins.
 

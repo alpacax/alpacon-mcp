@@ -2,7 +2,7 @@
 
 ## Who decides
 
-A person decides every access approval: Work Sessions and changes to them, held commands, sudo, and sudo policy requests. For commands named on the session, they decide in the Alpacon web console. No MCP tool approves or rejects these, and a `pending_approval` result carries `approvable_by_agent: false`. Tell the person what waits and where—or, for a session whose `admission_state` is `risk_band_pending`, that the server is rating its risk and has asked no approver yet—then follow the result's `next_action`.
+A person decides every access approval: Work Sessions and changes to them, held commands, sudo, and sudo policy requests. They decide in the Alpacon web console or Slack. Sessions with named sudo commands require approval in the web console. No MCP tool approves or rejects these, and a `pending_approval` result carries `approvable_by_agent: false`. Tell the person what waits and where—or, for a session whose `admission_state` is `risk_band_pending`, that the server is rating its risk and has asked no approver yet—then follow the result's `next_action`.
 
 ## Next step by `category`
 
@@ -35,7 +35,7 @@ Categories inside `sudo_denial`:
 - `SUDO_INTENT_DEVIATION`: Alpacon found that the command falls outside the session's stated purpose, and a request was created. Wait for the reviewer. If the session description understated the work it was always meant to cover, you may restate that purpose in prose with `work_session_update(session_id, workspace, description=...)`; never put command text there. The change itself is queued for approval, even for an admin or group manager, unless the workspace uses advisory execution control, so a reworded purpose is not a way around the reviewer.
 - `SUDO_PRESENCE_REQUIRED`: a person must complete a fresh MFA check. Rerun after they do.
 - `SUDO_NO_WORKSESSION_POLICY`: use `work_session_update` with `sudo_commands` on this session. A person must approve the commands in the web console. When `pending_modification_request` clears, check `data.sudo_policies` with `work_session_get`. If the commands are missing, the change was refused or cancelled.
-- `SUDO_POLICY_MFA_REQUIRED`: a policy covers the command but cannot be used without a person present. A person must change the policy in the web console; nothing is waiting until they do.
+- `SUDO_POLICY_MFA_REQUIRED`: a policy covers the command but cannot be used without a person present. Request the full command with `work_session_update` and `sudo_commands`. A person must approve it in the web console. Check `data.sudo_policies` before retrying.
 - `WORK_SESSION_SCOPE_NOT_ALLOWED`: the session lacks the `sudo` scope. Add it to this session with `work_session_update(session_id, workspace, scopes=[...])`, keeping the existing scopes. Wait for approval, even for an admin, unless the workspace uses advisory execution control. Name known commands in `sudo_commands` in the same call.
 
 Hard denials (`sudo_hint` only) include `SUDO_RISK_DENIED`, `SUDO_COMMAND_NOT_AUTHORIZED`, `SUDO_SESSION_MISSING`, `SUDO_NO_AUTHORITY`, and `WORKSPACE_SUDO_WITH_MFA_DISABLED`.

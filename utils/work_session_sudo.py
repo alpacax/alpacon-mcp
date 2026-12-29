@@ -2,17 +2,21 @@
 
 import json
 import posixpath
+import unicodedata
 from typing import Annotated
+from uuid import UUID
 
 from pydantic import Field
 
 from utils.common import error_response
 from utils.types import ToolResponse
 
+OMIT_SUDO = 'Leave out `sudo` and its options.'
+
 SudoCommands = Annotated[
     list[str] | None,
     Field(
-        description='One full command per item, including arguments, without the leading sudo. '
+        description=f'One full command per item, including arguments. {OMIT_SUDO} '
         'Use wildcards only if the task needs them. A person approves in the web console.'
     ),
 ]
@@ -30,16 +34,27 @@ CONSOLE = (
 )
 
 
-def validate_commands(commands: list[str] | None, reason: str | None) -> str | None:
-    if commands is None:
-        return 'Provide sudo_commands with sudo_reason.' if reason is not None else None
-    if not commands or any(not command.strip() for command in commands):
-        return 'Provide one nonempty command per sudo_commands item.'
-    if any(
-        posixpath.basename(command.split(maxsplit=1)[0]) == 'sudo'
-        for command in commands
-    ):
-        return 'Remove the leading sudo from each sudo_commands item.'
+def trim_commands(commands: list[str] | None) -> list[str]:
+    # Other whitespace must remain visible to validation, even at the edges.
+    return [command.strip(' ') for command in commands or []]
+
+
+def validate_commands(commands: list[str], reason: str | None) -> str | None:
+    if reason and not commands:
+        return 'Provide sudo_commands with sudo_reason.'
+    for command in commands:
+        if not command:
+            return 'Provide one nonempty command per sudo_commands item.'
+        if any(
+            char != ' ' and unicodedata.category(char) in {'Cc', 'Cf', 'Zl', 'Zp', 'Zs'}
+            for char in command
+        ):
+            return 'Invalid sudo_commands item. Use plain visible characters.'
+        if (
+            command.startswith('-')
+            or posixpath.basename(command.partition(' ')[0]) == 'sudo'
+        ):
+            return OMIT_SUDO
     return None
 
 
@@ -105,6 +120,13 @@ def _existing_policies(raw: object) -> list[Policy] | None:
     return policies
 
 
+def _same_session(value: object, session_id: str) -> bool:
+    try:
+        return isinstance(value, str) and UUID(value) == UUID(session_id)
+    except ValueError:
+        return False
+
+
 def prepare_update(
     session: object,
     session_id: str,
@@ -113,7 +135,9 @@ def prepare_update(
     data: dict[str, object],
 ) -> ToolResponse | None:
     """Fill the replacement list only when every existing policy can be retained."""
-    if not isinstance(session, dict) or session.get('id') != session_id:
+    if not isinstance(session, dict) or not _same_session(
+        session.get('id'), session_id
+    ):
         return error_response(
             'Could not read this Work Session.',
             next_action='Check work_session_get before updating.',
@@ -146,7 +170,11 @@ def prepare_update(
 
 
 def explain_refusal(error: ToolResponse, *, create: bool) -> ToolResponse:
-    if error.get('outcome_unknown') or 'next_tool_call' in error:
+    if error.get('outcome_unknown'):
+        tool = 'work_session_list' if create else 'work_session_get'
+        error['next_action'] = f'Check {tool} before trying again.'
+        return error
+    if 'next_tool_call' in error:
         return error
     match error.get('error_code'):
         case (
@@ -155,14 +183,15 @@ def explain_refusal(error: ToolResponse, *, create: bool) -> ToolResponse:
         ):
             hint = (
                 'Create the session again without sudo_commands or sudo_reason. Keep the sudo scope. '
+                'Once active, run the command and wait for approval if prompted.'
                 if create
-                else ''
-            ) + 'Ask a person to add the commands in the web console.'
+                else 'Ask a person to run the command.'
+            )
         case (
             'sudo_policy_bypass_agent_session_needs_presence'
             | 'sudo_policy_session_authorized_agent_session_needs_presence'
         ):
-            hint = 'Ask a person to sign in with MFA and request the commands in the web console.'
+            hint = 'Ask a person to sign in with MFA and run the command.'
         case 'work_session_sudo_policy_too_many':
             hint = 'A session can have up to 10 sudo policies. Ask a person to review them in the web console.'
         case 'work_session_sudo_policy_id_not_bound':
@@ -172,7 +201,9 @@ def explain_refusal(error: ToolResponse, *, create: bool) -> ToolResponse:
         case 'work_session_sudo_policy_without_scope':
             hint = SCOPE
         case 'sudo_policy_pattern_has_sudo_prefix':
-            hint = 'Remove the leading sudo from each command in sudo_commands.'
+            hint = OMIT_SUDO
+        case 'acl_command_not_allowed' | 'acl_command_unsupported_syntax':
+            hint = 'Use one plain command per item, no pipes or operators.'
         case _:
             return error
     error['next_action'] = hint
@@ -233,7 +264,8 @@ def check_result(
             f'{response["message"]} It would remove or widen existing sudo permissions for {json.dumps(affected)}.'
         )
 
-    recorded = {c for p in live + proposed for c in _commands(p)}
+    recorded = {c for p in live if _authorized(p) is not False for c in _commands(p)}
+    recorded.update(c for p in proposed for c in _commands(p))
     missing = [c for c in commands if c not in recorded]
     waiting = [c for c in commands if c in recorded]
     if missing:

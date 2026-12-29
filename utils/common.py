@@ -54,10 +54,17 @@ WORK_SESSION_SCOPE_GUIDANCE = (
     'user service, scopes=["command"] is enough.'
 )
 
-SESSION_SUDO_GUIDANCE = (
-    'This session has no sudo policy covering the command. Use work_session_update '
-    'with sudo_commands on this session. A person must approve in the web console. '
+_REQUEST_SESSION_SUDO = (
+    'Use work_session_update with sudo_commands on this session. '
+    'A person must approve in the web console. '
     'Check data.sudo_policies with work_session_get before rerunning the command.'
+)
+SESSION_SUDO_GUIDANCE = (
+    'This session has no sudo policy covering the command. ' + _REQUEST_SESSION_SUDO
+)
+SESSION_SUDO_MFA_GUIDANCE = (
+    'The matching policy requires MFA. A non-interactive command needs a '
+    'session-authorized sudo policy. ' + _REQUEST_SESSION_SUDO
 )
 
 WORK_SESSION_PURPOSE_APPROVAL_HINT = (
@@ -124,14 +131,7 @@ _NEXT_ACTION_BY_CATEGORY: dict[str, str] = {
         'yourself. Wait for the decision, then retry the sudo command; do not '
         'resubmit, which only creates a duplicate request.'
     ),
-    'SUDO_POLICY_MFA_REQUIRED': (
-        'A sudo policy covers this command but is not a session-authorized sudo '
-        'policy, and a command runs non-interactively so it can never supply MFA. '
-        'A human must set session_authorized on the covering Work Session sudo '
-        'policy in the Alpacon web console '
-        '(the policy must be tied to a usable Work Session), then retry. '
-        'You cannot grant it yourself.'
-    ),
+    'SUDO_POLICY_MFA_REQUIRED': SESSION_SUDO_MFA_GUIDANCE,
     'SUDO_INTENT_DEVIATION': (
         "Alpacon found that the command falls outside the Work Session's stated "
         'purpose, and an approval request was created. Either wait for a human '
@@ -503,10 +503,7 @@ REFUSAL_GATE_HINT: dict[str, str] = {
     'risk': (
         "Alpacon's risk review refused this, and no decision is pending. Tell the user."
     ),
-    'sudo': (
-        'The sudo policy refused this. A human must change the Work Session sudo '
-        'policy in the Alpacon web console; you cannot grant it yourself.'
-    ),
+    'sudo': 'The sudo policy refused this. ' + _REQUEST_SESSION_SUDO,
     'block': (
         'A person has blocked AI agent access. Stop and tell the person you are '
         'working for. Retrying will not succeed.'

@@ -147,7 +147,6 @@ _SESSION_DESCRIPTION = (
         'approval-gated session. '
         + WORK_SESSION_SCOPE_GUIDANCE
         + ' If you need sudo later, add it to this session with work_session_update. '
-        'A person approves named commands in the web console. '
         'An active, approved Work Session '
         'is required for command execution and REST file-transfer creation with '
         'personal API tokens, MCP OAuth or browser login. The Alpacon server enforces this; '
@@ -156,8 +155,8 @@ _SESSION_DESCRIPTION = (
         'Service tokens retain their endpoint-specific authorization rules. '
         'A new session usually lands in pending: this tool then returns '
         'status="pending_approval", and no command or file transfer runs in it until a '
-        'human approves in the web console or, after the risk '
-        'rating, a workspace rule opens it. Do not open another '
+        'human approves in the web console or Slack, or a workspace rule opens it after the risk rating. '
+        'Sessions with named sudo commands require approval in the web console. Do not open another '
         'session; call work_session_get and proceed once data.status is active, or stop '
         'if it is rejected, cancelled, expired, revoked, or completed, since those never become active. '
         + ADMISSION_STATE_DESCRIPTION
@@ -188,6 +187,7 @@ async def work_session_create(
 ) -> ToolResponse:
     """Create a Work Session for auditable, approval-gated infrastructure access."""
     token = kwargs.get('token')
+    sudo_commands = sudo.trim_commands(sudo_commands)
     if problem := sudo.validate_commands(sudo_commands, sudo_reason):
         return error_response(problem, region=region, workspace=workspace)
 
@@ -222,7 +222,9 @@ async def work_session_create(
         region=region,
         workspace=workspace,
     ):
-        return sudo.explain_refusal(err, create=True) if sudo_commands else err
+        if sudo_commands or err.get('outcome_unknown'):
+            return sudo.explain_refusal(err, create=True)
+        return err
 
     # A new session commonly lands in `pending`, for its risk rating or for a person's
     # approval. Report that as `pending_approval`, so the agent waits instead of running
@@ -432,6 +434,13 @@ async def work_session_update(
 ) -> ToolResponse:
     """Partially update a Work Session."""
     token = kwargs.get('token')
+    if sudo_commands == []:
+        return error_response(
+            'This tool only adds commands. Omit sudo_commands or provide at least one command.',
+            region=region,
+            workspace=workspace,
+        )
+    sudo_commands = sudo.trim_commands(sudo_commands)
     if problem := sudo.validate_commands(sudo_commands, sudo_reason):
         return error_response(problem, region=region, workspace=workspace)
 
@@ -495,7 +504,9 @@ async def work_session_update(
         region=region,
         workspace=workspace,
     ):
-        return sudo.explain_refusal(err, create=False) if sudo_commands else err
+        if sudo_commands or err.get('outcome_unknown'):
+            return sudo.explain_refusal(err, create=False)
+        return err
 
     # Queued modification (server 202): http_client hides 2xx status codes, so branch on the body marker (ADR 0015).
     if isinstance(result, dict) and result.get('pending_modification_request'):

@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from tools.command.submission import _CommandRecord
 from utils.common import (
     SESSION_SUDO_GUIDANCE,
+    SESSION_SUDO_MFA_GUIDANCE,
     WORK_SESSION_PURPOSE_APPROVAL_HINT,
     exclude_none,
     pending_approval_response,
@@ -32,14 +33,7 @@ _SUDO_DENIAL_HINTS: dict[str, str] = {
         'sudo was denied by runtime risk assessment; this command is not '
         'permitted in this Work Session.'
     ),
-    'SUDO_POLICY_MFA_REQUIRED': (
-        'sudo was denied: a Work Session sudo policy covers this command, but '
-        'it is not a session-authorized sudo policy and a command runs '
-        'non-interactively, so it can never supply MFA. A human must set '
-        'session_authorized on that policy in the Alpacon web console '
-        '(the policy must be tied to a usable Work Session). '
-        'Re-run once it is set.'
-    ),
+    'SUDO_POLICY_MFA_REQUIRED': 'sudo was denied. ' + SESSION_SUDO_MFA_GUIDANCE,
     'SUDO_INTENT_DEVIATION': (
         'sudo was denied: Alpacon found that the command falls outside the Work '
         "Session's stated purpose, and an approval request was created. Either "

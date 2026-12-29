@@ -64,8 +64,9 @@ class TestSudoDenialHint:
         assert hint is not None
         # A policy matched, but it does not authorize sudo for the session.
         assert 'session-authorized sudo policy' in hint
-        assert 'session_authorized' in hint
-        assert 'Alpacon web console' in hint
+        assert 'work_session_update' in hint
+        assert 'sudo_commands' in hint
+        assert 'approve in the web console' in hint
 
     def test_intent_deviation(self):
         out = {'result': 'Alpacon denied this sudo command (SUDO_INTENT_DEVIATION).\n'}
