@@ -9,6 +9,7 @@ from tools.command.submission import _CommandRecord
 from utils.common import (
     SESSION_SUDO_GUIDANCE,
     SESSION_SUDO_MFA_GUIDANCE,
+    SUDO_RETRY_CAUTION,
     WORK_SESSION_PURPOSE_APPROVAL_HINT,
     exclude_none,
     pending_approval_response,
@@ -27,7 +28,7 @@ _SUDO_DENIAL_HINTS: dict[str, str] = {
     ),
     'SUDO_APPROVAL_REQUIRED': (
         'sudo needs human approval: an approval request was created. Re-run '
-        'after a reviewer approves it.'
+        f'after a reviewer approves it. {SUDO_RETRY_CAUTION}'
     ),
     'SUDO_RISK_DENIED': (
         'sudo was denied by runtime risk assessment; this command is not '
@@ -41,7 +42,7 @@ _SUDO_DENIAL_HINTS: dict[str, str] = {
         'it was always meant to cover—restate that purpose in prose with '
         'work_session_update(description=...) and re-run. Never put the command '
         'text in the description. It is a purpose statement for the approver and '
-        'nothing in it is executed. ' + WORK_SESSION_PURPOSE_APPROVAL_HINT
+        f'nothing in it is executed. {WORK_SESSION_PURPOSE_APPROVAL_HINT} {SUDO_RETRY_CAUTION}'
     ),
     'SUDO_COMMAND_NOT_AUTHORIZED': (
         'sudo was denied: the command carries no requesting identity, so no '
@@ -53,7 +54,7 @@ _SUDO_DENIAL_HINTS: dict[str, str] = {
         'session with work_session_update(scopes=[...]), keeping every scope you need. '
         'Name the commands in sudo_commands. Next time, request "command" and "sudo" '
         'together for system changes or protected reads. '
-        + WORK_SESSION_PURPOSE_APPROVAL_HINT
+        f'{WORK_SESSION_PURPOSE_APPROVAL_HINT} {SUDO_RETRY_CAUTION}'
     ),
     # These three never advise a re-run: another sudo call in the same command may
     # carry a rejected or expired approval, which rules one out.
@@ -136,10 +137,12 @@ _HELD_STATUS_PATH_RE = re.compile(r'(/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+/?')
 _HELD_STATUS_PATH_MAX_LENGTH = 256
 
 _HELD_WAIT_HINT = (
-    '{deadline} Approval does not resume this command. Wait by calling '
-    'check_command_status with command_id {command_id} and reading '
-    'data.sudo_grant_status: once it reads authorized, re-submit the whole '
-    'command; on rejected, stop; on expired, ask the user whether to re-submit '
+    '{deadline} Approval does not resume this command. When calling '
+    'check_command_status with command_id {command_id}, read '
+    f'data.sudo_grant_status. {SUDO_RETRY_CAUTION} '
+    'Only re-submit the whole command if the grant is authorized, the Work '
+    'Session permits execution and any deadline has not passed. '
+    'On rejected, stop. On expired, ask the user whether to re-submit '
     'it for a new approval; on null or used, another submission of the line '
     'took the approval, so stop and ask the user. held turning null while it '
     'still reads pending_approval means the request was cancelled, so stop and '
@@ -200,11 +203,13 @@ _UNBOUND_GRANT_HINT = (
 _SETTLED_GRANT_HINTS = {
     'authorized': (
         'data.sudo_grant_status reads authorized, which follows the newest sudo '
-        'grant of this command. If an earlier result for this command carried '
-        'held, its approval was granted: re-submit the whole command, unless that '
-        'held.expires_at has passed, then ask the user whether to re-submit. If '
-        'none did, the grant can belong to another sudo call in the line that '
-        'succeeded on its own, so do not re-submit; ask the user.'
+        f'grant of this command. {SUDO_RETRY_CAUTION} '
+        'If an earlier result for this command carried held, its approval was '
+        'granted. If none did, the grant can belong to another sudo call in the '
+        'line that succeeded on its own, so do not re-submit; ask the user. '
+        'For a previously held grant, only re-submit the whole command if the '
+        'Work Session permits execution. If held.expires_at has passed, ask '
+        'the user whether to request a new approval instead.'
     ),
     'rejected': (
         'The sudo grant was rejected. Do not re-submit the command; tell the user.'
@@ -258,6 +263,25 @@ def _held_status_path(value: JsonValue) -> str | None:
     ):
         return value
     return None
+
+
+def _open_sudo_grant(record: _CommandRecord) -> bool:
+    held = record.get('held')
+    if (
+        not isinstance(held, dict)
+        or record.get('sudo_grant_status', 'pending_approval') != 'pending_approval'
+    ):
+        return False
+    deadline = _held_deadline(held.get('expires_at'))
+    return deadline is None or deadline > datetime.now(UTC)
+
+
+def _live_sudo_approval(record: _CommandRecord) -> bool:
+    if not _open_sudo_grant(record):
+        return False
+    # A second denial may require immediate intervention even if one grant is open.
+    codes = _sudo_denial_codes(record)
+    return bool(codes) and all(code in _SUDO_APPROVAL_CODES for code in codes)
 
 
 def _held_approval(
@@ -343,6 +367,19 @@ def _attach_sudo_denial(
     others = dict.fromkeys(
         c for c in human if c not in _SUDO_APPROVAL_CODES and c != code
     )
+    if held and 'message' not in held and not hard and not others:
+        reason = (
+            'The command fell outside the Work Session’s stated purpose.'
+            if code == 'SUDO_INTENT_DEVIATION'
+            else 'The sudo invocation needed human approval.'
+        )
+        sudo_denial['message'] = (
+            f'{reason} The command finished with a sudo denial. Approval cannot restart it.'
+        )
+        sudo_denial['next_action'] = (
+            'Use check_command_status for this command_id. '
+            'Do not resubmit while the grant is pending.'
+        )
     notes = [
         *([_HELD_HARD_NOTE.format(code=hard)] if hard else []),
         *(

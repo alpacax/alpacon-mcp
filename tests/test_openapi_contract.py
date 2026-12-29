@@ -601,7 +601,9 @@ def canned_response(tool, method, path, params) -> JsonValue:
             'sudo_policies': [],
         }
     if tool == 'work_session_get':
-        return cast(JsonValue, work_session_body())
+        return cast(JsonValue, work_session_body(id=VALID_SERVER_ID))
+    if tool == 'get_approval_request':
+        return {'id': VALID_SERVER_ID, 'status': 'approved'}
     if path.startswith('/api/events/commands/'):
         return {
             'id': VALID_SERVER_ID,

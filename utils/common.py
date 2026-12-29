@@ -54,10 +54,15 @@ WORK_SESSION_SCOPE_GUIDANCE = (
     'user service, scopes=["command"] is enough.'
 )
 
+SUDO_RETRY_CAUTION = (
+    'If an earlier part of the command already ran and is unsafe to repeat, '
+    'ask the user first.'
+)
+
 _REQUEST_SESSION_SUDO = (
     'Use work_session_update with sudo_commands on this session. '
     'A person must approve in the web console. '
-    'Check data.sudo_policies with work_session_get before rerunning the command.'
+    f'Check data.sudo_policies with work_session_get before rerunning the command. {SUDO_RETRY_CAUTION}'
 )
 SESSION_SUDO_GUIDANCE = (
     'This session has no sudo policy covering the command. ' + _REQUEST_SESSION_SUDO
@@ -107,7 +112,7 @@ _NEXT_ACTION_BY_CATEGORY: dict[str, str] = {
     'SUDO_APPROVAL_REQUIRED': (
         'A human must approve this out-of-band (Alpacon web console or Slack). '
         'You cannot approve it yourself. Wait for approval, then retry; do not '
-        'repeatedly resubmit.'
+        f'repeatedly resubmit. {SUDO_RETRY_CAUTION}'
     ),
     'WORK_SESSION_PENDING': (
         'A human must approve this Work Session out-of-band (Alpacon web console '
@@ -131,7 +136,7 @@ _NEXT_ACTION_BY_CATEGORY: dict[str, str] = {
         'The policy does not exist yet: an admin must approve this request '
         'out-of-band (Alpacon web console or Slack). You cannot approve it '
         'yourself. Wait for the decision, then retry the sudo command; do not '
-        'resubmit, which only creates a duplicate request.'
+        f'resubmit, which only creates a duplicate request. {SUDO_RETRY_CAUTION}'
     ),
     'SUDO_POLICY_MFA_REQUIRED': SESSION_SUDO_MFA_GUIDANCE,
     'SUDO_INTENT_DEVIATION': (
@@ -140,23 +145,22 @@ _NEXT_ACTION_BY_CATEGORY: dict[str, str] = {
         'reviewer to approve it out-of-band, or restate in prose what the session is '
         'actually for with work_session_update(description=...). Never put the '
         'command text there. The description is a purpose statement for the '
-        'approver and nothing in it is executed. ' + WORK_SESSION_PURPOSE_APPROVAL_HINT
+        f'approver and nothing in it is executed. {WORK_SESSION_PURPOSE_APPROVAL_HINT} {SUDO_RETRY_CAUTION}'
     ),
     'WORK_SESSION_SCOPE_NOT_ALLOWED': _SCOPE_NOT_ALLOWED_NEXT_ACTION,
     'WORK_SESSION_EXTENSION_PENDING': (
         'A human must approve this extension request out-of-band (Alpacon web '
         'console or Slack); the approver may adjust the requested expiry. The '
         'session keeps its prior expires_at until then. You cannot approve it '
-        'yourself. Poll work_session_get and read expires_at once it changes; '
+        'yourself. Verify expires_at with work_session_get after the decision; '
         'do not resubmit work_session_extend, which only files a second '
         'request.'
     ),
     'WORK_SESSION_MOD_PENDING': (
         'A human must approve this modification out-of-band (Alpacon web console '
-        'or Slack); it then applies by itself. You cannot approve it yourself. Poll '
-        'work_session_get until pending_modification_request is cleared, then check '
-        'that the change is there. If it is not, the request was not approved: tell '
-        'the user. Do not send the update again.'
+        'or Slack); it then applies by itself. You cannot approve it yourself. Use '
+        'work_session_get to check the actual values when pending_modification_request '
+        'clears. Clearance alone does not mean approval. Do not send the update again.'
     ),
     'APPROVAL_DECISION_HUMAN_ONLY': (
         'Surface this request to a human reviewer; only a human can approve or '

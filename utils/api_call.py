@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 from pydantic import HttpUrl
 
+from utils.approval_wait import offer_request
 from utils.common import (
     DEFAULT_REFUSAL_RENDERING,
     RefusalRendering,
@@ -89,11 +90,11 @@ def _held_write_response(
         message += ' Save the one-time key in resource.key now. The token works only after approval.'
 
     location = f' ({review_url})' if review_url else ''
-    return pending_approval_response(
+    response = pending_approval_response(
         message,
         category='HELD_WRITE_PENDING',
         next_action=(
-            'Tell the user what is waiting and share the review link if present. '
+            'Include the review link if present when telling the user what is waiting. '
             f'A person reviews and decides the request in the Alpacon web console{location}. '
             'Look for it in the list of approval requests. '
             'You cannot approve it. The server applies the change on approval. '
@@ -108,6 +109,7 @@ def _held_write_response(
         },
         **context,
     )
+    return offer_request(response, approval_id, body)
 
 
 async def http_call_response(

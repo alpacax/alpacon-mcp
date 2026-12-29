@@ -4,6 +4,7 @@ from typing import Annotated
 
 from pydantic import Field
 
+from utils import approval_wait
 from utils.api_call import http_call_response
 from utils.common import (
     PAGE_DESCRIPTION,
@@ -753,8 +754,7 @@ async def list_registration_tokens(
         '(e.g., `prod-web-2026-q2`) for clean rotation later. `allowed_groups` '
         'decides who can reach the new servers: when several groups qualify, ask '
         'the user which one instead of picking. On pending_approval, save '
-        '`resource.key` now. It works only after approval. Follow next_action '
-        'and do not create another token. '
+        f'`resource.key` now. It works only after approval. {approval_wait.GUIDANCE} Do not create another token. '
         'Related: list_iam_groups (find group IDs), list_registration_tokens, delete_registration_token, get_registration_guide.'
     ),
     annotations=ADDITIVE,

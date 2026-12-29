@@ -256,11 +256,13 @@ async def test_unexpected_policy_change_needs_rejection(
     mock_http_client.patch.return_value = {
         **ACTIVE,
         'pending_modification_request': {
-            'changes': {'sudo_policies': [*changed, POLICY]}
+            'id': 'change-1',
+            'changes': {'sudo_policies': [*changed, POLICY]},
         },
     }
     result = await work_session_update(**UPDATE)
     assert 'reject this request' in result['next_action']
+    assert 'next_tool_call' not in result
     assert LOGS in result['next_action']
     if changed:
         assert all(c in result['next_action'] for c in changed[0]['commands'])
@@ -322,6 +324,7 @@ async def test_create_flags_broad_commands(mock_http_client, mock_token_manager)
     }
     result = await work_session_create(**TARGET, **CREATE, sudo_commands=['*'])
     assert 'broad' in result['next_action']
+    assert 'next_tool_call' not in result
     assert 'Slack' not in result['message'] + result['next_action']
 
 

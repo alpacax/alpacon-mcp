@@ -15,6 +15,7 @@ from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import Field
 
 from utils import (
+    approval_wait,
     local_signal,
     mfa_elicitation,
     mfa_step_up,
@@ -50,7 +51,7 @@ from utils.logger import describe_for_log, get_logger
 from utils.notification_context import ConsoleLinks, capture_console_links
 from utils.recovery_hints import enrich_error_response
 from utils.response_warning import with_response_warning
-from utils.session_admission import explain_refused_wait
+from utils.session_admission import explain_refused_wait, offer_admission_wait
 from utils.types import JsonValue, ToolErrorResponse, ToolResponse, ToolResult
 from utils.workspace_resolver import resolve_workspace
 
@@ -590,6 +591,8 @@ async def _attach_refused_session_wait(
         )
         for refusal in refusals:
             explain_refused_wait(refusal, session)
+            # Even a session approved since the refusal can still await activation.
+            offer_admission_wait(refusal, session, session_id)
     except (UpstreamAuthError, MfaStepUpRequired):
         raise
     except Exception:
@@ -888,6 +891,8 @@ def mcp_tool_handler(
         validated = with_token_validation(
             handled, requires_workspace=requires_workspace
         )
+        if 'wait_since' in inspect.signature(func).parameters:
+            validated = approval_wait.bounded(validated)
         logged = with_logging(validated)
 
         # Deliberately local: server.py builds the MCP server at module

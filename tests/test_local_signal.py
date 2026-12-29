@@ -2437,6 +2437,7 @@ async def test_upstream_refusal_link_preserves_tool_response(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures('fixed_wait_start')
 async def test_pending_command_row_link_preserves_tool_response(
     monkeypatch, desktop_notifications
 ):

@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import Field
 
 from utils.common import error_response
+from utils.session_admission import offer_admission_wait, offer_change
 from utils.types import ToolResponse
 
 OMIT_SUDO = 'Leave out `sudo` and its options.'
@@ -319,4 +320,8 @@ def check_result(
         actions.append(response['next_action'])
     if actions:
         response['next_action'] = ' '.join(actions)
-    return response
+    if affected or broad:
+        return response
+    if response.get('category') == 'WORK_SESSION_MOD_PENDING':
+        return offer_change(response, modification)
+    return offer_admission_wait(response, session, response.get('session_id'))
