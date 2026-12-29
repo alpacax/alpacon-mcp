@@ -503,7 +503,10 @@ REFUSAL_GATE_HINT: dict[str, str] = {
     'risk': (
         "Alpacon's risk review refused this, and no decision is pending. Tell the user."
     ),
-    'sudo': 'The sudo policy refused this. ' + _REQUEST_SESSION_SUDO,
+    'sudo': (
+        'The sudo policy refused this. A human must change the Work Session sudo '
+        'policy in the Alpacon web console; you cannot grant it yourself.'
+    ),
     'block': (
         'A person has blocked AI agent access. Stop and tell the person you are '
         'working for. Retrying will not succeed.'

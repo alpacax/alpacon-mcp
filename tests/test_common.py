@@ -192,12 +192,6 @@ class TestSudoDenialNextActions:
     def test_category_has_own_next_action(self, category):
         assert _NEXT_ACTION_BY_CATEGORY[category].strip()
 
-    def test_sudo_gate_names_the_request_tool(self):
-        hint = REFUSAL_GATE_HINT['sudo']
-        assert 'work_session_update' in hint
-        assert 'sudo_commands' in hint
-        assert 'approve in the web console' in hint
-
     def test_policy_mfa_required_names_the_policy_edit(self):
         # _DEFAULT_NEXT_ACTION is SUDO_APPROVAL_REQUIRED's own text, so a key
         # silently pointing at it still passes a non-emptiness check.

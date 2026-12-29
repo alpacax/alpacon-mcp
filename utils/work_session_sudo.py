@@ -49,7 +49,10 @@ def validate_commands(commands: list[str], reason: str | None) -> str | None:
             char != ' ' and unicodedata.category(char) in {'Cc', 'Cf', 'Zl', 'Zp', 'Zs'}
             for char in command
         ):
-            return 'Invalid sudo_commands item. Use plain visible characters.'
+            return (
+                'Invalid sudo_commands item. Use plain visible characters. '
+                'Leave that command out. It may need approval when it runs.'
+            )
         if (
             command.startswith('-')
             or posixpath.basename(command.partition(' ')[0]) == 'sudo'

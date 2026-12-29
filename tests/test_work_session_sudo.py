@@ -501,7 +501,10 @@ async def test_plain_visible_characters(mock_http_client, mock_token_manager, ch
     result = await work_session_create(
         **TARGET, **CREATE, sudo_commands=[COMMAND, LOGS + char]
     )
-    assert 'Use plain visible characters.' in result['message']
+    assert (
+        'Use plain visible characters. Leave that command out. It may need approval when it runs.'
+        in result['message']
+    )
     mock_http_client.post.assert_not_called()
 
 
