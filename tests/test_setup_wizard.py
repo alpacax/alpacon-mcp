@@ -1,5 +1,6 @@
 """Tests for the setup wizard: region validation, the token file and the connection test."""
 
+import json
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -163,3 +164,30 @@ class TestUnusableTokenFile:
         output = capsys.readouterr().out
         assert 'must hold a JSON object of regions, found list' in output
         assert '- staging' in output
+
+
+@pytest.mark.parametrize(('command', 'answers'), WRITERS)
+def test_replacing_a_token_keeps_the_rest_of_the_file(
+    home_token_file, command, answers
+):
+    """The pinned url decides the API host, so a new token must not drop it."""
+    entry = {'token': 'old', 'url': 'https://pinned.example.com', 'note': 'kept'}
+    home_token_file.write_text(
+        json.dumps({'ap1': {'production': entry, 'staging': 's'}, 'us1': {'dr': 'd'}})
+    )
+
+    _run(command, answers)
+
+    assert json.loads(home_token_file.read_text()) == {
+        'ap1': {'production': {**entry, 'token': 'new'}, 'staging': 's'},
+        'us1': {'dr': 'd'},
+    }
+
+
+@pytest.mark.parametrize(('command', 'answers'), WRITERS)
+def test_a_bare_token_entry_stays_a_string(home_token_file, command, answers):
+    home_token_file.write_text('{"ap1": {"production": "old"}}')
+
+    _run(command, answers)
+
+    assert json.loads(home_token_file.read_text()) == {'ap1': {'production': 'new'}}

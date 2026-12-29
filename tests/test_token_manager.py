@@ -168,6 +168,19 @@ class TestGetBaseURLOverride:
         tm = token_file({'ap1': {'production': {'token': 't', 'url': 'https://x'}}})
         assert tm.get_base_url_override('ap1', 'staging') is None
 
+    def test_replacing_a_token_keeps_the_other_fields(self, token_file, tmp_path):
+        entry = {'token': 'old', 'url': 'https://pinned.example.com', 'note': 'kept'}
+        tm = token_file({'us1': {'production': entry}})
+
+        tm.set_token('us1', 'production', 'new')
+
+        saved = json.loads((tmp_path / 'token.json').read_text())
+        assert saved == {'us1': {'production': {**entry, 'token': 'new'}}}
+        assert (
+            tm.get_base_url_override('us1', 'production')
+            == 'https://pinned.example.com'
+        )
+
 
 class TestNonObjectRegionValue:
     """A top-level value that is not an object holds no tokens and is kept on save."""

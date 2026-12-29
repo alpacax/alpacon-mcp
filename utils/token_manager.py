@@ -51,6 +51,12 @@ def read_token_file(path: Path) -> dict[str, JsonValue]:
     return tokens
 
 
+def entry_with_token(entry: JsonValue, token: str) -> JsonValue:
+    """The entry with its token replaced; an object keeps its other fields, such as a
+    pinned ``url``, and anything else becomes the bare token string."""
+    return {**entry, 'token': token} if isinstance(entry, dict) else token
+
+
 class TokenManager:
     """Reads and writes the region -> workspace -> token store in the config file."""
 
@@ -138,8 +144,7 @@ class TokenManager:
         if not isinstance(workspaces, dict):  # absent, or not an object to add to
             workspaces = self.tokens[region] = {}
 
-        # Simplified structure: region -> workspace -> token (string only)
-        workspaces[workspace] = token
+        workspaces[workspace] = entry_with_token(workspaces.get(workspace), token)
 
         self._save_tokens()
 

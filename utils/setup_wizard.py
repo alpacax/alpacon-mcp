@@ -9,7 +9,13 @@ from typing import cast
 
 from .error_handler import SERVED_REGIONS, validate_region_format
 from .http_client import AlpaconHTTPClient
-from .token_manager import TokenFileError, TokenManager, read_token_file
+from .token_manager import (
+    TokenFileError,
+    TokenManager,
+    entry_with_token,
+    read_token_file,
+)
+from .types import JsonValue
 
 
 def _region_accepted(region: str) -> bool:
@@ -38,13 +44,13 @@ def get_local_config_path() -> Path:
     return config_dir / 'token.json'
 
 
-def load_existing_config(config_path: Path) -> dict[str, dict[str, str]]:
+def load_existing_config(config_path: Path) -> dict[str, dict[str, JsonValue]]:
     """Load a token.json; an absent file reads as empty. Raises TokenFileError for a
     file that cannot be read as a JSON object."""
-    return cast(dict[str, dict[str, str]], read_token_file(config_path))
+    return cast(dict[str, dict[str, JsonValue]], read_token_file(config_path))
 
 
-def _load_config_to_update(config_path: Path) -> dict[str, dict[str, str]]:
+def _load_config_to_update(config_path: Path) -> dict[str, dict[str, JsonValue]]:
     """Load the token.json a command is about to rewrite. Exits with status 1 if it is
     unusable, because saving would discard the tokens it may still hold."""
     try:
@@ -56,7 +62,7 @@ def _load_config_to_update(config_path: Path) -> dict[str, dict[str, str]]:
         sys.exit(1)
 
 
-def _load_config_to_list(config_path: Path) -> dict[str, dict[str, str]]:
+def _load_config_to_list(config_path: Path) -> dict[str, dict[str, JsonValue]]:
     """Load a token.json for display; an unusable one is reported and reads as empty."""
     try:
         return load_existing_config(config_path)
@@ -65,7 +71,7 @@ def _load_config_to_list(config_path: Path) -> dict[str, dict[str, str]]:
         return {}
 
 
-def save_config(config: dict[str, dict[str, str]], config_path: Path) -> None:
+def save_config(config: dict[str, dict[str, JsonValue]], config_path: Path) -> None:
     with open(config_path, 'w') as f:
         json.dump(config, f, indent=2)
 
@@ -154,7 +160,7 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
     # Update config
     if region not in config:
         config[region] = {}
-    config[region][workspace] = token
+    config[region][workspace] = entry_with_token(config[region].get(workspace), token)
 
     # Save config
     try:
@@ -259,7 +265,7 @@ def add_workspace() -> None:
     # Update and save
     if region not in config:
         config[region] = {}
-    config[region][workspace] = token
+    config[region][workspace] = entry_with_token(config[region].get(workspace), token)
 
     try:
         save_config(config, config_path)
