@@ -507,10 +507,11 @@ A 409 refusal carries these fields only with a valid `reason_class`; any other
 execution plan while the previous step's command has not finished is not created.
 The server answers HTTP 409 with `code` `command_execution_plan_step_waiting`,
 `decision: "held"`, and a `wait_for_command` step that names the previous command.
-`execute_command` and `execute_file` then return `status: "held"`, not an error,
-with that `code`, the typed fields above, and `previous_command`. They read the
+The server holds only a shell command this way, not an `execute_file` run.
+`execute_command` then returns `status: "held"`, not an error,
+with that `code`, the typed fields above, and `previous_command`. It reads the
 previous command for up to 60 seconds, or `timeout` if shorter, slow reads
-included, and stop once it finishes, ends without running, or waits for its
+included, and stops once it finishes, ends without running, or waits for its
 purpose or a person's approval, or once its Work Session is paused or has ended.
 `previous_command` holds its `command_id`, its `status`, `finished`, and
 `exit_code` once it has finished; only `command_id` is present when it could not
@@ -522,9 +523,10 @@ send the command again only if the step succeeds, and to tell the user if it
 fails or never runs. A previous command that the session's assignee must confirm also carries
 `approval_lane: "assignee"`. A paused or ended session adds `work_session_status`
 and the other pause fields described above to the held result, also when the
-previous command has finished or never ran. When
-`execute_file` already wrote the script with `write_file`, `next_action` says to
-leave out `write_file` and `overwrite` when sending it again. With `wait: false`
+previous command has finished or never ran. `next_tool_call` is present only
+while reading the previous command again is the next move, so it is left out once
+that command finished or never ran, waits for its purpose, or its session is
+paused or has ended. With `wait: false`
 on `execute_command`, and in an `execute_command_multi_server` entry, the held
 result returns at once with only `command_id`; a batch counts the entry in
 `failed_count`, since the command was not accepted. The tool never resends the command: decide what to send next.

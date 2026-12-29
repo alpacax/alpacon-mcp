@@ -2,7 +2,7 @@
 
 from http import HTTPStatus
 
-from tools.command.pause import _attach_work_session_pause
+from tools.command.pause import _attach_work_session_pause, _work_session_status
 from tools.command.submission import _COMMAND_REFUSED
 from utils.common import (
     WORK_SESSION_ENDED_STATUSES,
@@ -113,10 +113,26 @@ async def _await_previous_step(
     pause: ToolResponse = {}
 
     async def halted(command: dict[str, JsonValue]) -> bool:
-        pause.clear()
-        await _attach_work_session_pause(
-            pause, command, region=region, workspace=workspace, token=token
+        read: ToolResponse = {}
+        marked = command.get('work_session_paused') is True
+        # The server marks only the command that triggered a pause, so any other
+        # command shows a paused or ended session in the session's status alone.
+        stopped = _work_session_status(command.get('work_session')) in (
+            'paused',
+            *WORK_SESSION_ENDED_STATUSES,
         )
+        await _attach_work_session_pause(
+            read,
+            {**command, 'work_session_paused': True} if stopped else command,
+            region=region,
+            workspace=workspace,
+            token=token,
+        )
+        if not marked:
+            read.pop('work_session_paused', None)
+        # Kept only once complete: the deadline can cut off the session read.
+        pause.clear()
+        pause.update(read)
         return 'next_action' in pause
 
     row = await await_command_settled(
@@ -145,6 +161,13 @@ async def _await_previous_step(
         # A session that is active again has nothing left to report.
         if pause and pause['work_session_status'] != 'active':
             state, next_action = _paused_state(held, pause, row, state, next_action)
+        if (
+            previous['finished']
+            or row.get('status') in (*_COMMAND_REFUSED, 'awaiting_purpose')
+            or 'next_action' in pause
+        ):
+            # It reads the previous command, which is no longer the next move.
+            held.pop('next_tool_call', None)
     held['message'] = f'{_PLAN_STEP_HELD} {state} {_PLAN_STEP_DECIDE}'
     held['next_action'] = next_action
     return held
@@ -204,12 +227,12 @@ def _paused_state(
         if key not in ('message', 'next_action', 'denial_code')
     )
     session, status = pause['work_session_status'], row.get('status')
+    ended = session in WORK_SESSION_ENDED_STATUSES
     paused = pause.get('message') or (
-        'The Work Session is paused.'
-        if session == 'paused'
+        f'The Work Session is {session}.'
+        if ended or session == 'paused'
         else 'That command records a Work Session pause.'
     )
-    ended = session in WORK_SESSION_ENDED_STATUSES
     settled = row.get('handled_at') is not None or status in _COMMAND_REFUSED
     # None for a cancelled command, or a session neither paused nor ended.
     guidance = pause.get('next_action')
