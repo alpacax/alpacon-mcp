@@ -64,8 +64,9 @@ class TestSudoDenialHint:
         assert hint is not None
         # A policy matched, but it does not authorize sudo for the session.
         assert 'session-authorized sudo policy' in hint
-        assert 'session_authorized' in hint
-        assert 'Alpacon web console' in hint
+        assert 'work_session_update' in hint
+        assert 'sudo_commands' in hint
+        assert 'approve in the web console' in hint
 
     def test_intent_deviation(self):
         out = {'result': 'Alpacon denied this sudo command (SUDO_INTENT_DEVIATION).\n'}
@@ -368,7 +369,8 @@ def test_no_worksession_policy_hint_names_the_request_tool():
     """The hint must not claim a policy cannot be asked for through MCP anymore."""
     hint = _SUDO_DENIAL_HINTS['SUDO_NO_WORKSESSION_POLICY']
 
-    assert 'request_sudo_policy' in hint
+    assert 'work_session_update' in hint
+    assert 'sudo_commands' in hint
     assert 'no MCP tool' not in hint
     assert 'approve' in hint
 
@@ -377,7 +379,9 @@ def test_no_worksession_policy_next_action_names_the_request_tool():
     """The structured next action carries the same route as the hint."""
     next_action = _NEXT_ACTION_BY_CATEGORY['SUDO_NO_WORKSESSION_POLICY']
 
-    assert 'request_sudo_policy' in next_action
+    assert 'work_session_update' in next_action
+    assert 'sudo_commands' in next_action
+    assert 'web console' in next_action
 
 
 _HELD_COMMAND_ID = '0a6f4d9c-2232-4703-b924-b370229ba52f'
@@ -430,6 +434,53 @@ _TODAYS_SUDO_DENIAL = pending_approval_response(
 )
 
 
+@pytest.mark.parametrize(
+    'request_id', [None, _HELD_REQUEST_ID], ids=['policy', 'approved']
+)
+@pytest.mark.parametrize('session', ['paused', 'expired', 'completed'])
+@pytest.mark.asyncio
+async def test_successful_sudo_keeps_its_result(
+    mock_http_client, mock_token_manager, request_id, session
+):
+    row = _sudo_held_row(
+        status='success',
+        success=True,
+        exit_code=0,
+        result='uid=0(root)\n',
+        held=None,
+        sudo_grant_status='authorized',
+        sudo_approval_request_id=request_id,
+        work_session={'status': session},
+    )
+    mock_http_client.get.return_value = row
+    response = await check_command_status(
+        command_id=_HELD_COMMAND_ID, workspace='testworkspace', region='ap1'
+    )
+    assert response == {
+        'status': 'success',
+        'data': row,
+        'command_id': _HELD_COMMAND_ID,
+        'workspace': 'testworkspace',
+        'region': 'ap1',
+    }
+
+
+@pytest.mark.asyncio
+async def test_sudo_retry_warning_reaches_agents():
+    warning = 'If an earlier part of the command already ran and is unsafe to repeat, ask the user first.'
+    descriptions = await tool_descriptions()
+    for tool in (
+        'check_command_status',
+        'execute_command',
+        'execute_file',
+        'execute_command_multi_server',
+        'state_command_purpose',
+        'list_commands',
+    ):
+        assert warning in descriptions[tool]
+    assert warning in _NEXT_ACTION_BY_CATEGORY['SUDO_APPROVAL_REQUIRED']
+
+
 class TestHeldSudoApproval:
     """The command detail's `held` rides the sudo pending result (#469)."""
 
@@ -439,6 +490,26 @@ class TestHeldSudoApproval:
         return await check_command_status(
             command_id=_HELD_COMMAND_ID, workspace='testworkspace', region='ap1'
         )
+
+    @pytest.mark.asyncio
+    async def test_partial_execution_requires_confirmation_before_unsafe_repeat(
+        self, mock_http_client, mock_token_manager
+    ):
+        warning = 'If an earlier part of the command already ran and is unsafe to repeat, ask the user first.'
+        row = _sudo_held_row(
+            command='sudo systemctl restart app && sudo systemctl restart worker',
+            result='Restarted app.\n' + _denial_lines('SUDO_APPROVAL_REQUIRED'),
+            held=_held(),
+        )
+        pending = await self._check(mock_http_client, row)
+        hint = pending['sudo_denial']['wait_hint']
+        assert hint.index(warning) < hint.index('re-submit the whole command')
+        row.update(held=None, sudo_grant_status='authorized')
+        authorized = await self._check(mock_http_client, row)
+        action = authorized['sudo_denial']['next_action']
+        assert action.index(warning) < action.index('re-submit the whole command')
+        assert warning in authorized['sudo_hint']
+        mock_http_client.post.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_check_command_status_carries_the_held_approval(

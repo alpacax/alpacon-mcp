@@ -2,6 +2,17 @@
 Every action runs in a Work Session, approvals go to a human, denials are structured."""
 
 from server import mcp
+from utils.common import SUDO_RETRY_CAUTION
+
+_WAIT = """When a person first needs to decide, tell the user now in one sentence what
+waits, who can decide, where and that you will continue automatically after approval.
+Say nothing during risk rating. If it leads to human approval, tell the user then.
+Follow `next_tool_call` now unless `next_action` gives a delay.
+Repeat quietly with the same `wait_since` while offered. Never resubmit accepted work. At 15 minutes,
+tell the user once what is waiting, for whom and where. Stop checking and say you
+can resume when they tell you it is ready. On refusal, cancellation or expiry,
+stop and report the reason. Before waiting or rerunning, check the Work Session,
+even after sudo approval. Wait for Resume if paused and stop if it ended."""
 
 
 @mcp.prompt()
@@ -11,7 +22,8 @@ def work_session_workflow(intent: str, servers: str = '') -> str:
     return f"""You are operating Alpacon as an AI agent over MCP. Goal: {intent}{target}
 
 In Alpacon there is NO out-of-session path: every command, file transfer, or connection
-must belong to an approved Work Session. Follow this order.
+must belong to an approved Work Session.
+{_WAIT}
 
 1. Declare intent and minimal scope, then call `work_session_create`.
    - Required arguments: `workspace`, `scopes` (list), `servers` (list of UUIDs),
@@ -24,24 +36,29 @@ must belong to an approved Work Session. Follow this order.
      Work Session sudo policy already covers the command, a sudo invocation is denied at
      once—a human can clear some denials before you rerun the command, and others leave
      no request a human can unblock.
-     Request `sudo` only when the work genuinely requires root. Interactive `websh`/`editor`
-     access requires human presence (MFA) and is not available to you.
+     If the task changes system files, packages or system services or reads protected
+     files or logs, open the session with scopes=["command","sudo"]. You can request the
+     scope before you know the exact commands. If you know them, name them in
+     sudo_commands. Adding sudo later usually asks a person a second time. If your account
+     can do the whole task itself, such as editing its own files or restarting its own
+     user service, scopes=["command"] is enough.
+     If needed later, add sudo_commands to this session with work_session_update.
+     A person approves them in the web console.
+     Interactive `websh`/`editor` access requires human presence (MFA) and is unavailable.
    - Scope to the specific target servers only—do not request workspace-wide access.
 
 2. Handle the result by status:
    - `pending_approval`: the session is not active yet, and `admission_state` says what it
      waits for when the server reports it. On `risk_band_pending` the server is still
-     rating the session's risk and has asked no approver, so wait for the rating. On
+     rating the session's risk and has asked no approver, so wait without a message. On
      `approval_pending`, or when it is absent, a human must decide: you cannot approve
-     your own work, since an agent has no presence (MFA). Surface the request to a human
-     and wait for the decision. One request per action is enough; resubmitting only creates
-     duplicates. Use `explain_approval_decision` (pass `workspace`) to relay why a human
-     must act out-of-band. Check `work_session_get` and read `data.status`: continue to
+     your own work, since an agent has no presence (MFA). Tell the user once.
+     Check `work_session_get` and read `data.status`: continue to
      step 3 once it is `active`; stop if it is `rejected`, `cancelled`, `expired`,
      `revoked`, or `completed`, since those never become active.
    - `error` with a gate `code` (`work_session_required`, `work_session_scope_not_allowed`,
      `work_session_server_not_allowed`, `work_session_expired`, ...): read `next_action`,
-     narrow the scope or server set, and retry deliberately—never brute-force.
+     stop if the session ended and retry only a refused operation once permitted.
 
 3. Once the session is `active`, proceed to execution. Confirm with `work_session_get`
    and read the session state from `data.status` (the top-level `status` is just the
@@ -57,13 +74,13 @@ servers and their UUIDs for the calls above.
 def guarded_execution(work_session_id: str) -> str:
     """EXECUTION: run commands and transfers inside an approved session, handling HITL."""
     return f"""You are executing work inside Work Session `{work_session_id}`. Alpacon
-reviews commands and records every action here. Follow this discipline.
+reviews commands and records every action here.
+{_WAIT}
 
 1. Confirm the session is `active` with `work_session_get` before any action. Read the
    session state from `data.status`, not the top-level `status` (that is just the
-   tool-call result, always `success` on a good call). Any other state (`pending`,
-   `approved`, `rejected`, `cancelled`, `expired`, `revoked`, `completed`) means stop:
-   do not execute.
+   tool-call result, always `success` on a good call). Follow the wait for `pending`
+   or `approved`. Only `active` permits execution.
 
 2. Run actions through the session. Pass `work_session_id` on every call (it falls back to
    the `ALPACON_WORK_SESSION` env var if omitted; without either the server rejects the
@@ -76,10 +93,12 @@ reviews commands and records every action here. Follow this discipline.
 
 3. Expect risk verdicts. Each action is scored. You cannot self-approve (an agent has no
    presence/MFA). A HIGH-risk command is held: the result is `pending_approval`, so surface
-   it to a human and wait, and the command then runs by itself. A `sudo` inside a command
+   it once and follow the wait. Delivery needs approval and an active session. A `sudo` inside a command
    does not wait: unless a Work Session sudo policy already covers it, the server denies it
    at once and the command finishes with the denial in its result. Surface a `sudo_denial`
-   to a human and follow its `next_action`, which says when to rerun the command. A `sudo_hint` with no `sudo_denial` is
+   to a human and follow its `next_action`, which says whether to rerun the command.
+   {SUDO_RETRY_CAUTION}
+   A `sudo_hint` with no `sudo_denial` is
    a hard denial with no request behind it, so waiting on it never ends. When the
    `sudo_denial` says another sudo call was denied outright, `sudo_hint` names that call,
    and a rerun hits it again. So do not prefix commands with `sudo` by default—a
@@ -96,7 +115,9 @@ reviews commands and records every action here. Follow this discipline.
    restate in prose what the session is for with `work_session_update(description=...)`—never
    paste the command text into the description, which is read by the approver and never executed.
    `WORK_SESSION_SCOPE_NOT_ALLOWED` means you may add the missing scope with
-   `work_session_update(scopes=[...])`, and `WORK_SESSION_SERVER_NOT_ALLOWED` the missing
+   `work_session_update(scopes=[...])`, listing every scope you keep. For sudo, add
+   the full commands in `sudo_commands` on the same session and wait for approval. For
+   `WORK_SESSION_SERVER_NOT_ALLOWED`, add the missing
    server with `work_session_update(servers=[...])`, listing every server the session
    keeps. A title or description edit or an added scope
    made through MCP is queued for its own approval, even for an admin or group manager,
@@ -114,6 +135,7 @@ def incident_response(server_id: str = '', workspace: str = '') -> str:
     """Scenario: triage read-only first, then bounded remediation inside a Work Session."""
     scope = server_id or workspace or 'the affected scope'
     return f"""Respond to an incident on {scope}. Triage before you touch anything.
+{_WAIT}
 
 1. Triage (no Work Session needed—read-only):
    - Active alerts: `alpacon://alerts/active/{{region}}/{{workspace}}` or `list_alerts`.
@@ -122,7 +144,7 @@ def incident_response(server_id: str = '', workspace: str = '') -> str:
 
 2. If remediation requires running commands, do not execute directly. Open a Work Session
    via the `work_session_workflow`: scope it to the affected server(s) only, with the
-   `command` scope, and poll `work_session_get` until `data.status` is `active`, whatever
+   `command` scope, and follow `work_session_get` until `data.status` is `active`, whatever
    `admission_state` says. While it is `pending`, ask a human to approve it only when
    `admission_state` is `approval_pending` or absent, not when it is `risk_band_pending`.
    Stop if the session ends instead of activating.

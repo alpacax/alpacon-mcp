@@ -28,6 +28,7 @@ from utils.common import (
     exclude_none,
     expect_json_object,
     json_records,
+    pending_approval_response,
     plan_limit_response,
     resolve_time_window,
     resolve_work_session_id,
@@ -197,8 +198,9 @@ class TestSudoDenialNextActions:
         # silently pointing at it still passes a non-emptiness check.
         text = _NEXT_ACTION_BY_CATEGORY['SUDO_POLICY_MFA_REQUIRED']
         assert 'session-authorized sudo policy' in text
-        assert 'session_authorized' in text
-        assert 'Alpacon web console' in text
+        assert 'work_session_update' in text
+        assert 'sudo_commands' in text
+        assert 'approve in the web console' in text
 
     def test_intent_deviation_states_both_paths(self):
         text = _NEXT_ACTION_BY_CATEGORY['SUDO_INTENT_DEVIATION']
@@ -1416,3 +1418,19 @@ def test_unrelated_or_malformed_refusal_omits_names(status, code, names):
         default_message='Command execution failed',
     )
     assert 'refused_keys' not in result
+
+
+def test_explicit_pending_action_preserves_category_defaults():
+    category = 'WORK_SESSION_PENDING'
+    result = pending_approval_response(
+        'Wait', category=category, next_action='Read back.'
+    )
+    assert result['next_action'] == 'Read back.'
+    assert (
+        pending_approval_response('Wait', category=category)['next_action']
+        == _NEXT_ACTION_BY_CATEGORY[category]
+    )
+    assert (
+        pending_approval_response('Wait', category='UNKNOWN')['next_action']
+        == _NEXT_ACTION_BY_CATEGORY['SUDO_APPROVAL_REQUIRED']
+    )

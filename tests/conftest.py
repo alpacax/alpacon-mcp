@@ -4,6 +4,7 @@ Autouse fixtures keep tests off the real TokenManager and its token.json.
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import ExitStack, asynccontextmanager
+from datetime import UTC, datetime
 from http import HTTPStatus
 from types import SimpleNamespace
 from typing import cast
@@ -182,6 +183,14 @@ class FakeClock:
     async def sleep(self, seconds):
         self.sleeps.append(seconds)
         self.now += seconds
+
+
+@pytest.fixture
+def fixed_wait_start(monkeypatch):
+    """Compare responses from separate calls at the same instant."""
+    instant = datetime(2026, 6, 5, 0, 5, tzinfo=UTC)
+    monkeypatch.setattr('utils.approval_wait._now', lambda: instant)
+    return instant
 
 
 @pytest.fixture

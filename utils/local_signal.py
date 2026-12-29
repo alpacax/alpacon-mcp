@@ -37,7 +37,9 @@ from utils.session_admission import ADMISSION_WAITS, AdmissionState
 logger = get_logger('local_signal')
 
 type SignalKind = Literal['denied', 'paused'] | AdmissionState
-type SignalTarget = Literal['command', 'file_transfer', 'work_session', 'sudo_policy']
+type SignalTarget = Literal[
+    'command', 'file_transfer', 'work_session', 'sudo_policy', 'held_write'
+]
 type PendingKey = tuple[SignalKind, SignalTarget, str, str, str]
 type PauseKey = tuple[str, str, str, str]
 type WindowKey = tuple[str, SignalKind, str, str]
@@ -294,9 +296,12 @@ class Signal:
         elif self.kind == 'approval_pending' and self.target in (
             'work_session',
             'sudo_policy',
+            'held_write',
         ):
             title = 'Alpacon: approval pending'
-            if self.target == 'sudo_policy':
+            if self.target == 'held_write':
+                subject = 'Access change'
+            elif self.target == 'sudo_policy':
                 subject = 'Sudo policy request'
             else:
                 subject = (
@@ -942,7 +947,10 @@ def _from_result(
     if tool_name.startswith('work_session_') and isinstance(data, dict):
         session_id = _raw_string(data, 'id') or session_id
     target: SignalTarget = 'command'
-    if result.get('category') == 'SUDO_POLICY_REQUEST_PENDING':
+    if result.get('category') in ('HELD_WRITE_PENDING', 'ACL_CHANGE_PENDING'):
+        target = 'held_write'
+        pending_id = _raw_string(result, 'approval_request_id')
+    elif result.get('category') == 'SUDO_POLICY_REQUEST_PENDING':
         target = 'sudo_policy'
         pending_id = _raw_string(row, 'id') or _raw_string(result, 'request_id')
     elif (

@@ -68,32 +68,39 @@ Personal API tokens, MCP OAuth and browser callers use an active, approved Work 
 
 ### The shape of the flow
 
-> *"I need to restart nginx on web-01."*
+> *"I need sudo to restart nginx on web-01."*
 
 ```
 work_session_create(
     workspace="production",
-    scopes=["command"],
+    scopes=["command","sudo"],
+    sudo_commands=["systemctl restart nginx"],
     servers=["7e3984de-49ab-4cc6-bcdf-21fbd35858b8"],
     expires_at="2026-08-06T05:00:00Z",
     title="Restart nginx on web-01",
     description="Service unresponsive since 03:10 UTC",
 )
-# While pending, a person or a workspace rule admits the session.
-work_session_get(session_id=session_id, workspace="production")
-# Proceed once the session is active.
+# Say nothing during risk rating. When approval is needed, tell the user once
+# that an approver must review the commands in the web console and you will
+# continue automatically. Follow next_tool_call and repeat quietly.
+work_session_get(session_id=session_id, workspace="production", wait_since=wait_since)
+# Wait for an active session and check data.sudo_policies for the command.
 execute_command(
     server_id=server_id,
-    command="systemctl restart nginx",
+    command="sudo systemctl restart nginx",
     workspace="production",
     work_session_id=session_id,
 )
 work_session_close(session_id=session_id, workspace="production")
 ```
 
+Use `sudo_commands` when you know the command and its arguments. Otherwise diagnose first. [Follow the approval](api-reference.md#following-an-approval) without resubmitting.
+
 The create result's `next_action` names `work_session_update` and this session's ID: if more servers are needed mid-task, widen this session with the full server list instead of creating another one. Carry `session_id` forward from the create result and use the same `server_id` you scoped the session to. No command or file transfer runs while the session is pending: a person approves it, or a workspace rule opens it after its risk rating, and `admission_state` says which one it waits for.
 
-Ask for the narrowest scope that does the job: `command`, `webftp`, `tunnel`, and `sudo` are the scopes an agent may request. A session scoped to one server and one purpose is approved faster and audits cleanly.
+Ask for the narrowest scope that does the job: `command`, `webftp`, `tunnel`, and `sudo` are the scopes an agent may request. If the task changes system files, packages or system services or reads protected files or logs, open the session with `scopes=["command","sudo"]`. You can request the scope before you know the exact commands. If you know them, name them in `sudo_commands`. Adding sudo later usually asks a person a second time. If your account can do the whole task itself, such as editing its own files or restarting its own user service, `scopes=["command"]` is enough.
+
+If you need sudo later, use `work_session_update` on the same active session. Pass the full commands in `sudo_commands`. Leave out `sudo` and its options. If the session lacks `sudo`, include every scope to keep plus `sudo`. A person approves the commands in the web console.
 
 Setting `ALPACON_WORK_SESSION` supplies a default session id, so tools called without `work_session_id` still land inside it. An explicit argument always wins.
 
@@ -106,12 +113,12 @@ The gate answers in a structured way. Each code has one right move:
 | `work_session_not_active` (`status="pending_approval"`) | The session is not active yet; `admission_state` says what it waits for | On `risk_band_pending`, wait for the rating; otherwise surface it to a person. Retry once it is active |
 | `work_session_not_active` (`status="error"`) | The session was decided right after the refusal | Follow `next_action`: retry once it is active, or stop if it ended |
 | `work_session_required` | No session at all | `work_session_create` |
-| `work_session_scope_not_allowed` | Session lacks the scope this call needs | `work_session_update` to add it, or open a fitting session |
+| `work_session_scope_not_allowed` | Session lacks the scope this call needs | `work_session_update` on this session with every scope to keep plus the missing one, then wait for any required approval |
 | `work_session_server_not_allowed` | Server is outside the session | `work_session_update` the server list |
 | `work_session_expired` | Window closed | Open a new session with `work_session_create`; an expired session cannot be extended |
 | `work_session_assignee_mismatch` | Session belongs to someone else | Open your own |
 
-A denied sudo escalation that a person can clear comes back on the finished command as `sudo_denial`. Its `category` names the denial (`SUDO_APPROVAL_REQUIRED`, `SUDO_INTENT_DEVIATION`, `SUDO_PRESENCE_REQUIRED`, `SUDO_NO_WORKSESSION_POLICY`, `SUDO_POLICY_MFA_REQUIRED` or `WORK_SESSION_SCOPE_NOT_ALLOWED`) and its `next_action` says what the person has to do; the command is rerun after they act. An agent cannot approve its own request—`explain_approval_decision` states this and points at the human channel.
+A denied sudo escalation that a person can clear comes back on the finished command as `sudo_denial`. Its `category` names the denial (`SUDO_APPROVAL_REQUIRED`, `SUDO_INTENT_DEVIATION`, `SUDO_PRESENCE_REQUIRED`, `SUDO_NO_WORKSESSION_POLICY`, `SUDO_POLICY_MFA_REQUIRED` or `WORK_SESSION_SCOPE_NOT_ALLOWED`) and its `next_action` says what to do. For a missing `sudo` scope, update the current session and wait for any required approval. An agent cannot approve its own request—`explain_approval_decision` states this and points at the human channel.
 
 ### After the work: the audit trail
 
@@ -362,12 +369,13 @@ The `security_audit` prompt helps pick between these lenses when the question is
 > *"Which servers have OpenSSL installed, and how do we upgrade their system packages?"*
 
 1. `list_system_packages(server_id, workspace, package_name="openssl")` per server—inventory, no command execution
-2. For a full package upgrade on APT-based hosts, open a Work Session with `scopes` including `sudo`
+2. If an APT upgrade needs sudo, name the exact upgrade command in `sudo_commands`
    (see "The shape of the flow" above) and run `sudo apt-get upgrade -y` through `execute_command`.
    A sudo invocation not already covered by a Work Session sudo policy is denied at once, and the
    command finishes with the denial in its result. With `sudo_denial`, surface its `category` to a
    human and follow its `next_action`, which says when to rerun the command; a `sudo_hint` with no `sudo_denial` is a hard denial
-   that no one can approve; when the `sudo_denial` says another sudo call was denied outright, `sudo_hint` names that call, and a rerun hits it again
+   that no one can approve. If an earlier part of the command already ran and is unsafe to repeat, ask the user first.
+   When the `sudo_denial` says another sudo call was denied outright, `sudo_hint` names that call, and a rerun hits it again
 3. `sudo reboot` through `execute_command` in that same session if the upgrade needs a restart
 
 ### Setting the agent auto-upgrade policy
@@ -384,7 +392,7 @@ The `security_audit` prompt helps pick between these lenses when the question is
 ## 🖥️ Bringing a new host in
 
 1. `list_iam_groups(workspace)` to find the group the new servers should join—use the `id` of a row whose `permissions.update` is true, or pass `name="web-admins"` to look up one group by its exact name. Results are paginated, so read every page before deciding that none or only one qualifies. The group decides who can reach the servers, so when several qualify the assistant asks you which one. If none does, ask a workspace admin to make you an owner or manager of one. If the call is refused with `api_token_scope_missing`, your personal API token cannot list groups: give the assistant the group UUID yourself and go on to step 2
-2. `create_registration_token(workspace, name="batch-2026-08", allowed_groups=["<group-uuid>"])`—save the `key` in the response; no later call returns it. Only an admin may leave `allowed_groups` out, and the servers are then reachable by admins only. A 400 `registration_token_no_access_path` means none of the named groups lets you reach the new servers: name a group you may assign that also gives you access to its servers
+2. `create_registration_token(workspace, name="batch-2026-08", allowed_groups=["<group-uuid>"])`—save the `key` in the response; no later call returns it. Only an admin may leave `allowed_groups` out, and the servers are then reachable by admins only. For `pending_approval`, save `resource.key`, give the review link to a person and wait for approval before using the token. Do not create another token. On `registration_token_no_access_path`, first check whether the group assignment is still waiting for approval. If no request is pending, choose a group you may assign that also gives you access to its servers
 3. `get_registration_guide(token_id, workspace, platform="debian", server_name="web-04")`—returns the commands to run on the host; `register_command` has `<REGISTRATION_TOKEN>` where the key goes, so replace it with the key from step 2. Valid platforms: `debian`, `rhel`, `suse`, `darwin`, `windows`
 4. The host appears in `list_servers` once the agent registers
 5. `update_server(server_id, workspace, name=..., description=...)` to label it, `star_server` to pin it for yourself

@@ -421,7 +421,7 @@ Install the MCP extension and add to settings:
 - **execute_command**: Execute a command on a server and wait for the result, or with `wait=false` return its `command_id` at once
 - **execute_file**: Run a script on a server as a verified file, optionally writing it there first or reading its bytes from there in the same call
 - **list_commands**: List recent command history
-- **check_command_status**: Read one command's state and result by `command_id` without waiting
+- **check_command_status**: Read a command by `command_id` or wait for its approval
 - **execute_command_multi_server**: Execute on multiple servers simultaneously
 - **state_command_purpose**: Answer the purpose request on a held command, then wait for the outcome of its second review
 
@@ -437,9 +437,9 @@ Install the MCP extension and add to settings:
 - **webftp_sessions_list**: Active FTP sessions
 
 ### 🗂️ Work sessions
-- **work_session_create**: Open an auditable, approval-gated session for infrastructure work
+- **work_session_create**: Open a session and name any commands that need root in `sudo_commands`
 - **work_session_get** / **work_session_list**: Inspect sessions and their status
-- **work_session_update** / **work_session_extend**: Adjust scope, servers, or expiry
+- **work_session_update** / **work_session_extend**: Add sudo commands or adjust scope, servers, or expiry
 - **work_session_preview_update**: Preview a modification that carries an execution plan—each step's evaluation, the sudo patterns the session lacks, and advice—without applying or storing anything
 - **work_session_timeline**: Chronological record of commands, transfers, and sudo grants, read by cursor over up to 10 requests; check `pagination.complete` before treating it as the whole session
 - **work_session_records**: One page of one websh terminal recording in the session, keyed by the `id` of a `websh_session` item on the timeline; follow `data.next` as `cursor`, since a short page is not the end
@@ -465,6 +465,8 @@ Personal API tokens and OAuth/browser callers use an active, approved Work Sessi
 - **list_command_acls** / **create_command_acl** / **update_command_acl** / **delete_command_acl**: Which commands a token may run
 - **list_server_acls** / **create_server_acl** / **update_server_acl** / **delete_server_acl** / **bulk_server_acl**: Which servers a token may reach
 - **list_file_acls** / **create_file_acl** / **update_file_acl** / **delete_file_acl**: Which paths a token may transfer
+
+See [Following an approval](docs/api-reference.md#following-an-approval) for the read calls and when to stop.
 
 When Alpacon queues a service token's ACL change, the tool returns `pending_approval` with `category: "ACL_CHANGE_PENDING"`. Give the `approval_request_id` and `review_url`, if present, to a person to decide in the Alpacon web console. The old rule stays in force while an edit waits. Removals apply immediately. After approval, check the matching list tool. Do not send the change again.
 

@@ -311,13 +311,14 @@ Personal API tokens and OAuth/browser callers use an active, approved Work Sessi
 
 - `work_session_not_active`: the session exists but is not active yet. When `admission_state` is `risk_band_pending`, the server is rating its risk and has asked no approver: wait, then read `work_session_get`. When the result is still `status="pending_approval"` otherwise, someone approves it in the Alpacon web console or Slack. Retry once it is active. With `status="error"`, the session was decided in the meantime: follow `next_action`
 - `work_session_required`: open one with `work_session_create`, requesting only the scopes you need (`command`, `webftp`, `tunnel`, `sudo`)
-- `work_session_scope_not_allowed` / `work_session_server_not_allowed`: the session's scope or server list doesn't cover this call—`work_session_update` it, or open a session that does
+- `work_session_scope_not_allowed`: add the missing scope with `work_session_update`, listing every scope you want to keep. Wait for any required approval
+- `work_session_server_not_allowed`: update the server list with `work_session_update` or open a session that covers the server
 - `work_session_expired`: open a new one with `work_session_create`; an expired session cannot be extended
 - Pass the session explicitly as `work_session_id`, or set `ALPACON_WORK_SESSION` so tools pick it up by default
 
 ### 5a. Sudo needs approval
 
-A command that escalates privileges can finish with a `sudo_denial`. Its `category` is one of `SUDO_APPROVAL_REQUIRED`, `SUDO_INTENT_DEVIATION`, `SUDO_PRESENCE_REQUIRED`, `SUDO_NO_WORKSESSION_POLICY`, `SUDO_POLICY_MFA_REQUIRED` and `WORK_SESSION_SCOPE_NOT_ALLOWED`, and its `next_action` names what a human has to do: approve a request, complete an MFA step-up, set up a session-authorized sudo policy, or add the `sudo` scope. An agent cannot approve its own request—that is deliberate. Surface it to a human, who acts out of band, then follow its `next_action`, which says when to rerun the command; when it carries `held`, follow `wait_hint`.
+A command that escalates privileges can finish with a `sudo_denial`. Its `category` is one of `SUDO_APPROVAL_REQUIRED`, `SUDO_INTENT_DEVIATION`, `SUDO_PRESENCE_REQUIRED`, `SUDO_NO_WORKSESSION_POLICY`, `SUDO_POLICY_MFA_REQUIRED` and `WORK_SESSION_SCOPE_NOT_ALLOWED`. For `WORK_SESSION_SCOPE_NOT_ALLOWED`, add `sudo` to the current session and wait for any required approval. For `SUDO_NO_WORKSESSION_POLICY`, request the command through `work_session_update` with `sudo_commands`. A person approves in the web console. An agent cannot approve its own request—that is deliberate. Surface it to a human, who acts out of band, then follow its `next_action`, which says when to rerun the command; when it carries `held`, follow `wait_hint`. If an earlier part of the command already ran and is unsafe to repeat, ask the user first.
 
 ### 5b. Local desktop notifications
 

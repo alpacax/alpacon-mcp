@@ -45,6 +45,33 @@ PAGE_DESCRIPTION = (
 )
 PAGE_SIZE_DESCRIPTION = 'Records per page, up to 100; the server defaults to 15.'
 
+WORK_SESSION_SCOPE_GUIDANCE = (
+    'If the task changes system files, packages or system services or reads protected '
+    'files or logs, open the session with scopes=["command","sudo"]. You can request the '
+    'scope before you know the exact commands. If you know them, name them in '
+    'sudo_commands. Adding sudo later usually asks a person a second time. If your account'
+    ' can do the whole task itself, such as editing its own files or restarting its own '
+    'user service, scopes=["command"] is enough.'
+)
+
+SUDO_RETRY_CAUTION = (
+    'If an earlier part of the command already ran and is unsafe to repeat, '
+    'ask the user first.'
+)
+
+_REQUEST_SESSION_SUDO = (
+    'Use work_session_update with sudo_commands on this session. '
+    'A person must approve in the web console. '
+    f'Check data.sudo_policies with work_session_get before rerunning the command. {SUDO_RETRY_CAUTION}'
+)
+SESSION_SUDO_GUIDANCE = (
+    'This session has no sudo policy covering the command. ' + _REQUEST_SESSION_SUDO
+)
+SESSION_SUDO_MFA_GUIDANCE = (
+    'The matching policy requires MFA. A non-interactive command needs a '
+    'session-authorized sudo policy. ' + _REQUEST_SESSION_SUDO
+)
+
 WORK_SESSION_PURPOSE_APPROVAL_HINT = (
     "MCP edits to a session's title or description and additions to its scopes are "
     'queued for human approval even for an admin or group manager, unless the workspace '
@@ -61,16 +88,15 @@ _WORK_SESSION_NOT_ACTIVE_MESSAGE = (
 # the guidance cannot drift apart.
 _SCOPE_NOT_ALLOWED_NEXT_ACTION = (
     'The attached Work Session does not include the scope for this operation. '
-    'Add the scope with work_session_update or create a new session with the '
-    'right scope. ' + WORK_SESSION_PURPOSE_APPROVAL_HINT
+    'Use work_session_update on this session instead of opening another. '
+    'Pass the full list of scopes to keep, including the missing scope. '
+    + WORK_SESSION_PURPOSE_APPROVAL_HINT
 )
 
 # The human-resolvable next action differs by category: SUDO_APPROVAL_REQUIRED /
 # WORK_SESSION_PENDING need an out-of-band approval, while SUDO_PRESENCE_REQUIRED
 # is an MFA step-up—neither of which the agent can perform itself.
-# SUDO_NO_WORKSESSION_POLICY and SUDO_POLICY_REQUEST_PENDING are the two ends of
-# the policy-request path: the agent may submit one with request_sudo_policy, but
-# only an admin's approval makes the policy live. COMMAND_AWAITING_APPROVAL is the
+# SUDO_NO_WORKSESSION_POLICY points to a session update. COMMAND_AWAITING_APPROVAL is the
 # command-level analogue of WORK_SESSION_PENDING. APPROVAL_DECISION_HUMAN_ONLY is
 # a pure explanation that approving/rejecting is human-only; nothing to retry.
 # SUDO_POLICY_MFA_REQUIRED needs a policy edit, not a step-up (a Command is
@@ -86,7 +112,7 @@ _NEXT_ACTION_BY_CATEGORY: dict[str, str] = {
     'SUDO_APPROVAL_REQUIRED': (
         'A human must approve this out-of-band (Alpacon web console or Slack). '
         'You cannot approve it yourself. Wait for approval, then retry; do not '
-        'repeatedly resubmit.'
+        f'repeatedly resubmit. {SUDO_RETRY_CAUTION}'
     ),
     'WORK_SESSION_PENDING': (
         'A human must approve this Work Session out-of-band (Alpacon web console '
@@ -105,51 +131,36 @@ _NEXT_ACTION_BY_CATEGORY: dict[str, str] = {
         'A human must complete a fresh MFA step-up out-of-band, then retry. You '
         'cannot complete MFA yourself.'
     ),
-    'SUDO_NO_WORKSESSION_POLICY': (
-        'This command is not covered by the Work Session sudo policy. You can '
-        'submit a request with request_sudo_policy, but a human must approve it '
-        'before it takes effect, and a session-authorized sudo policy cannot be '
-        'requested that way at all. A human must set session_authorized on the '
-        'Work Session sudo policy in the Alpacon web console. Retry once the '
-        'policy is live; you cannot grant it yourself.'
-    ),
+    'SUDO_NO_WORKSESSION_POLICY': SESSION_SUDO_GUIDANCE,
     'SUDO_POLICY_REQUEST_PENDING': (
         'The policy does not exist yet: an admin must approve this request '
         'out-of-band (Alpacon web console or Slack). You cannot approve it '
         'yourself. Wait for the decision, then retry the sudo command; do not '
-        'resubmit, which only creates a duplicate request.'
+        f'resubmit, which only creates a duplicate request. {SUDO_RETRY_CAUTION}'
     ),
-    'SUDO_POLICY_MFA_REQUIRED': (
-        'A sudo policy covers this command but is not a session-authorized sudo '
-        'policy, and a command runs non-interactively so it can never supply MFA. '
-        'A human must set session_authorized on the covering Work Session sudo '
-        'policy in the Alpacon web console '
-        '(the policy must be tied to a usable Work Session), then retry. '
-        'You cannot grant it yourself.'
-    ),
+    'SUDO_POLICY_MFA_REQUIRED': SESSION_SUDO_MFA_GUIDANCE,
     'SUDO_INTENT_DEVIATION': (
         "Alpacon found that the command falls outside the Work Session's stated "
         'purpose, and an approval request was created. Either wait for a human '
         'reviewer to approve it out-of-band, or restate in prose what the session is '
         'actually for with work_session_update(description=...). Never put the '
         'command text there. The description is a purpose statement for the '
-        'approver and nothing in it is executed. ' + WORK_SESSION_PURPOSE_APPROVAL_HINT
+        f'approver and nothing in it is executed. {WORK_SESSION_PURPOSE_APPROVAL_HINT} {SUDO_RETRY_CAUTION}'
     ),
     'WORK_SESSION_SCOPE_NOT_ALLOWED': _SCOPE_NOT_ALLOWED_NEXT_ACTION,
     'WORK_SESSION_EXTENSION_PENDING': (
         'A human must approve this extension request out-of-band (Alpacon web '
         'console or Slack); the approver may adjust the requested expiry. The '
         'session keeps its prior expires_at until then. You cannot approve it '
-        'yourself. Poll work_session_get and read expires_at once it changes; '
+        'yourself. Verify expires_at with work_session_get after the decision; '
         'do not resubmit work_session_extend, which only files a second '
         'request.'
     ),
     'WORK_SESSION_MOD_PENDING': (
         'A human must approve this modification out-of-band (Alpacon web console '
-        'or Slack); it then applies by itself. You cannot approve it yourself. Poll '
-        'work_session_get until pending_modification_request is cleared, then check '
-        'that the change is there. If it is not, the request was not approved: tell '
-        'the user. Do not send the update again.'
+        'or Slack); it then applies by itself. You cannot approve it yourself. Use '
+        'work_session_get to check the actual values when pending_modification_request '
+        'clears. Clearance alone does not mean approval. Do not send the update again.'
     ),
     'APPROVAL_DECISION_HUMAN_ONLY': (
         'Surface this request to a human reviewer; only a human can approve or '
@@ -437,6 +448,11 @@ COMMAND_ENV_REFUSAL_HINTS: dict[str, str] = {
 
 _ERROR_CODE_HINT: dict[str, str] = {
     **COMMAND_ENV_REFUSAL_HINTS,
+    'registration_token_no_access_path': (
+        'First check the Alpacon web console for a group assignment waiting for '
+        'approval. If one is pending, wait for the decision. Otherwise, ask the user '
+        'for a group they may assign that also lets them reach the new servers.'
+    ),
     'auth_session_principal_required': (
         'This action requires a signed-in session. Use the Alpacon web console.'
     ),
@@ -728,8 +744,10 @@ def pending_approval_response(
             # Machine-actionable flags: the agent must wait/escalate, not act.
             'requires_human_approval': True,
             'approvable_by_agent': False,
-            'next_action': _NEXT_ACTION_BY_CATEGORY.get(category, _DEFAULT_NEXT_ACTION),
         }
+    )
+    response.setdefault(
+        'next_action', _NEXT_ACTION_BY_CATEGORY.get(category, _DEFAULT_NEXT_ACTION)
     )
     return response
 
@@ -770,7 +788,8 @@ def work_session_gate_response(
                 'No Work Session is attached. Create one with work_session_create '
                 '(scope covering this operation—"command" for command execution, '
                 '"webftp" for file transfers—plus the target server), have a human '
-                'approve it out-of-band, then retry passing its id as work_session_id.'
+                'approve it out-of-band, then retry passing its id as work_session_id. '
+                + WORK_SESSION_SCOPE_GUIDANCE
             )
         case 'work_session_not_usable':
             next_action = (
