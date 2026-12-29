@@ -147,16 +147,15 @@ _NEXT_ACTION_BY_CATEGORY: dict[str, str] = {
         'A human must approve this extension request out-of-band (Alpacon web '
         'console or Slack); the approver may adjust the requested expiry. The '
         'session keeps its prior expires_at until then. You cannot approve it '
-        'yourself. Poll work_session_get and read expires_at once it changes; '
+        'yourself. Verify expires_at with work_session_get after the decision; '
         'do not resubmit work_session_extend, which only files a second '
         'request.'
     ),
     'WORK_SESSION_MOD_PENDING': (
         'A human must approve this modification out-of-band (Alpacon web console '
-        'or Slack); it then applies by itself. You cannot approve it yourself. Poll '
-        'work_session_get until pending_modification_request is cleared, then check '
-        'that the change is there. If it is not, the request was not approved: tell '
-        'the user. Do not send the update again.'
+        'or Slack); it then applies by itself. You cannot approve it yourself. Use '
+        'work_session_get to check the actual values when pending_modification_request '
+        'clears. Clearance alone does not mean approval. Do not send the update again.'
     ),
     'APPROVAL_DECISION_HUMAN_ONLY': (
         'Surface this request to a human reviewer; only a human can approve or '

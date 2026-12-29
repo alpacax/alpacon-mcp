@@ -10,7 +10,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from utils import mfa_step_up, request_signal, response_warning
+from utils import approval_wait, mfa_step_up, request_signal, response_warning
 from utils.common import MCP_USER_AGENT, is_auth_enabled
 from utils.declared_agent import declared_agent_headers
 from utils.error_handler import MfaStepUpRequired, UpstreamAuthError
@@ -306,6 +306,18 @@ class AlpaconHTTPClient:
                 if e.response.status_code != HTTPStatus.UNAUTHORIZED:
                     logger.error('Response body: %s', _error_body_for_log(e.response))
 
+                # Let the bounded approval read honor Retry-After before any retry.
+                if (
+                    method == 'GET'
+                    and approval_wait.active()
+                    and e.response.status_code
+                    in (HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.SERVICE_UNAVAILABLE)
+                ):
+                    return {
+                        'error': _ERR_HTTP,
+                        'status_code': e.response.status_code,
+                        'retry_after': e.response.headers.get('Retry-After'),
+                    }
                 if e.response.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR:
                     code = _error_code_of(e.response.text)
                     code_field: dict[str, JsonValue] = (

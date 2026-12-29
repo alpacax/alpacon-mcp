@@ -1,12 +1,14 @@
 """Work Session management tools for Alpacon MCP server."""
 
 import json
+from functools import partial
 from http import HTTPStatus
 from typing import Annotated, NotRequired, TypedDict
 
 from mcp.types import ToolAnnotations
 from pydantic import Field, StrictBool
 
+from utils import approval_wait
 from utils import work_session_sudo as sudo
 from utils.api_call import http_call_response
 from utils.command_rejection import attach_rejection
@@ -36,6 +38,8 @@ from utils.session_admission import (
     admission_state,
     attach_admission_state,
     attach_admission_states,
+    offer_admission_wait,
+    offer_change,
 )
 from utils.tool_annotations import ADDITIVE, DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY
 from utils.types import (
@@ -353,7 +357,8 @@ class SudoPolicyInput(TypedDict):
         'Create a Work Session to scope all infrastructure actions under an auditable, '
         'approval-gated session. '
         + WORK_SESSION_SCOPE_GUIDANCE
-        + ' If you need sudo later, add it to this session with work_session_update. '
+        + ' For a known command and arguments use sudo_commands=["systemctl restart nginx"]. '
+        'Omit sudo. If unsure, diagnose first and add it to this session with work_session_update. '
         'An active, approved Work Session '
         'is required for command execution and REST file-transfer creation with '
         'personal API tokens, MCP OAuth or browser login. The Alpacon server enforces this; '
@@ -364,7 +369,7 @@ class SudoPolicyInput(TypedDict):
         'status="pending_approval", and no command or file transfer runs in it until a '
         'human approves in the web console or Slack, or a workspace rule opens it after the risk rating. '
         'Sessions with named sudo commands require approval in the web console. Do not open another '
-        'session; call work_session_get and proceed once data.status is active, or stop '
+        'session. Follow next_tool_call quietly with work_session_get and proceed once data.status is active, or stop '
         'if it is rejected, cancelled, expired, revoked, or completed, since those never become active. '
         + ADMISSION_STATE_DESCRIPTION
         + 'While it is risk_band_pending, wait; do not close, recreate or reword a '
@@ -479,7 +484,7 @@ async def work_session_create(
             else guidance
         )
 
-    return response
+    return offer_admission_wait(response, result)
 
 
 @mcp_tool_handler(
@@ -512,9 +517,19 @@ async def work_session_close(
     )
 
 
+def _pending_change(session: ToolResponse, request_id: str) -> ToolResponse | None:
+    for field in ('pending_modification_request', 'pending_extension_request'):
+        change = session.get(field)
+        if isinstance(change, dict) and approval_wait.same_id(
+            change.get('id'), request_id
+        ):
+            return change
+    return None
+
+
 @mcp_tool_handler(
     description=(
-        'Get details of a Work Session: status, scopes, servers, requester_type, expires_at. '
+        'Read a Work Session. Follow next_tool_call with wait_since quietly for admission or a change. Only active permits work. '
         + ADMISSION_STATE_DESCRIPTION
         + 'data.ai_suggestion.risk_level is the rating, present only once the server '
         'returns it after the decision; never guess one. '
@@ -529,13 +544,34 @@ async def work_session_get(
     session_id: SessionId,
     workspace: str,
     region: str = '',
+    wait_since: approval_wait.WaitSince = None,
+    change_request_id: Annotated[
+        str | None,
+        Field(
+            description='Follow this pending modification or extension even if the session is active.'
+        ),
+    ] = None,
     **kwargs: str,
 ) -> ToolResponse:
     """Get detailed information about a specific Work Session."""
     token = kwargs.get('token')
+    first_state: tuple[str, bool] | None = None
+
+    def pending(row: ToolResponse) -> bool:
+        nonlocal first_state
+        if change_request_id:
+            change = _pending_change(row, change_request_id)
+            return (
+                row['status'] in ('active', 'pending', 'approved')
+                and change is not None
+            )
+        # A rating can hand off to a person without changing the session status.
+        state = row['status'], row.get('risk_band_pending') is True
+        first_state = first_state or state
+        return state == first_state and row['status'] in ('pending', 'approved')
 
     response = await http_call_response(
-        http_client.get,
+        partial(approval_wait.poll, http_client.get, session_id, pending),
         region=region,
         workspace=workspace,
         endpoint=f'{_API_SESSIONS}{session_id}/',
@@ -548,6 +584,36 @@ async def work_session_get(
     if isinstance(data, dict) and data.get('status') == WORK_SESSION_STATUS_PAUSED:
         response['requires_human_approval'] = True
         response['next_action'] = WORK_SESSION_PAUSED_NEXT_ACTION
+    elif isinstance(data, dict) and data.get('status') in (
+        'active',
+        'pending',
+        'approved',
+    ):
+        if change_request_id:
+            change = _pending_change(data, change_request_id)
+            response['next_action'] = (
+                'Do not resend the change. Verify the actual settings, sudo policies and expires_at before relying on them.'
+            )
+            if change:
+                offer_change(response, change, read=True)
+            elif call := approval_wait.next_read(
+                'get_approval_request', workspace, region, request_id=change_request_id
+            ):
+                response['next_tool_call'] = call
+                response['next_action'] = (
+                    'Call get_approval_request for the decision. A cleared request can also mean rejection. '
+                    + response['next_action']
+                )
+        else:
+            offer_admission_wait(response, data, session_id, read=True)
+    elif (
+        wait_since is not None
+        and isinstance(data, dict)
+        and 'next_action' not in response
+    ):
+        response['next_action'] = (
+            'Stop and tell the user the session status and any reason given.'
+        )
     return attach_hidden_targets_note(response, session_note)
 
 
@@ -609,7 +675,7 @@ async def work_session_list(
         'Other edits to pending sessions apply immediately. Approved/active sessions go through '
         'the modification flow—when the server queues an approval request, this '
         'tool returns status="pending_approval" and the changes only apply after '
-        'a human approves them out-of-band. '
+        'a human approves them out-of-band. Follow next_tool_call quietly and verify the change. '
         'Terminal sessions (completed/rejected/cancelled/expired/revoked) cannot be updated. '
         'Related: work_session_get (check status), work_session_extend (extend expiry only).'
     ),
@@ -729,7 +795,7 @@ async def work_session_update(
         queued = pending_approval_response(
             'This update was queued as a modification request and is pending '
             'human approval. A human must approve it out-of-band (Alpacon web '
-            'console or Slack) before the requested changes apply. Poll '
+            'console or Slack) before the requested changes apply. Check '
             'work_session_get. When pending_modification_request clears, check '
             'the actual values. A rejected change also clears the request.',
             category='WORK_SESSION_MOD_PENDING',
@@ -744,27 +810,23 @@ async def work_session_update(
             )
             queued['next_action'] = (
                 'Ask a person to review the change in the web console. '
-                'Poll work_session_get until pending_modification_request clears, '
+                'Follow the change with work_session_get until pending_modification_request clears, '
                 'then check whether the change was applied. Do not send the update again.'
             )
         if (state := admission_state(result)) is not None:
             queued['admission_state'] = state
-        return (
-            sudo.check_result(queued, sudo_commands, create=False)
-            if sudo_commands
-            else queued
-        )
+        if sudo_commands:
+            return sudo.check_result(queued, sudo_commands, create=False)
+        return offer_change(queued, result['pending_modification_request'])
 
     response = attach_admission_state(
         success_response(
             data=result, session_id=session_id, region=region, workspace=workspace
         )
     )
-    return (
-        sudo.check_result(response, sudo_commands, create=False)
-        if sudo_commands
-        else response
-    )
+    if sudo_commands:
+        return sudo.check_result(response, sudo_commands, create=False)
+    return offer_admission_wait(response, result, session_id)
 
 
 @mcp_tool_handler(
@@ -897,8 +959,7 @@ def _bad_request_body(result: JsonValue) -> dict[str, JsonValue] | None:
         'auto-approve lane extends directly and this tool returns a normal success; '
         'any other lane queues an extension request instead, and this tool returns '
         'status="pending_approval"—the session keeps its prior expires_at until a '
-        'human decides out-of-band. Poll work_session_get until expires_at changes to '
-        'see the outcome. '
+        'human decides out-of-band. Follow next_tool_call quietly and verify expires_at. '
         'Related: work_session_update (modify other fields), work_session_get (check current expiry).'
     ),
     annotations=IDEMPOTENT_WRITE,
@@ -934,19 +995,19 @@ async def work_session_extend(
 
     # Queued extension (server 202): http_client hides 2xx status codes, so branch on the body marker (ADR 0015).
     if isinstance(result, dict) and result.get('pending_extension_request'):
-        return pending_approval_response(
+        queued = pending_approval_response(
             'This extension was queued as an extension request and is pending '
             'human approval. A human must approve it out-of-band (Alpacon web '
             'console or Slack) before the new expiry applies; the approver may '
             'adjust the requested expiry. The session keeps its prior expires_at '
-            'until then. Poll work_session_get and only rely on the new expiry '
-            'once it changes.',
+            'until then. Verify the actual expiry with work_session_get after approval.',
             category='WORK_SESSION_EXTENSION_PENDING',
             data=result,
             session_id=session_id,
             region=region,
             workspace=workspace,
         )
+        return offer_change(queued, result['pending_extension_request'])
 
     return success_response(
         data=result, session_id=session_id, region=region, workspace=workspace

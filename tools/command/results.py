@@ -21,7 +21,8 @@ from tools.command.submission import (
     _get_command_result,
     _purpose_was_truncated,
 )
-from tools.command.sudo_denial import _attach_sudo_denial
+from tools.command.sudo_denial import _attach_sudo_denial, _live_sudo_approval
+from utils import approval_wait
 from utils.command_rejection import attach_rejection
 from utils.common import (
     AGENT_BLOCK_TERMINATED_MESSAGE,
@@ -51,13 +52,13 @@ DO_NOT_RESUBMIT = 'Do not resubmit the command'
 _ASSIGNEE_CONFIRMATION_MESSAGE = (
     "Command is waiting for the user's own confirmation. As this Work "
     "Session's assignee, the user must confirm it themselves in the Alpacon "
-    'web console; it then runs automatically. Tell the user, wait, then '
-    f'retrieve the result with check_command_status. {DO_NOT_RESUBMIT}: a '
+    'web console. It then runs automatically. Tell the user once. '
+    f'Read the result with check_command_status. {DO_NOT_RESUBMIT}: a '
     'resubmission is held again and may double-execute the command.'
 )
 _ASSIGNEE_CONFIRMATION_NEXT_ACTION = (
     'The user must confirm this command themselves in the Alpacon web console; '
-    'you cannot confirm it. Tell the user and wait, then retrieve the result '
+    'you cannot confirm it. Tell the user once and retrieve the result '
     'with check_command_status. Do not re-run: a resubmission is held again '
     'and may double-execute the command.'
 )
@@ -226,9 +227,10 @@ async def _submitted_entry(
 ) -> dict[str, JsonValue]:
     entry: dict[str, JsonValue] = {'status': 'success', 'data': result}
     row = result[0] if isinstance(result, list) and result else result
-    if isinstance(row, dict) and isinstance(command_id := row.get('id'), str):
-        entry['command_id'] = command_id
     if isinstance(row, dict):
+        command_id = row.get('id')
+        if isinstance(command_id, str):
+            entry['command_id'] = command_id
         await _attach_work_session_pause(
             entry,
             row,
@@ -237,6 +239,8 @@ async def _submitted_entry(
             token=token,
             sessions=sessions,
         )
+        if isinstance(command_id, str):
+            _offer_command_wait(entry, row, command_id, workspace, region)
     return entry
 
 
@@ -351,7 +355,59 @@ async def _settled_response(
         await _attach_work_session_pause(
             response, result, region=region, workspace=workspace, token=token
         )
+        _offer_command_wait(response, result, command_id, workspace, region)
     return response
+
+
+def _command_pending(row: _CommandRecord) -> bool:
+    session = row.get('work_session')
+    if isinstance(session, dict) and session.get('status', 'active') != 'active':
+        return False
+    code = row.get('denial_code')
+    if row.get('work_session_paused') or (
+        isinstance(code, str) and code in PAUSE_DENIAL_CODES
+    ):
+        # Let the existing pause resolver check the current session first.
+        if not isinstance(session, dict) or session.get('status') != 'active':
+            return False
+    if row.get('handled_at') is None:
+        return row.get('status') == 'awaiting_approval'
+    status = row.get('status')
+    return (
+        isinstance(status, str)
+        and status not in _COMMAND_REFUSED
+        and _live_sudo_approval(row)
+    )
+
+
+def _offer_command_wait(
+    response: ToolResponse,
+    row: _CommandRecord,
+    command_id: str,
+    workspace: str,
+    region: str,
+) -> None:
+    if response.get('status') == 'error' or not _command_pending(row):
+        return
+    target = response
+    subject = f'command {command_id}'
+    reviewer = 'an approver in the Alpacon web console or Slack'
+    if row.get('handled_at') is not None:
+        if 'sudo_denial' not in response:
+            _attach_sudo_denial(response, row, command_id=command_id)
+        target = response['sudo_denial']
+        subject = f'sudo approval for {subject}'
+    elif row.get('approval_lane') == 'assignee':
+        reviewer = 'the Work Session assignee to confirm in the Alpacon web console'
+    approval_wait.offer(
+        target,
+        'check_command_status',
+        workspace,
+        region,
+        command_id=command_id,
+        subject=subject,
+        reviewer=reviewer,
+    )
 
 
 def _attach_wait_hint(response: ToolResponse, result: _CommandRecord) -> None:
@@ -451,7 +507,7 @@ def _settled_row_response(
             )
 
         # HITL verification gate: a human must approve out-of-band
-        # (ADR 0015); polling would only burn the timeout window.
+        # (ADR 0015). Return the handle before starting an approval wait.
         case 'awaiting_approval':
             if result.get('approval_lane') == 'assignee':
                 response = pending_approval_response(
@@ -472,7 +528,7 @@ def _settled_row_response(
                 response = pending_approval_response(
                     'Command is awaiting human approval. A human must '
                     'approve it out-of-band (Alpacon web console or Slack); '
-                    'it then runs automatically. Wait, then retrieve the '
+                    'it then runs automatically. Retrieve the '
                     f'result with check_command_status. {DO_NOT_RESUBMIT}: a '
                     'resubmission needs its own approval and may '
                     'double-execute the command.',
@@ -646,8 +702,25 @@ async def _poll_command_result(
 async def _command_status_response(
     command_id: str, region: str, workspace: str, token: str | None
 ) -> ToolResponse:
-    """Read one command's row once, without waiting, and report its state."""
-    result = await _get_command_result(
+    """Read one command, optionally following its pending decision."""
+    waiting_for_command = False
+
+    def pending(row: _CommandRecord) -> bool:
+        nonlocal waiting_for_command
+        if not _command_pending(row):
+            return False
+        if row.get('status') == 'awaiting_approval':
+            waiting_for_command = True
+        elif waiting_for_command:
+            # Approval let the command run. Its sudo hold is a separate request.
+            approval_wait.end_current_wait()
+            return False
+        return True
+
+    result = await approval_wait.poll(
+        _get_command_result,
+        command_id,
+        pending,
         command_id=command_id,
         region=region,
         workspace=workspace,

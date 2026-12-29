@@ -449,7 +449,7 @@ Install the MCP extension and add to settings:
 - **execute_command**: Execute a command on a server and wait for the result, or with `wait=false` return its `command_id` at once
 - **execute_file**: Run a script on a server as a verified file, optionally writing it there first or reading its bytes from there in the same call
 - **list_commands**: List recent command history
-- **check_command_status**: Read one command's state and result by `command_id` without waiting
+- **check_command_status**: Read a command by `command_id` or wait for its approval
 - **execute_command_multi_server**: Execute on multiple servers simultaneously
 - **state_command_purpose**: Answer the purpose request on a held command, then wait for the outcome of its second review
 
@@ -493,6 +493,8 @@ Personal API tokens and OAuth/browser callers use an active, approved Work Sessi
 - **list_command_acls** / **create_command_acl** / **update_command_acl** / **delete_command_acl**: Which commands a token may run
 - **list_server_acls** / **create_server_acl** / **update_server_acl** / **delete_server_acl** / **bulk_server_acl**: Which servers a token may reach
 - **list_file_acls** / **create_file_acl** / **update_file_acl** / **delete_file_acl**: Which paths a token may transfer
+
+See [Following an approval](docs/api-reference.md#following-an-approval) for the read calls and when to stop.
 
 When Alpacon queues a service token's ACL change, the tool returns `pending_approval` with `category: "ACL_CHANGE_PENDING"`. Give the `approval_request_id` and `review_url`, if present, to a person to decide in the Alpacon web console. The old rule stays in force while an edit waits. Removals apply immediately. After approval, check the matching list tool. Do not send the change again.
 

@@ -136,8 +136,8 @@ _HELD_STATUS_PATH_RE = re.compile(r'(/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+/?')
 _HELD_STATUS_PATH_MAX_LENGTH = 256
 
 _HELD_WAIT_HINT = (
-    '{deadline} Approval does not resume this command. Wait by calling '
-    'check_command_status with command_id {command_id} and reading '
+    '{deadline} Approval does not resume this command. Follow next_action. When calling '
+    'check_command_status with command_id {command_id}, read '
     'data.sudo_grant_status: once it reads authorized, re-submit the whole '
     'command; on rejected, stop; on expired, ask the user whether to re-submit '
     'it for a new approval; on null or used, another submission of the line '
@@ -258,6 +258,23 @@ def _held_status_path(value: JsonValue) -> str | None:
     ):
         return value
     return None
+
+
+def _live_sudo_approval(record: _CommandRecord) -> bool:
+    held = record.get('held')
+    if (
+        not isinstance(held, dict)
+        or record.get('sudo_grant_status', 'pending_approval') != 'pending_approval'
+    ):
+        return False
+    deadline = _held_deadline(held.get('expires_at'))
+    codes = _sudo_denial_codes(record)
+    # A second denial may require immediate intervention even if one grant is open.
+    return (
+        (deadline is None or deadline > datetime.now(UTC))
+        and bool(codes)
+        and all(code in _SUDO_APPROVAL_CODES for code in codes)
+    )
 
 
 def _held_approval(

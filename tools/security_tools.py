@@ -6,6 +6,7 @@ from typing import Annotated
 from pydantic import Field
 
 from utils.api_call import approval_review_url, http_call_response
+from utils.approval_wait import offer_request
 from utils.common import (
     COMMAND_PREAPPROVAL_HANDOFF,
     COMMAND_RULE_SYNTAX_NOTE,
@@ -60,7 +61,7 @@ _ACL_USERNAME_UPDATE_DESCRIPTION = (
 )
 _ACL_PENDING_NOTE = (
     ' If Alpacon queues the change for approval, this tool returns '
-    'pending_approval. Follow next_action and do not resubmit the change.'
+    'pending_approval. Follow next_tool_call quietly when offered. Do not resubmit.'
 )
 _SERVICE_TOKEN_REFUSAL_HINTS = {
     'service_token_expired': (
@@ -143,11 +144,18 @@ async def _acl_change_response(
         if not approval_id:
             review_location = ' under Approval requests'
         edit_note = 'The old rule stays in force until approval. ' if acl_id else ''
-        response['next_action'] = (
-            f'A person decides this request in the Alpacon web console{review_location}. '
-            f'You cannot approve it. Do not resubmit the change. {edit_note}'
-            f'Each requested rule appears after approval. Check {list_tool} to verify the result.'
-        )
+        verify = f'{edit_note}Each requested rule appears after approval. Check {list_tool} to verify the result.'
+        if held and 'next_tool_call' in body:
+            response['waited_seconds'] = body['waited_seconds']
+            response['next_tool_call'] = body['next_tool_call']
+            response['next_action'] = f'{body["next_action"]} {verify}'
+        else:
+            response['next_action'] = (
+                f'A person decides this request in the Alpacon web console{review_location}. '
+                f'You cannot approve it. Do not resubmit the change. {verify}'
+            )
+            if not held:
+                offer_request(response, approval_id, body)
     return response
 
 
@@ -525,7 +533,7 @@ async def delete_server_acl(
         'When to use: applying the same token access to many servers at once. '
         'Related: list_server_acls (view existing), create_server_acl (single create). '
         'If Alpacon queues a bulk add for approval, this tool returns pending_approval. '
-        'Follow next_action and do not resubmit the add.'
+        'Follow next_tool_call quietly when offered. Do not resubmit the add.'
     ),
     # Annotations are fixed at decorator-time; the destructive 'remove' path dominates.
     annotations=DESTRUCTIVE,

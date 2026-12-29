@@ -3,6 +3,12 @@ Every action runs in a Work Session, approvals go to a human, denials are struct
 
 from server import mcp
 
+_WAIT = """Surface a human request once. Follow `next_tool_call` now unless `next_action` gives a delay.
+Repeat quietly with the same `wait_since` while offered. Never resubmit accepted work. At 15 minutes,
+tell the user once what is waiting, for whom and where. Stop checking and say you
+can resume when they tell you after approval. On refusal, cancellation or expiry,
+stop and report the reason."""
+
 
 @mcp.prompt()
 def work_session_workflow(intent: str, servers: str = '') -> str:
@@ -11,7 +17,8 @@ def work_session_workflow(intent: str, servers: str = '') -> str:
     return f"""You are operating Alpacon as an AI agent over MCP. Goal: {intent}{target}
 
 In Alpacon there is NO out-of-session path: every command, file transfer, or connection
-must belong to an approved Work Session. Follow this order.
+must belong to an approved Work Session.
+{_WAIT}
 
 1. Declare intent and minimal scope, then call `work_session_create`.
    - Required arguments: `workspace`, `scopes` (list), `servers` (list of UUIDs),
@@ -41,8 +48,7 @@ must belong to an approved Work Session. Follow this order.
      rating the session's risk and has asked no approver, so wait for the rating. On
      `approval_pending`, or when it is absent, a human must decide: you cannot approve
      your own work, since an agent has no presence (MFA). Surface the request to a human
-     and wait for the decision. One request per action is enough; resubmitting only creates
-     duplicates. Use `explain_approval_decision` (pass `workspace`) to relay why a human
+     once. Use `explain_approval_decision` (pass `workspace`) to relay why a human
      must act out-of-band. Check `work_session_get` and read `data.status`: continue to
      step 3 once it is `active`; stop if it is `rejected`, `cancelled`, `expired`,
      `revoked`, or `completed`, since those never become active.
@@ -64,13 +70,13 @@ servers and their UUIDs for the calls above.
 def guarded_execution(work_session_id: str) -> str:
     """EXECUTION: run commands and transfers inside an approved session, handling HITL."""
     return f"""You are executing work inside Work Session `{work_session_id}`. Alpacon
-reviews commands and records every action here. Follow this discipline.
+reviews commands and records every action here.
+{_WAIT}
 
 1. Confirm the session is `active` with `work_session_get` before any action. Read the
    session state from `data.status`, not the top-level `status` (that is just the
-   tool-call result, always `success` on a good call). Any other state (`pending`,
-   `approved`, `rejected`, `cancelled`, `expired`, `revoked`, `completed`) means stop:
-   do not execute.
+   tool-call result, always `success` on a good call). Follow the wait for `pending`
+   or `approved`. Only `active` permits execution.
 
 2. Run actions through the session. Pass `work_session_id` on every call (it falls back to
    the `ALPACON_WORK_SESSION` env var if omitted; without either the server rejects the
@@ -83,7 +89,7 @@ reviews commands and records every action here. Follow this discipline.
 
 3. Expect risk verdicts. Each action is scored. You cannot self-approve (an agent has no
    presence/MFA). A HIGH-risk command is held: the result is `pending_approval`, so surface
-   it to a human and wait, and the command then runs by itself. A `sudo` inside a command
+   it once and follow the wait. The command runs automatically on approval. A `sudo` inside a command
    does not wait: unless a Work Session sudo policy already covers it, the server denies it
    at once and the command finishes with the denial in its result. Surface a `sudo_denial`
    to a human and follow its `next_action`, which says when to rerun the command. A `sudo_hint` with no `sudo_denial` is
@@ -122,6 +128,7 @@ def incident_response(server_id: str = '', workspace: str = '') -> str:
     """Scenario: triage read-only first, then bounded remediation inside a Work Session."""
     scope = server_id or workspace or 'the affected scope'
     return f"""Respond to an incident on {scope}. Triage before you touch anything.
+{_WAIT}
 
 1. Triage (no Work Session needed—read-only):
    - Active alerts: `alpacon://alerts/active/{{region}}/{{workspace}}` or `list_alerts`.
@@ -130,7 +137,7 @@ def incident_response(server_id: str = '', workspace: str = '') -> str:
 
 2. If remediation requires running commands, do not execute directly. Open a Work Session
    via the `work_session_workflow`: scope it to the affected server(s) only, with the
-   `command` scope, and poll `work_session_get` until `data.status` is `active`, whatever
+   `command` scope, and follow `work_session_get` until `data.status` is `active`, whatever
    `admission_state` says. While it is `pending`, ask a human to approve it only when
    `admission_state` is `approval_pending` or absent, not when it is `risk_band_pending`.
    Stop if the session ends instead of activating.

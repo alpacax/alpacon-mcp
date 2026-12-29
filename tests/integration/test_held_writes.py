@@ -66,6 +66,8 @@ async def test_held_write_reports_what_still_waits(write):
     assert result['requires_human_approval'] is True
     assert result['approvable_by_agent'] is False
     assert result['approval_request_id'] == _REQUEST
+    assert result['next_tool_call']['tool'] == 'get_approval_request'
+    assert result['next_tool_call']['arguments']['request_id'] == _REQUEST
     assert result['review_url'] == _LINK
     assert result['resource'] == resource
     assert (result['region'], result['workspace']) == ('ap1', 'acme')
@@ -274,6 +276,7 @@ async def test_scope_widening_keeps_scope_details_and_allows_for_saved_edits(
         'Other fields in the same request may already be saved.'
     )
     assert result['token_id'] == _USER
+    assert result['next_tool_call']['arguments']['request_id'] == _REQUEST
     assert result['approval_request_id'] == _REQUEST
     assert result['requested_scopes'] == body['requested_scopes']
     assert result['added_scopes'] == body['added_scopes']

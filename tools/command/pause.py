@@ -124,7 +124,13 @@ async def _attach_work_session_pause(
     marked = result.get('work_session_paused') is True
     code = result.get('denial_code')
     pause_code = code if isinstance(code, str) and code in PAUSE_DENIAL_CODES else None
-    if not (marked or pause_code):
+    visible = _work_session_status(result.get('work_session'))
+    blocked = visible == 'paused' or visible in WORK_SESSION_ENDED_STATUSES
+    if not (
+        marked
+        or pause_code
+        or (blocked and result.get('status') == 'awaiting_approval')
+    ):
         return
     if marked:
         response['work_session_paused'] = True

@@ -1,0 +1,307 @@
+"""Bound a single approval read and carry its original start across MCP calls."""
+
+import asyncio
+from asyncio import sleep
+from collections.abc import Awaitable, Callable, Mapping
+from contextvars import ContextVar
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from functools import wraps
+from inspect import signature
+from time import monotonic
+from typing import Annotated
+
+from pydantic import Field
+
+from utils.common import error_response
+from utils.error_handler import validate_uuid_format
+from utils.types import ApiMethod, JsonValue, ToolResponse, ToolResult
+
+WaitSince = Annotated[
+    str | None,
+    Field(
+        description='Copy wait_since from next_tool_call to wait up to 45 seconds. Omit for one read.'
+    ),
+]
+_SLICE = 45
+_REPORT_AFTER = 900
+_INTERVAL = 3
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _start(value: object, now: datetime) -> datetime:
+    if isinstance(value, str):
+        try:
+            stamp = datetime.fromisoformat(value)
+            if stamp.tzinfo is not None:
+                return min(stamp.astimezone(UTC), now)
+        except (ValueError, OverflowError):
+            pass
+    return now
+
+
+@dataclass
+class _Wait:
+    since: datetime
+    started: float
+    age: float
+    retry_after: int | None = None
+
+    def elapsed(self) -> int:
+        return int(self.age + (monotonic() - self.started))
+
+
+# Validation and a resumed MFA challenge also spend the client's time budget.
+_current: ContextVar[_Wait | None] = ContextVar('approval_wait', default=None)
+
+
+def bounded[**P, R](
+    func: Callable[P, Awaitable[ToolResult[R]]],
+) -> Callable[P, Awaitable[ToolResult[R]]]:
+    sig = signature(func)
+
+    @wraps(func)
+    async def wrapper(*args: P.args, **kwargs: P.kwargs) -> ToolResult[R]:
+        arguments = sig.bind_partial(*args, **kwargs).arguments
+        value = arguments.get('wait_since')
+        if value is None:
+            return await func(*args, **kwargs)
+        now = _now()
+        since = _start(value, now)
+        wait = _Wait(since, monotonic(), (now - since).total_seconds())
+        token = _current.set(wait)
+        try:
+            # Leave a few seconds after polling for a pause lookup or MFA link.
+            async with asyncio.timeout(_SLICE + 3):
+                result = await func(*args, **kwargs)
+        except TimeoutError:
+            result = error_response('Could not verify the decision in time.')
+            wait.retry_after = 0
+        finally:
+            _current.reset(token)
+        if isinstance(result, dict):
+            if wait.retry_after is not None and result.get('status') == 'error':
+                _retry_read(result, func.__name__, arguments, wait)
+            elif (
+                result.get('status') in ('success', 'pending_approval')
+                or 'details' in result
+            ):
+                result.setdefault('waited_seconds', wait.elapsed())
+        return result
+
+    return wrapper
+
+
+def _retry_read(
+    result: ToolResponse, tool: str, arguments: ToolResponse, wait: _Wait
+) -> None:
+    """Carry the exact read through a temporary outage without claiming a decision."""
+    seconds = wait.elapsed()
+    ids = {
+        key: value for key, value in arguments.items() if key.endswith('_id') and value
+    }
+    workspace = result.get('workspace') or arguments['workspace']
+    region = result.get('region') or arguments.get('region')
+    # A generic recovery hint could shorten Retry-After or invite an endless retry.
+    result.pop('recovery_hints', None)
+    result.pop('related_tools', None)
+    result['waited_seconds'] = seconds
+    delay = (
+        f'Wait {wait.retry_after} seconds before another read. '
+        if wait.retry_after
+        else ''
+    )
+    result['message'] = ('Could not verify the decision. ' + delay).rstrip()
+    if seconds >= _REPORT_AFTER:
+        result['next_action'] = (
+            f'After 15 minutes, tell the user once that the decision for {", ".join(ids.values())} '
+            f'in {workspace} could not be verified. Stop checking. Check the Alpacon web console. '
+            'Say you can resume when they tell you after approval. Do not resubmit.'
+        )
+    elif call := next_read(
+        tool, workspace, region, wait_since=wait.since.isoformat(), **ids
+    ):
+        result['next_tool_call'] = call
+        result['next_action'] = (
+            f'{delay}Repeat only {tool} quietly using next_tool_call with the same wait_since.'
+        )
+
+
+def active() -> bool:
+    """The approval loop owns the retry budget for the current read."""
+    return _current.get() is not None
+
+
+def end_current_wait() -> None:
+    """A different request in the same result needs its own start time."""
+    _current.set(None)
+
+
+def needs_attention(row: Mapping[str, object]) -> bool:
+    return (
+        row.get('approver_configured') is False
+        or row.get('has_blocking_resolution') is True
+    )
+
+
+def _delay(result: JsonValue) -> int | None:
+    if not isinstance(result, dict) or 'error' not in result:
+        return None
+    status = result.get('status_code')
+    if status in (429, 503):
+        value = result.get('retry_after')
+        if isinstance(value, str):
+            try:
+                return max(_INTERVAL, int(value))
+            except ValueError:
+                pass
+        return _INTERVAL
+    if isinstance(status, int):
+        return _INTERVAL if 500 <= status < 600 else None
+    if result.get('error') in ('Timeout', 'Request Error'):
+        return _INTERVAL
+    return None
+
+
+def same_id(value: object, expected: str) -> bool:
+    return isinstance(value, str) and value.lower() == expected.lower()
+
+
+async def poll(
+    read: ApiMethod,
+    identifier: str,
+    pending: Callable[[dict[str, JsonValue]], bool],
+    **kwargs: object,
+) -> JsonValue:
+    """Poll an existing detail GET. Never reuse a prior answer after a refusal."""
+    wait = _current.get()
+    if wait is None:
+        return await read(**kwargs)
+    deadline = wait.started + _SLICE
+    last: JsonValue = {
+        'error': 'Timeout',
+        'message': 'Could not verify the decision in time.',
+    }
+    while (remaining := deadline - monotonic()) > 0:
+        try:
+            async with asyncio.timeout(remaining):
+                row = await read(**kwargs)
+        except TimeoutError:
+            break
+        delay = _delay(row)
+        if delay is None:
+            if isinstance(row, dict) and 'error' in row:
+                return row
+            if (
+                not isinstance(row, dict)
+                or not same_id(row.get('id', identifier), identifier)
+                or not isinstance(row.get('status'), str)
+            ):
+                return {
+                    'error': 'Invalid response',
+                    'message': 'Could not verify the requested record. Stop and tell the user.',
+                }
+            if not pending(row):
+                return row
+            delay = _INTERVAL
+        last = row
+        remaining = min(deadline - monotonic(), _REPORT_AFTER - wait.elapsed())
+        if (
+            delay > remaining
+            and isinstance(row, dict)
+            and row.get('status_code') in (429, 503)
+        ):
+            wait.retry_after = delay
+            return row
+        if remaining <= 0:
+            break
+        await sleep(min(delay, remaining))
+        if wait.elapsed() >= _REPORT_AFTER:
+            break
+    if _delay(last) is not None:
+        wait.retry_after = 0
+    return last
+
+
+def offer_request(
+    response: ToolResponse, request_id: object, row: object, *, read: bool = False
+) -> ToolResponse:
+    if (
+        isinstance(request_id, str)
+        and isinstance(row, dict)
+        and not needs_attention(row)
+    ):
+        offer(
+            response,
+            'get_approval_request',
+            response['workspace'],
+            response['region'],
+            request_id=request_id,
+            subject=f'approval request {request_id}',
+            added_at=row.get('added_at') if read else None,
+        )
+    return response
+
+
+def next_read(
+    tool: str, workspace: str, region: str | None, **ids: str
+) -> ToolResponse | None:
+    # server imports decorators, which register the tools this checks.
+    from server import tool_accepts_arguments
+    from utils.decorators import validate_path_identifier
+
+    if not workspace:
+        return None
+    for name, value in ids.items():
+        if name.endswith('_id') and (
+            not isinstance(value, str) or validate_path_identifier(name, value)
+        ):
+            return None
+    if 'session_id' in ids and not validate_uuid_format(ids['session_id']):
+        return None
+    arguments = dict(workspace=workspace, **ids)
+    # A timeout during validation can precede resolution of an omitted region.
+    if region:
+        arguments['region'] = region
+    if not tool_accepts_arguments(tool, arguments):
+        return None
+    return {'tool': tool, 'arguments': arguments}
+
+
+def offer(
+    response: ToolResponse,
+    tool: str,
+    workspace: str,
+    region: str,
+    *,
+    subject: str,
+    reviewer: str = 'an approver in the Alpacon web console',
+    added_at: object = None,
+    **ids: str,
+) -> None:
+    if 'next_tool_call' in response:
+        return
+    wait = _current.get()
+    now = _now()
+    since = wait.since if wait else _start(added_at, now)
+    call = next_read(tool, workspace, region, wait_since=since.isoformat(), **ids)
+    if not call:
+        return
+    seconds = wait.elapsed() if wait else int((now - since).total_seconds())
+    response['waited_seconds'] = seconds
+    if seconds >= _REPORT_AFTER:
+        response['next_action'] = (
+            f'After 15 minutes, tell the user once that {subject} in {workspace} is still waiting for {reviewer}. '
+            'Stop checking. Say “I can resume as soon as you tell me once it is ready.” '
+            'Do not resubmit.'
+        )
+        return
+    response['next_tool_call'] = call
+    action = response.get('next_action', '')
+    response['next_action'] = (
+        f'Still waiting ({seconds} seconds). Call {tool} now using next_tool_call. '
+        f'Repeat quietly while it carries wait_since. {action}'
+    ).rstrip()

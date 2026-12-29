@@ -186,6 +186,7 @@ class TestWorkSessionPause:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('status', ['rejected', 'awaiting_approval'])
+    @pytest.mark.usefixtures('fixed_wait_start')
     async def test_an_unmarked_row_keeps_todays_result(
         self, status, mock_http_client, mock_token_manager
     ):

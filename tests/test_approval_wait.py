@@ -1,0 +1,636 @@
+"""Follow an approval by its original handle, including across tool calls."""
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from typing import TypedDict
+
+import httpx
+import pytest
+from mcp.types import GetPromptResult, TextContent
+
+import tools.prompts  # noqa: F401  Register the workflow prompts.
+from server import mcp
+from tests.command_support import _GATE_ENVELOPE_NOT_ACTIVE, HTTP_CLIENT_MODULES
+from tests.conftest import VALID_SERVER_ID, http_client_fixture
+from tools.approval_tools import get_approval_request, request_sudo_policy
+from tools.command_tools import (
+    check_command_status,
+    execute_command,
+    execute_command_multi_server,
+)
+from tools.webftp_tools import webftp_download_file
+from tools.work_session_tools import (
+    work_session_create,
+    work_session_extend,
+    work_session_get,
+    work_session_update,
+)
+from utils import approval_wait
+from utils.api_call import _held_write_response
+from utils.http_client import AcceptedWrite
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures('mock_token_manager')]
+mock_http_client = http_client_fixture(
+    'tools.work_session_tools',
+    'tools.webftp_tools',
+    'tools.approval_tools',
+    'utils.decorators',
+    *HTTP_CLIENT_MODULES,
+)
+SESSION = '550e8400-e29b-41d4-a716-446655440020'
+REQUEST = '550e8400-e29b-41d4-a716-446655440021'
+COMMAND = '550e8400-e29b-41d4-a716-446655440022'
+
+
+class Target(TypedDict):
+    workspace: str
+    region: str
+
+
+TARGET: Target = {'workspace': 'example', 'region': 'us1'}
+PENDING = {'id': SESSION, 'status': 'pending'}
+ACTIVE = {'id': SESSION, 'status': 'active'}
+HELD = {'id': COMMAND, 'status': 'awaiting_approval'}
+
+
+def ago(seconds):
+    return (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat()
+
+
+def follow(response, tool, **ids):
+    call = response['next_tool_call']
+    assert call['tool'] == tool
+    args = call['arguments']
+    assert args == {**TARGET, **ids, 'wait_since': args['wait_since']}
+    assert datetime.fromisoformat(args['wait_since']).tzinfo
+    assert 'quietly' in response['next_action']
+    return args
+
+
+async def test_admission(mock_http_client):
+    added = ago(120)
+    mock_http_client.post.return_value = {
+        **PENDING,
+        'added_at': added,
+        'risk_band_pending': True,
+    }
+    created = await work_session_create(
+        **TARGET,
+        servers=[VALID_SERVER_ID],
+        scopes=['command'],
+        expires_at='2030-01-02T03:04:05Z',
+        description='Inspect logs',
+    )
+    args = follow(created, 'work_session_get', session_id=SESSION)
+    assert args['wait_since'] > added
+    assert created['waited_seconds'] == 0
+    mock_http_client.get.return_value = mock_http_client.post.return_value
+    read = await work_session_get(**TARGET, session_id=SESSION)
+    assert read['next_tool_call']['arguments']['wait_since'] == added
+    assert 120 <= read['waited_seconds'] < 125
+    assert created['requires_human_approval'] is False
+    assert 'No approver' in created['next_action']
+    mock_http_client.post.assert_awaited_once()
+
+
+@pytest.fixture
+def clock(fake_clock, monkeypatch):
+    monkeypatch.setattr('utils.approval_wait.monotonic', fake_clock.monotonic)
+    monkeypatch.setattr('utils.approval_wait.sleep', fake_clock.sleep)
+    return fake_clock
+
+
+@pytest.mark.parametrize(
+    'status',
+    [
+        'active',
+        'approved',
+        'cancelled',
+        'expired',
+        'revoked',
+        'completed',
+        'rejected',
+        'paused',
+    ],
+)
+async def test_admission_stops_on_decision(clock, mock_http_client, status):
+    mock_http_client.get.side_effect = [PENDING, {**PENDING, 'status': status}]
+    result = await work_session_get(**TARGET, session_id=SESSION, wait_since=ago(20))
+    assert result['data']['status'] == status
+    assert clock.sleeps == [3]
+    assert ('next_tool_call' in result) == (status == 'approved')
+    assert result['waited_seconds'] >= 23
+
+
+@pytest.mark.parametrize('since', ['', 'unreadable', '9999-12-31T00:00:00Z'])
+async def test_budget(clock, mock_http_client, since):
+    mock_http_client.get.return_value = PENDING
+    result = await work_session_get(**TARGET, session_id=SESSION, wait_since=since)
+    assert clock.now == 45
+    assert result['waited_seconds'] == 45
+    assert len(clock.sleeps) == 15
+    args = follow(result, 'work_session_get', session_id=SESSION)
+    assert datetime.fromisoformat(args['wait_since']) <= datetime.now(UTC)
+    mock_http_client.get.return_value = ACTIVE
+    assert (await work_session_get(**args))['data'] == ACTIVE
+    assert clock.now == 45
+
+
+async def test_one_shot_and_old_wait(clock, mock_http_client):
+    mock_http_client.get.return_value = PENDING
+    result = await work_session_get(**TARGET, session_id=SESSION)
+    follow(result, 'work_session_get', session_id=SESSION)
+    old = await work_session_get(**TARGET, session_id=SESSION, wait_since=ago(901))
+    assert mock_http_client.get.await_count == 2
+    assert 'next_tool_call' not in old
+    assert old['data'] == PENDING
+    assert old['waited_seconds'] >= 901
+    for term in ('15 minutes', SESSION, 'approver', 'console', 'resume', 'once'):
+        assert term in old['next_action']
+
+
+@pytest.mark.parametrize('kind', ['extension', 'modification'])
+async def test_change(clock, mock_http_client, kind):
+    key = f'pending_{kind}_request'
+    queued = {**ACTIVE, key: {'id': REQUEST, 'added_at': ago(25)}}
+    if kind == 'extension':
+        mock_http_client.post.return_value = queued
+        result = await work_session_extend(
+            **TARGET,
+            session_id=SESSION,
+            expires_at='2030-01-02T03:04:05Z',
+            reason='Investigate',
+        )
+    else:
+        mock_http_client.patch.return_value = queued
+        result = await work_session_update(
+            **TARGET, session_id=SESSION, title='New title'
+        )
+    args = follow(
+        result, 'work_session_get', session_id=SESSION, change_request_id=REQUEST
+    )
+    assert result['waited_seconds'] == 0
+    mock_http_client.get.side_effect = [queued, {**ACTIVE, key: {'id': COMMAND}}]
+    decision = await work_session_get(**args)
+    assert clock.sleeps == [3]
+    assert decision['next_tool_call'] == {
+        'tool': 'get_approval_request',
+        'arguments': {**TARGET, 'request_id': REQUEST},
+    }
+    assert 'verify' in decision['next_action'].lower()
+    assert mock_http_client.post.await_count + mock_http_client.patch.await_count == 1
+
+
+@pytest.mark.parametrize('lane', ['assignee', 'approver'])
+async def test_command(clock, mock_http_client, lane):
+    held = {**HELD, 'approval_lane': lane, 'added_at': ago(7200)}
+    mock_http_client.post.return_value = held
+    mock_http_client.get.side_effect = [
+        held,
+        held,
+        {'id': COMMAND, 'status': 'running'},
+    ]
+    result = await execute_command(**TARGET, server_id=VALID_SERVER_ID, command='date')
+    args = follow(result, 'check_command_status', command_id=COMMAND)
+    assert result['waited_seconds'] < 5
+    running = await check_command_status(**args)
+    assert running['data']['status'] == 'running'
+    assert 'next_tool_call' not in running
+    assert clock.sleeps == [3]
+    mock_http_client.post.assert_awaited_once()
+
+
+async def test_sudo_grant(clock, mock_http_client):
+    row = {
+        'id': COMMAND,
+        'status': 'completed',
+        'handled_at': ago(1),
+        'result': 'Alpacon denied this sudo command (SUDO_APPROVAL_REQUIRED).',
+    }
+    held = {
+        **row,
+        'held': {'approval_request': REQUEST, 'expires_at': ago(-600)},
+        'sudo_grant_status': 'pending_approval',
+    }
+    mock_http_client.get.side_effect = [
+        held,
+        held,
+        {**row, 'sudo_grant_status': 'authorized', 'held': None},
+    ]
+    result = await check_command_status(**TARGET, command_id=COMMAND)
+    args = follow(result['sudo_denial'], 'check_command_status', command_id=COMMAND)
+    result = await check_command_status(**args)
+    assert result['data']['sudo_grant_status'] == 'authorized'
+    assert 'next_tool_call' not in result['sudo_denial']
+    assert clock.sleeps == [3]
+    mock_http_client.post.assert_not_called()
+
+
+async def test_fleet_keeps_accepted_ids(clock, mock_http_client):
+    mock_http_client.post.side_effect = [HELD, _GATE_ENVELOPE_NOT_ACTIVE]
+    mock_http_client.get.return_value = PENDING
+    response = await execute_command_multi_server(
+        **TARGET,
+        server_ids=[VALID_SERVER_ID, COMMAND],
+        command='date',
+        work_session_id=SESSION,
+        parallel=False,
+    )
+    rows = response['deploy_shell_results']
+    follow(rows[VALID_SERVER_ID], 'check_command_status', command_id=COMMAND)
+    follow(rows[COMMAND], 'work_session_get', session_id=SESSION)
+    mock_http_client.get.assert_awaited_once()
+    assert mock_http_client.post.await_count == 2
+
+
+@pytest.mark.parametrize('decision', ['approved', 'rejected', 'cancelled', 'expired'])
+async def test_request(clock, mock_http_client, decision):
+    pending = {'id': REQUEST, 'status': 'pending'}
+    mock_http_client.post.return_value = pending
+    result = await request_sudo_policy(
+        **TARGET, servers=[VALID_SERVER_ID], commands=['date'], reason='Check clock'
+    )
+    args = follow(result, 'get_approval_request', request_id=REQUEST)
+    assert 'Do not resubmit' in result['next_action']
+    mock_http_client.get.side_effect = [pending, {'id': REQUEST, 'status': decision}]
+    answer = await get_approval_request(**args)
+    assert answer['data']['status'] == decision
+    assert 'next_tool_call' not in answer
+    assert clock.sleeps == [3]
+    mock_http_client.post.assert_awaited_once()
+
+
+async def test_no_replay(clock, mock_http_client):
+    mock_http_client.get.side_effect = [
+        {'id': REQUEST, 'status': 'pending', 'approver_configured': False},
+        {**HELD, 'work_session': {'status': 'paused'}},
+        {**ACTIVE, 'id': COMMAND},
+    ]
+    missing = await get_approval_request(
+        **TARGET, request_id=REQUEST, wait_since=ago(1)
+    )
+    paused = await check_command_status(**TARGET, command_id=COMMAND, wait_since=ago(1))
+    wrong = await work_session_get(**TARGET, session_id=SESSION, wait_since=ago(1))
+    assert 'next_tool_call' not in missing
+    assert 'next_tool_call' not in paused
+    assert wrong['status'] == 'error'
+    assert clock.now == 0
+
+
+async def test_transient_get_and_rate_limit(clock, make_client, monkeypatch):
+    replies = iter(
+        [
+            httpx.Response(429, headers={'Retry-After': '9'}),
+            httpx.Response(503, headers={'Retry-After': '6'}),
+            httpx.Response(503),
+            httpx.Response(200, json=ACTIVE),
+        ]
+    )
+    times = []
+
+    def handle(request):
+        assert request.method == 'GET'
+        times.append(clock.now)
+        return next(replies)
+
+    client = make_client(httpx.MockTransport(handle))
+    client.max_retries = 1
+    monkeypatch.setattr('tools.work_session_tools.http_client', client)
+    result = await work_session_get(**TARGET, session_id=SESSION, wait_since=ago(1))
+    assert result['data'] == ACTIVE
+    assert times == [0, 9, 15, 18]
+
+
+async def test_cancel(clock, mock_http_client):
+    mock_http_client.get.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await work_session_get(**TARGET, session_id=SESSION, wait_since=ago(2))
+    mock_http_client.get.assert_awaited_once()
+
+
+async def test_guidance():
+    tools = {t.name: t for t in await mcp.list_tools()}
+    for name in ('work_session_get', 'get_approval_request', 'check_command_status'):
+        assert 'wait_since' in tools[name].input_schema['properties']
+    assert 'sudo_commands=["systemctl restart nginx"]' in (
+        tools['work_session_create'].description or ''
+    )
+
+    for name, arguments in [
+        ('work_session_workflow', {'intent': 'inspect'}),
+        ('guarded_execution', {'work_session_id': SESSION}),
+        ('incident_response', {}),
+    ]:
+        prompt = await mcp.get_prompt(name, arguments)
+        assert isinstance(prompt, GetPromptResult)
+        content = prompt.messages[0].content
+        assert isinstance(content, TextContent)
+        for text in ('next_tool_call', 'wait_since', '15 minutes'):
+            assert text in content.text
+
+
+async def test_budget_includes_slow_read(mock_http_client, monkeypatch):
+    monkeypatch.setattr('utils.approval_wait._SLICE', 0.05)
+    stopped = asyncio.Event()
+
+    async def slow_read(**kwargs):
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    mock_http_client.get.side_effect = slow_read
+    async with asyncio.timeout(2):
+        result = await work_session_get(**TARGET, session_id=SESSION, wait_since=ago(0))
+    assert result['status'] == 'error'
+    follow(result, 'work_session_get', session_id=SESSION)
+    assert stopped.is_set()
+    mock_http_client.get.assert_awaited_once()
+
+
+async def test_cutoff_during_wait(clock, mock_http_client):
+    mock_http_client.get.return_value = HELD
+    result = await check_command_status(
+        **TARGET, command_id=COMMAND, wait_since=ago(898)
+    )
+    assert 0 < clock.now <= 2
+    assert result['waited_seconds'] >= 900
+    assert 'next_tool_call' not in result
+    assert 'resume' in result['next_action']
+
+
+async def test_rate_limit_outlasts_wait(clock, mock_http_client):
+    mock_http_client.get.return_value = {
+        'error': 'HTTP Error',
+        'status_code': 429,
+        'retry_after': '65',
+    }
+    result = await work_session_get(**TARGET, session_id=SESSION, wait_since=ago(0))
+    assert result['status_code'] == 429
+    assert '65 seconds' in result['message']
+    follow(result, 'work_session_get', session_id=SESSION)
+    assert '65 seconds' in result['next_action']
+    assert 'few seconds' not in str(result)
+    mock_http_client.get.assert_awaited_once()
+
+
+async def test_access_revoked_during_wait(clock, mock_http_client):
+    mock_http_client.get.side_effect = [
+        PENDING,
+        {'error': 'Request Error'},
+        {'error': 'HTTP Error', 'status_code': 403},
+    ]
+    result = await work_session_get(**TARGET, session_id=SESSION, wait_since=ago(0))
+    assert result['status_code'] == 403
+    assert 'next_tool_call' not in result
+    assert clock.sleeps == [3, 3]
+
+
+async def test_one_time_key_and_missing_handles(monkeypatch):
+    body = AcceptedWrite(approval_request_id=REQUEST, resource={'key': 'once'})
+    result = _held_write_response(body, None, **TARGET)
+    follow(result, 'get_approval_request', request_id=REQUEST)
+    assert result['resource']['key'] == 'once'
+    assert 'Save' in result['message']
+    for invalid in ('', '../other', None):
+        assert 'next_tool_call' not in _held_write_response(
+            AcceptedWrite(approval_request_id=invalid), None, **TARGET
+        )
+    monkeypatch.setattr('server.tool_accepts_arguments', lambda *args: False)
+    assert 'next_tool_call' not in _held_write_response(body, None, **TARGET)
+
+
+async def test_new_reviewer_is_reported_before_waiting_again(clock, mock_http_client):
+    rating = {**PENDING, 'risk_band_pending': True}
+    pending = {**PENDING, 'risk_band_pending': False}
+    mock_http_client.get.side_effect = [rating, pending, ACTIVE]
+    since = ago(20)
+    result = await work_session_get(**TARGET, session_id=SESSION, wait_since=since)
+    assert result['admission_state'] == 'approval_pending'
+    assert result['requires_human_approval'] is True
+    assert result['next_tool_call']['arguments']['wait_since'] == since
+    assert clock.sleeps == [3]
+
+
+async def test_command_refusal_stops_wait(clock, mock_http_client):
+    refusal = {
+        'id': COMMAND,
+        'status': 'rejected',
+        'rejection_cause': 'approval_expired',
+    }
+    mock_http_client.get.side_effect = [HELD, refusal]
+    result = await check_command_status(**TARGET, command_id=COMMAND, wait_since=ago(5))
+    assert result['status'] == 'error'
+    assert result['details'] == refusal
+    assert result['waited_seconds'] >= 8
+    assert 'next_tool_call' not in result
+    assert clock.sleeps == [3]
+
+
+async def test_blocked_approval_needs_intervention(clock, mock_http_client):
+    mock_http_client.get.return_value = {
+        'id': REQUEST,
+        'status': 'pending',
+        'has_blocking_resolution': True,
+    }
+    result = await get_approval_request(**TARGET, request_id=REQUEST, wait_since=ago(0))
+    assert 'next_tool_call' not in result
+    assert 'admin' in result['next_action']
+    assert clock.now == 0
+
+
+async def test_fleet_list_and_detached(clock, mock_http_client):
+    mock_http_client.post.side_effect = [[HELD], HELD]
+    submitted = await execute_command_multi_server(
+        **TARGET, server_ids=[VALID_SERVER_ID], command='date'
+    )
+    follow(
+        submitted['deploy_shell_results'][VALID_SERVER_ID],
+        'check_command_status',
+        command_id=COMMAND,
+    )
+    result = await execute_command(
+        **TARGET, server_id=VALID_SERVER_ID, command='date', wait=False
+    )
+    follow(result, 'check_command_status', command_id=COMMAND)
+    mock_http_client.get.assert_not_called()
+
+
+async def test_approval_after_five_minutes(clock, mock_http_client, monkeypatch):
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr(
+        'utils.approval_wait._now', lambda: start + timedelta(seconds=clock.now)
+    )
+
+    async def read(**kwargs):
+        return ACTIVE if clock.now >= 300 else PENDING
+
+    mock_http_client.get.side_effect = read
+    mock_http_client.post.return_value = PENDING
+    result = await work_session_create(
+        **TARGET,
+        servers=[VALID_SERVER_ID],
+        scopes=['command'],
+        expires_at='2030-01-02T03:04:05Z',
+        description='Inspect logs',
+    )
+    for seconds in range(0, 300, 45):
+        args = follow(result, 'work_session_get', session_id=SESSION)
+        assert args['wait_since'] == start.isoformat()
+        assert result['waited_seconds'] == seconds
+        result = await work_session_get(**args)
+    assert result['data'] == ACTIVE
+    assert result['waited_seconds'] == 300
+    assert 'next_tool_call' not in result
+    mock_http_client.post.assert_awaited_once()
+
+
+async def test_approved_command_reports_a_new_sudo_hold_immediately(
+    clock, mock_http_client
+):
+    sudo = {
+        'id': COMMAND,
+        'status': 'failed',
+        'handled_at': ago(0),
+        'result': 'Alpacon denied this sudo command (SUDO_APPROVAL_REQUIRED).',
+        'held': {'approval_request': REQUEST, 'expires_at': ago(-600)},
+        'sudo_grant_status': 'pending_approval',
+    }
+    mock_http_client.get.side_effect = [
+        HELD,
+        sudo,
+        {**sudo, 'held': None, 'sudo_grant_status': 'authorized'},
+    ]
+    result = await check_command_status(
+        **TARGET, command_id=COMMAND, wait_since=ago(100)
+    )
+    assert clock.sleeps == [3]
+    assert result['data'] == sudo
+    follow(result['sudo_denial'], 'check_command_status', command_id=COMMAND)
+    assert result['sudo_denial']['waited_seconds'] == 0
+
+
+async def test_last_get_is_cancelled_at_the_original_deadline(clock, mock_http_client):
+    async def read(**kwargs):
+        if clock.now == 0:
+            clock.now = 41.95
+            return PENDING
+        await asyncio.Future()
+
+    mock_http_client.get.side_effect = read
+    async with asyncio.timeout(2):
+        result = await work_session_get(**TARGET, session_id=SESSION, wait_since=ago(1))
+    assert result['data'] == PENDING
+    assert clock.sleeps == [3]
+    assert mock_http_client.get.await_count == 2
+
+
+@pytest.mark.parametrize('state', ['pending', 'approved'])
+async def test_inactive_transfer_waits_without_resubmitting(
+    mock_http_client, tmp_path, state
+):
+    mock_http_client.post.return_value = _GATE_ENVELOPE_NOT_ACTIVE
+    mock_http_client.get.return_value = {
+        **PENDING,
+        'status': state,
+        'risk_band_pending': False,
+    }
+    response = await webftp_download_file(
+        **TARGET,
+        server_id=VALID_SERVER_ID,
+        remote_file_path='/etc/hosts',
+        local_file_path=str(tmp_path / 'hosts'),
+        work_session_id=SESSION,
+    )
+    follow(response, 'work_session_get', session_id=SESSION)
+    mock_http_client.post.assert_awaited_once()
+    mock_http_client.get.assert_awaited_once()
+
+
+async def test_fault_on_last_read_keeps_original_change(clock, mock_http_client):
+    queued = {**ACTIVE, 'pending_extension_request': {'id': REQUEST}}
+    mock_http_client.get.side_effect = [queued] * 14 + [
+        {'error': 'Request Error'},
+        queued,
+        ACTIVE,
+    ]
+    args = dict(
+        **TARGET, session_id=SESSION, change_request_id=REQUEST, wait_since=ago(60)
+    )
+    result = await work_session_get(**args)
+    assert result['status'] == 'error'
+    assert result['waited_seconds'] >= 105
+    assert (
+        follow(
+            result, 'work_session_get', session_id=SESSION, change_request_id=REQUEST
+        )
+        == args
+    )
+    decision = await work_session_get(**result['next_tool_call']['arguments'])
+    assert decision['next_tool_call']['arguments']['request_id'] == REQUEST
+    mock_http_client.post.assert_not_called()
+
+
+async def test_outage_stops_at_cutoff(clock, mock_http_client):
+    mock_http_client.get.return_value = {'error': 'HTTP Error', 'status_code': 502}
+    result = await check_command_status(
+        **TARGET, command_id=COMMAND, wait_since=ago(890)
+    )
+    assert result['waited_seconds'] >= 900
+    assert 'next_tool_call' not in result
+    assert 'tell the user once' in result['next_action'].lower()
+    assert 'stop checking' in result['next_action'].lower()
+    assert COMMAND in result['next_action']
+
+
+async def test_rate_limit_after_cutoff_keeps_delay(clock, mock_http_client):
+    mock_http_client.get.return_value = {
+        'error': 'HTTP Error',
+        'status_code': 429,
+        'retry_after': '121',
+    }
+    result = await get_approval_request(
+        **TARGET, request_id=REQUEST, wait_since=ago(901)
+    )
+    assert '121 seconds' in result['message']
+    assert 'stop checking' in result['next_action'].lower()
+    assert 'next_tool_call' not in result
+    mock_http_client.get.assert_awaited_once()
+
+
+async def test_uppercase_ids_match_canonical_detail(clock, mock_http_client):
+    mock_http_client.get.side_effect = [
+        PENDING,
+        ACTIVE,
+        {**ACTIVE, 'pending_modification_request': {'id': REQUEST}},
+        ACTIVE,
+        HELD,
+        {'id': COMMAND, 'status': 'running'},
+    ]
+    assert (
+        await work_session_get(**TARGET, session_id=SESSION.upper(), wait_since=ago(0))
+    )['data'] == ACTIVE
+    decision = await work_session_get(
+        **TARGET,
+        session_id=SESSION,
+        change_request_id=REQUEST.upper(),
+        wait_since=ago(0),
+    )
+    assert decision['next_tool_call']['tool'] == 'get_approval_request'
+    assert (
+        await check_command_status(
+            **TARGET, command_id=COMMAND.upper(), wait_since=ago(0)
+        )
+    )['data']['status'] == 'running'
+    assert clock.sleeps == [3, 3, 3]
+
+
+async def test_timeout_before_region_resolution_repeats_original_read():
+    args = {'session_id': SESSION, 'workspace': 'example', 'wait_since': ago(5)}
+
+    @approval_wait.bounded
+    async def work_session_get(session_id, workspace, wait_since):
+        raise TimeoutError
+
+    result = await work_session_get(**args)
+    assert result['next_tool_call'] == {'tool': 'work_session_get', 'arguments': args}

@@ -2502,6 +2502,7 @@ async def test_execute_command_description_explains_environment_policy():
     assert 'refused by the server; set them inside the command instead' in description
 
 
+@pytest.mark.usefixtures('fixed_wait_start')
 class TestAssigneeLane:
     """A held command the session's assignee decides (ADR 0114)."""
 
@@ -2549,16 +2550,18 @@ class TestAssigneeLane:
         assert result['approval_lane'] == 'assignee'
         assert result['command_id'] == 'cmd-a1'
         assert result['next_action'] == (
+            'Still waiting (0 seconds). Call check_command_status now using next_tool_call. '
+            'Repeat quietly while it carries wait_since. '
             'The user must confirm this command themselves in the Alpacon web '
-            'console; you cannot confirm it. Tell the user and wait, then retrieve '
+            'console; you cannot confirm it. Tell the user once and retrieve '
             'the result with check_command_status. Do not re-run: a resubmission '
             'is held again and may double-execute the command.'
         )
         assert result['message'] == (
             "Command is waiting for the user's own confirmation. As this Work "
             "Session's assignee, the user must confirm it themselves in the "
-            'Alpacon web console; it then runs automatically. Tell the user, '
-            'wait, then retrieve the result with check_command_status. Do not '
+            'Alpacon web console. It then runs automatically. Tell the user once. '
+            'Read the result with check_command_status. Do not '
             'resubmit the command: a resubmission is held again and may '
             'double-execute the command.'
         )

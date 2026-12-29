@@ -81,7 +81,8 @@ work_session_create(
     description="Service unresponsive since 03:10 UTC",
 )
 # A person approves the commands in the web console.
-work_session_get(session_id=session_id, workspace="production")
+# Follow next_tool_call quietly, copying its arguments on each wait.
+work_session_get(session_id=session_id, workspace="production", wait_since=wait_since)
 # Wait for an active session and check data.sudo_policies for the command.
 execute_command(
     server_id=server_id,
@@ -91,6 +92,8 @@ execute_command(
 )
 work_session_close(session_id=session_id, workspace="production")
 ```
+
+Use `sudo_commands` when you know the command and its arguments. Otherwise diagnose first. [Follow the approval](api-reference.md#following-an-approval) without resubmitting.
 
 The create result's `next_action` names `work_session_update` and this session's ID: if more servers are needed mid-task, widen this session with the full server list instead of creating another one. Carry `session_id` forward from the create result and use the same `server_id` you scoped the session to. No command or file transfer runs while the session is pending: a person approves it, or a workspace rule opens it after its risk rating, and `admission_state` says which one it waits for.
 

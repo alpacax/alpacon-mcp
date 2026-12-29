@@ -198,6 +198,7 @@ class TestCreate:
         assert 'pending human approval' in result['message']
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures('fixed_wait_start')
     async def test_waiting_for_an_approver_adds_only_the_state(
         self, mock_http_client, mock_token_manager
     ):
@@ -312,6 +313,12 @@ class TestGet:
 
         result = await get(mock_http_client, deepcopy(body))
 
+        if body['status'] == 'pending':
+            call = result.pop('next_tool_call')
+            assert call['tool'] == 'work_session_get'
+            assert call['arguments']['session_id'] == SESSION_ID
+            assert result.pop('waited_seconds') == 0
+            assert 'wait_since' in result.pop('next_action')
         assert result == {
             'status': 'success',
             'data': body,

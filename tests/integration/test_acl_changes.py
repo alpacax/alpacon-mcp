@@ -142,6 +142,26 @@ async def test_command_acl_save_keeps_only_hinted_command_errors(
     }
 
 
+async def test_acl_starts_wait_when_write_returns(
+    patched_http_client, mock_token_for_integration
+):
+    def handler(request):
+        return httpx.Response(
+            HTTPStatus.ACCEPTED,
+            json={**_PENDING_BODY, 'added_at': '2000-01-01T00:00:00Z'},
+        )
+
+    async with patched_http_client.set_handler(handler):
+        result = await create_server_acl(
+            workspace='testworkspace',
+            region='ap1',
+            server_id=_SERVER_ID,
+            service_token_id=_SERVICE_TOKEN_ID,
+        )
+    assert result['next_tool_call']['arguments']['request_id'] == _APPROVAL_ID
+    assert result['waited_seconds'] == 0
+
+
 async def test_queued_acl_write_reports_pending(
     acl_write, patched_http_client, mock_token_for_integration
 ):
@@ -158,6 +178,8 @@ async def test_queued_acl_write_reports_pending(
     assert result['status'] == 'pending_approval'
     assert result['category'] == 'ACL_CHANGE_PENDING'
     assert result['approval_request_id'] == _APPROVAL_ID
+    assert result['next_tool_call']['tool'] == 'get_approval_request'
+    assert result['next_tool_call']['arguments']['request_id'] == _APPROVAL_ID
     assert result['requires_human_approval'] is True
     assert result['approvable_by_agent'] is False
     assert result['workspace'] == 'testworkspace'

@@ -9,6 +9,7 @@ clients in sync.
 
 from typing import Literal
 
+from utils import approval_wait
 from utils.common import (
     WORK_SESSION_ENDED_STATUSES,
     WORK_SESSION_NOT_ACTIVE,
@@ -47,8 +48,8 @@ RISK_BAND_PENDING_MESSAGE = (
 
 RISK_BAND_PENDING_NEXT_ACTION = (
     'Wait: the server is rating the risk of this Work Session. No approver has been '
-    'asked yet, so there is nothing for a person to approve. Call work_session_get '
-    'again until admission_state changes, and proceed only once data.status is active. '
+    'asked yet, so there is nothing for a person to approve. Use work_session_get '
+    'to follow admission_state and proceed only once data.status is active. '
     'Do not open another session, and do not close, recreate or reword this one to '
     'change its rating.'
 )
@@ -58,7 +59,7 @@ RISK_BAND_PENDING_NEXT_ACTION = (
 APPROVAL_PENDING_NEXT_ACTION = (
     'A human must approve this Work Session out-of-band (Alpacon web console or '
     'Slack) before it activates. You cannot approve it yourself. Do not open another '
-    'session. Call work_session_get again, and proceed only once data.status is '
+    'session. Use work_session_get and proceed only once data.status is '
     'active; stop if it is rejected, cancelled, expired, revoked, or completed.'
 )
 
@@ -149,6 +150,59 @@ def attach_admission_state(response: ToolResponse) -> ToolResponse:
         response['next_action'] = _NEXT_ACTIONS[state]
     if state in ADMISSION_WAITS:
         response['requires_human_approval'] = state == 'approval_pending'
+    return response
+
+
+def offer_admission_wait(
+    response: ToolResponse,
+    session: object,
+    session_id: str | None = None,
+    *,
+    read: bool = False,
+) -> ToolResponse:
+    if not isinstance(session, dict) or session.get('status') not in (
+        'pending',
+        'approved',
+    ):
+        return response
+    session_id = session_id or session.get('id')
+    if not isinstance(session_id, str) or not approval_wait.same_id(
+        session.get('id', session_id), session_id
+    ):
+        return response
+    reviewer = 'an approver in the Alpacon web console'
+    if session.get('risk_band_pending') is True:
+        reviewer = 'Alpacon to finish the risk rating. No approver has been asked yet'
+    elif session['status'] == 'approved':
+        reviewer = 'Alpacon to activate the approved session'
+        response.setdefault('next_action', 'Proceed only once data.status is active.')
+    approval_wait.offer(
+        response,
+        'work_session_get',
+        response['workspace'],
+        response['region'],
+        session_id=session_id,
+        subject=f'Work Session {session_id}',
+        reviewer=reviewer,
+        added_at=session.get('added_at') if read else None,
+    )
+    return response
+
+
+def offer_change(
+    response: ToolResponse, change: object, *, read: bool = False
+) -> ToolResponse:
+    if isinstance(change, dict) and change.get('id'):
+        approval_wait.offer(
+            response,
+            'work_session_get',
+            response['workspace'],
+            response['region'],
+            session_id=response['session_id'],
+            change_request_id=change['id'],
+            subject=f'change {change["id"]} to Work Session {response["session_id"]}',
+            added_at=change.get('added_at') if read else None,
+        )
     return response
 
 

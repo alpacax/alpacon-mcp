@@ -14,7 +14,7 @@ A Work Session is the approved window an agent works inside: which servers, whic
 
 ## Waiting for approval
 
-A new session that needs approval or still waits for its risk rating comes back as `status="pending_approval"` with `category="WORK_SESSION_PENDING"`; otherwise it comes back as `success`, and `data.status` says whether it is active yet. For a pending one, tell the person it waits for approval in the Alpacon web console or Slack—or, when `admission_state` is `risk_band_pending`, that the server is rating its risk and has asked no approver yet—then poll `work_session_get` and read `data.status`:
+A new session that needs approval or still waits for its risk rating comes back as `status="pending_approval"` with `category="WORK_SESSION_PENDING"`; otherwise it comes back as `success`, and `data.status` says whether it is active yet. For a pending one, tell the person it waits for approval in the Alpacon web console or Slack—or, when `admission_state` is `risk_band_pending`, that the server is rating its risk and has asked no approver yet—then follow the [approval wait](approvals.md) with `work_session_get` and read `data.status`.
 
 - `active`: proceed.
 - `pending` or `approved`: keep waiting; do not run commands yet.
@@ -24,8 +24,8 @@ The top-level `status` of `work_session_get` is `success` on any good read; the 
 
 When the server reports it, the top-level `admission_state` says what a session waits for or how it was decided:
 
-- `risk_band_pending`: the server is rating the session's risk and has asked no approver yet. Wait and poll; do not tell the person to approve it.
-- `approval_pending`: a person must approve it. Tell the person, then poll.
+- `risk_band_pending`: the server is rating the session's risk and has asked no approver yet. Follow the wait. Do not tell the person to approve it.
+- `approval_pending`: a person must approve it. Tell the person once and follow the wait.
 - `opened_by_rule`: a workspace rule opened it and no person approved it.
 - `approved_by_person`: a person approved it.
 - `rejected_by_rule`: a workspace rule rejected it. Stop, and tell the person the gate in `data.rejection_gate`, or in the result's own `rejection_gate` when a refused command or transfer reports it.
@@ -36,7 +36,7 @@ Never close, recreate or reword a session to change its rating. `data.ai_suggest
 
 - Use `sudo_commands` to add commands or `sudo_policies` to replace the list. Choose one per call.
 - `work_session_update` with `servers` replaces the whole list, and so do `scopes` and `sudo_policies`. Pass every server, scope and sudo policy the session keeps, not only the new one; keep a sudo policy by sending its `id` with the fields `work_session_get` shows, `session_authorized` included, since an omitted `session_authorized` turns it off.
-- On an approved or active session, widening it may wait for approval (`category="WORK_SESSION_MOD_PENDING"`); narrowing can apply at once. What waits does not apply until it is decided. Poll `work_session_get` until `pending_modification_request` clears, then check the session shows the change. For sudo commands, check `data.sudo_policies`. A refusal clears the pending request too.
+- On an approved or active session, widening it may wait for approval (`category="WORK_SESSION_MOD_PENDING"`); narrowing can apply at once. What waits does not apply until it is decided. Follow `next_tool_call` for `pending_modification_request`, then check the session shows the change. For sudo commands, check `data.sudo_policies`. A refusal clears the pending request too.
 - `expires_at` changes only while the session is still pending. To get more time on an approved or active session, call `work_session_extend` with a `reason` after the session has started and before `expires_at` passes. It may wait for approval (`category="WORK_SESSION_EXTENSION_PENDING"`); the session keeps its old `expires_at` meanwhile. Do not send the extension again, which files a second request. Once a session has expired, open a new one.
 
 ## Servers you cannot see
