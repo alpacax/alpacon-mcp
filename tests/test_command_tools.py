@@ -2479,6 +2479,7 @@ async def test_session_guidance_keeps_environment_refusal(
         'status': 'denied',
         'denial_code': code,
         'result': message,
+        'work_session_paused': True,
         'work_session': {'status': session},
     }
     response = await check_command_status(
@@ -2580,10 +2581,13 @@ class TestAssigneeLane:
         assert result['approval_lane'] == 'assignee'
         assert result['command_id'] == 'cmd-a1'
         assert result['next_action'] == (
-            'Still waiting (0 seconds). Call check_command_status now using next_tool_call. '
+            'Tell the user now in one sentence that command cmd-a1 in testworkspace '
+            'is waiting for the Work Session assignee to confirm in the Alpacon web '
+            'console and you will continue automatically after approval. '
+            'Call check_command_status now using next_tool_call. '
             'Repeat quietly while it carries wait_since. '
             'The user must confirm this command themselves in the Alpacon web '
-            'console; you cannot confirm it. Tell the user once and retrieve '
+            'console; you cannot confirm it. Retrieve '
             'the result with check_command_status. Do not re-run: a resubmission '
             'is held again and may double-execute the command.'
         )

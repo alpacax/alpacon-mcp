@@ -261,7 +261,7 @@ def _held_status_path(value: JsonValue) -> str | None:
     return None
 
 
-def _live_sudo_approval(record: _CommandRecord) -> bool:
+def _open_sudo_grant(record: _CommandRecord) -> bool:
     held = record.get('held')
     if (
         not isinstance(held, dict)
@@ -269,13 +269,15 @@ def _live_sudo_approval(record: _CommandRecord) -> bool:
     ):
         return False
     deadline = _held_deadline(held.get('expires_at'))
-    codes = _sudo_denial_codes(record)
+    return deadline is None or deadline > datetime.now(UTC)
+
+
+def _live_sudo_approval(record: _CommandRecord) -> bool:
+    if not _open_sudo_grant(record):
+        return False
     # A second denial may require immediate intervention even if one grant is open.
-    return (
-        (deadline is None or deadline > datetime.now(UTC))
-        and bool(codes)
-        and all(code in _SUDO_APPROVAL_CODES for code in codes)
-    )
+    codes = _sudo_denial_codes(record)
+    return bool(codes) and all(code in _SUDO_APPROVAL_CODES for code in codes)
 
 
 def _held_approval(
@@ -371,7 +373,7 @@ def _attach_sudo_denial(
             f'{reason} The command finished with a sudo denial. Approval cannot restart it.'
         )
         sudo_denial['next_action'] = (
-            'Tell the user once. Use check_command_status for this command_id. '
+            'Use check_command_status for this command_id. '
             'Do not resubmit while the grant is pending.'
         )
     notes = [

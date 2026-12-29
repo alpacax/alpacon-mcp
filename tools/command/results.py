@@ -58,7 +58,7 @@ _ASSIGNEE_CONFIRMATION_MESSAGE = (
 )
 _ASSIGNEE_CONFIRMATION_NEXT_ACTION = (
     'The user must confirm this command themselves in the Alpacon web console; '
-    'you cannot confirm it. Tell the user once and retrieve the result '
+    'you cannot confirm it. Retrieve the result '
     'with check_command_status. Do not re-run: a resubmission is held again '
     'and may double-execute the command.'
 )

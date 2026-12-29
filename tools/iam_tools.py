@@ -5,6 +5,7 @@ from typing import Annotated
 
 from pydantic import Field, StrictBool
 
+from utils import approval_wait
 from utils.api_call import http_call_response
 from utils.common import build_list_params, error_response, exclude_none
 from utils.decorators import mcp_tool_handler
@@ -508,7 +509,7 @@ async def list_iam_memberships(
 
 
 @mcp_tool_handler(
-    description='Add a user to an IAM group by creating a membership. Requires both group ID and user ID. If a manager or owner request returns pending_approval, no membership exists yet. Follow next_tool_call quietly when offered. Do not resubmit. Related: remove_iam_member, list_iam_memberships.',
+    description=f'Add a user to an IAM group by creating a membership. Requires both group ID and user ID. If a manager or owner request returns pending_approval, no membership exists yet. {approval_wait.GUIDANCE} Do not resubmit. Related: remove_iam_member, list_iam_memberships.',
     annotations=ADDITIVE,
     meta={'anthropic/searchHint': 'iam member add group user membership'},
 )

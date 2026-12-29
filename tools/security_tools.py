@@ -5,8 +5,8 @@ from typing import Annotated
 
 from pydantic import Field
 
+from utils import approval_wait
 from utils.api_call import approval_review_url, http_call_response
-from utils.approval_wait import offer_request
 from utils.common import (
     COMMAND_PREAPPROVAL_HANDOFF,
     COMMAND_RULE_SYNTAX_NOTE,
@@ -61,7 +61,7 @@ _ACL_USERNAME_UPDATE_DESCRIPTION = (
 )
 _ACL_PENDING_NOTE = (
     ' If Alpacon queues the change for approval, this tool returns '
-    'pending_approval. Follow next_tool_call quietly when offered. Do not resubmit.'
+    f'pending_approval. {approval_wait.GUIDANCE} Do not resubmit.'
 )
 _SERVICE_TOKEN_REFUSAL_HINTS = {
     'service_token_expired': (
@@ -155,7 +155,7 @@ async def _acl_change_response(
                 f'You cannot approve it. Do not resubmit the change. {verify}'
             )
             if not held:
-                offer_request(response, approval_id, body)
+                approval_wait.offer_request(response, approval_id, body)
     return response
 
 
@@ -533,7 +533,7 @@ async def delete_server_acl(
         'When to use: applying the same token access to many servers at once. '
         'Related: list_server_acls (view existing), create_server_acl (single create). '
         'If Alpacon queues a bulk add for approval, this tool returns pending_approval. '
-        'Follow next_tool_call quietly when offered. Do not resubmit the add.'
+        f'{approval_wait.GUIDANCE} Do not resubmit the add.'
     ),
     # Annotations are fixed at decorator-time; the destructive 'remove' path dominates.
     annotations=DESTRUCTIVE,

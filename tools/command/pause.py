@@ -2,7 +2,8 @@
 
 from collections.abc import MutableMapping
 
-from tools.command.sudo_denial import _sudo_denial_codes
+from tools.command.submission import _COMMAND_REFUSED, _CommandRecord
+from tools.command.sudo_denial import _open_sudo_grant, _sudo_denial_codes
 from utils import approval_wait, mfa_step_up, request_signal
 from utils.common import (
     PAUSE_DENIAL_CODES,
@@ -111,6 +112,18 @@ def _session_blocks_command(status: object) -> bool:
     return status == 'paused' or status in WORK_SESSION_ENDED_STATUSES
 
 
+def _needs_session_guidance(row: _CommandRecord) -> bool:
+    """Ordinary finished commands keep their result even after the session ends."""
+    if row.get('handled_at') is None and row.get('status') not in (
+        'success',
+        'completed',
+        'failed',
+        *_COMMAND_REFUSED,
+    ):
+        return True
+    return row.get('sudo_grant_status') == 'authorized' or _open_sudo_grant(row)
+
+
 def _prioritize_session(
     response: MutableMapping[str, JsonValue],
     row: MutableMapping[str, JsonValue],
@@ -215,19 +228,23 @@ async def _attach_work_session_pause(
     marked = result.get('work_session_paused') is True
     code = result.get('denial_code')
     pause_code = code if isinstance(code, str) and code in PAUSE_DENIAL_CODES else None
-    visible = _work_session_status(result.get('work_session'))
-    if not (marked or pause_code or _session_blocks_command(visible)):
+    session = result.get('work_session')
+    status = _work_session_status(session)
+    if not (
+        marked
+        or pause_code
+        or (_session_blocks_command(status) and _needs_session_guidance(result))
+    ):
         return
     if marked:
         response['work_session_paused'] = True
     if pause_code:
         response['denial_code'] = pause_code
-    session = result.get('work_session')
     session_id = result.get('work_session_id')
     if isinstance(session, dict):
         session_id = session.get('id') or session_id
     unread: str | None = None
-    if visible is None:
+    if status is None:
         session, unread = await _guidance_session(
             session_id,
             region=region,
@@ -235,9 +252,9 @@ async def _attach_work_session_pause(
             token=token,
             sessions=sessions,
         )
+        status = _work_session_status(session)
     if isinstance(session_id, str) and session_id:
         response['work_session_id'] = session_id
-    status = _work_session_status(session)
     response['work_session_status'] = status
     if status == 'paused' and isinstance(session, dict):
         if isinstance(paused_at := session.get('paused_at'), str):

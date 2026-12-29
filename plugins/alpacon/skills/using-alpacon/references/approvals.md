@@ -2,7 +2,7 @@
 
 ## Who decides
 
-A person decides every access approval: Work Sessions and changes to them, held commands, sudo, and sudo policy requests. They decide in the Alpacon web console or Slack. Sessions with named sudo commands require approval in the web console. No MCP tool approves or rejects these, and a `pending_approval` result carries `approvable_by_agent: false`. Tell the person what waits and where—or, for a session whose `admission_state` is `risk_band_pending`, that the server is rating its risk and has asked no approver yet—then follow the result's `next_action`.
+A person decides every access approval: Work Sessions and changes to them, held commands, sudo, and sudo policy requests. They decide in the Alpacon web console or Slack. Sessions with named sudo commands require approval in the web console. No MCP tool approves or rejects these, and a `pending_approval` result carries `approvable_by_agent: false`. When a person first needs to decide, tell the user once what waits, who can decide, where and that you will continue automatically after approval. Say nothing while `admission_state` is `risk_band_pending`. If a person needs to decide after the rating, tell the user then. Follow `next_tool_call` and repeat quietly.
 
 See [Approvals belong to people](../SKILL.md#approvals-belong-to-people) for the wait and when to stop.
 
@@ -24,7 +24,7 @@ An approval request names only the servers you can reach: its `work_session`, `m
 
 ## Sudo
 
-Check the command's Work Session first, even after sudo approval. If paused, wait for a person to select Resume. If it ended, stop.
+Before waiting or rerunning, check the command's Work Session, even after sudo approval. If paused, wait for a person to select Resume. If it ended, stop.
 
 Do not prefix a command with `sudo` unless it needs root and the Work Session has the `sudo` scope. A sudo the session does not cover is refused inside the command, and the command result can still have `status="success"`. Read these fields on every command result, successful or not:
 

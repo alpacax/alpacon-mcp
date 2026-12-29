@@ -29,7 +29,7 @@ All MCP tools follow a consistent response structure:
 
 ### Following an approval
 
-When a response offers `next_tool_call`, call its `tool` with the supplied `arguments`, including the workspace and region. A fleet submission can carry a call per server. Browsing `list_commands` never starts a wait. For a finished command with a live sudo hold, look inside `sudo_denial`. Share a human request once. Never resend a write Alpacon accepted.
+When a person first needs to decide, tell the user in one sentence what is waiting, who can decide, where and that you will continue automatically after approval. Say nothing during the risk rating. If it leads to human approval, tell the user then. When a response offers `next_tool_call`, call its `tool` with the supplied `arguments`, including the workspace and region. A fleet submission can carry a call per server. Browsing `list_commands` never starts a wait. For a finished command with a live sudo hold, look inside `sudo_denial`. Never resend a write Alpacon accepted.
 
 | Read | What ends the wait |
 | --- | --- |
@@ -502,8 +502,10 @@ result in `partial_result`. A sign-in that another request of the call needs, su
 server's submission with `parallel: false`, still replaces the result. A call that sent nothing,
 such as `check_command_status`, asks for MFA or the sign-in as before.
 A paused result also carries `work_session_paused_at` when the server supplies `paused_at`.
-For every command, the current Work Session takes precedence over retry advice,
-including `sudo_denial` after authorization. Wait for a person to select Resume on
+The current Work Session takes precedence for unfinished commands, commands with
+an open or authorized sudo grant and commands with a pause marker or pause denial code.
+Other finished commands keep their original result and guidance, including in history
+and fleet results. Wait for a person to select Resume on
 a paused session and stop when the session ends. In both cases, results omit
 conflicting hints and suggestions, including `next_step` on the row and its decision receipt.
 The command status, output, refusal reason and approver notes remain available.
@@ -1183,7 +1185,7 @@ On an Alpacon server that reports how a session is admitted, the result also car
 
 | `admission_state` | Meaning | What to do |
 |---|---|---|
-| `risk_band_pending` | The server is still rating the session's risk and has asked no approver. | Wait, then read the session again. |
+| `risk_band_pending` | The server is still rating the session's risk and has asked no approver. | Say nothing and follow the wait. |
 | `approval_pending` | The session waits for a person. | Tell the person, then wait. |
 | `opened_by_rule` | A workspace rule opened the session; no person approved it. | Proceed once `data.status` is `active`. |
 | `approved_by_person` | A person approved the session. | Proceed once `data.status` is `active`. |
@@ -1206,7 +1208,7 @@ Use `work_session_update` with the returned session ID to add servers. Include e
 
 ### Read and list work sessions
 
-- `work_session_get`: `session_id`, `wait_since` (optional), `change_request_id` (optional, follows a pending modification or extension)
+- `work_session_get`: `session_id`, `wait_since` (optional), `waiting_for_rating` (optional, copy from `next_tool_call` so a change to human approval returns immediately even between calls), `change_request_id` (optional, follows a pending modification or extension)
 - `work_session_list`: `status` (optional), `requester_type` (optional), `limit` (optional), `page` (optional)
 
 A paused `work_session_get` result adds top-level `requires_human_approval: true` and

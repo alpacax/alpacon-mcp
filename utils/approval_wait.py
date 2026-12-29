@@ -19,6 +19,11 @@ from utils.common import error_response
 from utils.error_handler import validate_uuid_format
 from utils.types import ApiMethod, JsonValue, ToolResponse, ToolResult
 
+GUIDANCE = (
+    'For human approval, tell the user once as next_action directs. '
+    'Follow next_tool_call. Repeat quietly.'
+)
+
 WaitSince = Annotated[
     str | None,
     Field(
@@ -132,7 +137,12 @@ def _retry_read(
             'Say you can resume when they tell you it is ready. Do not resubmit.'
         )
     elif call := next_read(
-        tool, workspace, region, wait_since=wait.since.isoformat(), **ids
+        tool,
+        workspace,
+        region,
+        wait_since=wait.since.isoformat(),
+        waiting_for_rating=arguments.get('waiting_for_rating') is True,
+        **ids,
     ):
         result['next_tool_call'] = call
         result['next_action'] = (
@@ -315,7 +325,12 @@ def offer_request(
 
 
 def next_read(
-    tool: str, workspace: str, region: str | None, **ids: str
+    tool: str,
+    workspace: str,
+    region: str | None,
+    *,
+    waiting_for_rating: bool = False,
+    **ids: str,
 ) -> ToolResponse | None:
     # server imports decorators, which register the tools this checks.
     from server import tool_accepts_arguments
@@ -330,7 +345,9 @@ def next_read(
             return None
     if 'session_id' in ids and not validate_uuid_format(ids['session_id']):
         return None
-    arguments = dict(workspace=workspace, **ids)
+    arguments: ToolResponse = dict(workspace=workspace, **ids)
+    if waiting_for_rating:
+        arguments['waiting_for_rating'] = True
     # A timeout during validation can precede resolution of an omitted region.
     if region:
         arguments['region'] = region
@@ -349,6 +366,8 @@ def offer(
     reviewer: str = 'an approver in the Alpacon web console',
     added_at: object = None,
     repeat_after: int = 0,
+    announce: bool | None = None,
+    waiting_for_rating: bool = False,
     **ids: str,
 ) -> None:
     if 'next_tool_call' in response:
@@ -356,7 +375,14 @@ def offer(
     wait = _current.get()
     now = _now()
     since = wait.since if wait else _start(added_at, now)
-    call = next_read(tool, workspace, region, wait_since=since.isoformat(), **ids)
+    call = next_read(
+        tool,
+        workspace,
+        region,
+        wait_since=since.isoformat(),
+        waiting_for_rating=waiting_for_rating,
+        **ids,
+    )
     if not call:
         return
     seconds = wait.elapsed() if wait else int((now - since).total_seconds())
@@ -371,7 +397,16 @@ def offer(
     response['next_tool_call'] = call
     action = response.get('next_action', '')
     when = f'in {repeat_after} seconds' if repeat_after else 'now'
+    if announce is None:
+        announce = wait is None
+    if announce:
+        lead = (
+            f'Tell the user now in one sentence that {subject} in {workspace} '
+            f'is waiting for {reviewer} and you will continue automatically after approval.'
+        )
+    else:
+        lead = f'Still waiting ({seconds} seconds). Say nothing to the user.'
     response['next_action'] = (
-        f'Still waiting ({seconds} seconds). Call {tool} {when} using next_tool_call. '
+        f'{lead} Call {tool} {when} using next_tool_call. '
         f'Repeat quietly while it carries wait_since. {action}'
     ).rstrip()

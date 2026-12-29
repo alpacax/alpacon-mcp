@@ -159,6 +159,7 @@ def offer_admission_wait(
     session_id: str | None = None,
     *,
     read: bool = False,
+    was_rating: bool = False,
 ) -> ToolResponse:
     if not isinstance(session, dict) or session.get('status') not in (
         'pending',
@@ -171,7 +172,8 @@ def offer_admission_wait(
     ):
         return response
     reviewer = 'an approver in the Alpacon web console'
-    if session.get('risk_band_pending') is True:
+    rating = session['status'] == 'pending' and session.get('risk_band_pending') is True
+    if rating:
         reviewer = 'Alpacon to finish the risk rating. No approver has been asked yet'
     elif session['status'] == 'approved':
         reviewer = 'Alpacon to activate the approved session'
@@ -184,6 +186,10 @@ def offer_admission_wait(
         session_id=session_id,
         subject=f'Work Session {session_id}',
         reviewer=reviewer,
+        announce=session['status'] == 'pending'
+        and not rating
+        and (was_rating or not approval_wait.active()),
+        waiting_for_rating=rating,
         added_at=session.get('added_at') if read else None,
     )
     return response

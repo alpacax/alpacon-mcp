@@ -80,8 +80,9 @@ work_session_create(
     title="Restart nginx on web-01",
     description="Service unresponsive since 03:10 UTC",
 )
-# A person approves the commands in the web console.
-# Follow next_tool_call quietly, copying its arguments on each wait.
+# Say nothing during risk rating. When approval is needed, tell the user once
+# that an approver must review the commands in the web console and you will
+# continue automatically. Follow next_tool_call and repeat quietly.
 work_session_get(session_id=session_id, workspace="production", wait_since=wait_since)
 # Wait for an active session and check data.sudo_policies for the command.
 execute_command(

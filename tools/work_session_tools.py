@@ -369,7 +369,7 @@ class SudoPolicyInput(TypedDict):
         'status="pending_approval", and no command or file transfer runs in it until a '
         'human approves in the web console or Slack, or a workspace rule opens it after the risk rating. '
         'Sessions with named sudo commands require approval in the web console. Do not open another '
-        'session. Follow next_tool_call quietly with work_session_get and proceed once data.status is active, or stop '
+        f'session. Say nothing during risk rating. {approval_wait.GUIDANCE} Proceed once data.status is active, or stop '
         'if it is rejected, cancelled, expired, revoked, or completed, since those never become active. '
         + ADMISSION_STATE_DESCRIPTION
         + 'While it is risk_band_pending, wait; do not close, recreate or reword a '
@@ -529,7 +529,7 @@ def _pending_change(session: ToolResponse, request_id: str) -> ToolResponse | No
 
 @mcp_tool_handler(
     description=(
-        'Read a Work Session. Follow next_tool_call with wait_since quietly for admission or a change. Only active permits work. '
+        f'Read a Work Session. Say nothing during risk rating. {approval_wait.GUIDANCE} Only active permits work. '
         + ADMISSION_STATE_DESCRIPTION
         + 'data.ai_suggestion.risk_level is the rating, present only once the server '
         'returns it after the decision; never guess one. '
@@ -551,11 +551,19 @@ async def work_session_get(
             description='Follow this pending modification or extension even if the session is active.'
         ),
     ] = None,
+    waiting_for_rating: Annotated[
+        bool,
+        Field(
+            description='Copy from next_tool_call to report when a person first needs to decide.'
+        ),
+    ] = False,
     **kwargs: str,
 ) -> ToolResponse:
     """Get detailed information about a specific Work Session."""
     token = kwargs.get('token')
-    first_state: tuple[str, bool] | None = None
+    first_state: tuple[str, bool] | None = (
+        ('pending', True) if wait_since is not None and waiting_for_rating else None
+    )
 
     def pending(row: ToolResponse) -> bool:
         nonlocal first_state
@@ -605,7 +613,13 @@ async def work_session_get(
                     + response['next_action']
                 )
         else:
-            offer_admission_wait(response, data, session_id, read=True)
+            offer_admission_wait(
+                response,
+                data,
+                session_id,
+                read=True,
+                was_rating=first_state == ('pending', True),
+            )
     elif (
         wait_since is not None
         and isinstance(data, dict)
@@ -675,7 +689,7 @@ async def work_session_list(
         'Other edits to pending sessions apply immediately. Approved/active sessions go through '
         'the modification flow—when the server queues an approval request, this '
         'tool returns status="pending_approval" and the changes only apply after '
-        'a human approves them out-of-band. Follow next_tool_call quietly and verify the change. '
+        f'a human approves them out-of-band. {approval_wait.GUIDANCE} Verify the change. '
         'Terminal sessions (completed/rejected/cancelled/expired/revoked) cannot be updated. '
         'Related: work_session_get (check status), work_session_extend (extend expiry only).'
     ),
@@ -959,7 +973,7 @@ def _bad_request_body(result: JsonValue) -> dict[str, JsonValue] | None:
         'auto-approve lane extends directly and this tool returns a normal success; '
         'any other lane queues an extension request instead, and this tool returns '
         'status="pending_approval"—the session keeps its prior expires_at until a '
-        'human decides out-of-band. Follow next_tool_call quietly and verify expires_at. '
+        f'human decides out-of-band. {approval_wait.GUIDANCE} Verify expires_at. '
         'Related: work_session_update (modify other fields), work_session_get (check current expiry).'
     ),
     annotations=IDEMPOTENT_WRITE,

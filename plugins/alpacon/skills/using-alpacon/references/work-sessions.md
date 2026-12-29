@@ -14,7 +14,7 @@ A Work Session is the approved window an agent works inside: which servers, whic
 
 ## Waiting for approval
 
-A new session that needs approval or still waits for its risk rating comes back as `status="pending_approval"` with `category="WORK_SESSION_PENDING"`; otherwise it comes back as `success`, and `data.status` says whether it is active yet. For a pending one, tell the person it waits for approval in the Alpacon web console or Slack—or, when `admission_state` is `risk_band_pending`, that the server is rating its risk and has asked no approver yet—then follow the [approval wait](approvals.md) with `work_session_get` and read `data.status`.
+A new session that needs approval or still waits for its risk rating comes back as `status="pending_approval"` with `category="WORK_SESSION_PENDING"`; otherwise it comes back as `success`, and `data.status` says whether it is active yet. Say nothing during risk rating. When a person first needs to decide, tell the user once what waits, who can decide, where and that you will continue automatically after approval. Follow the [approval wait](approvals.md) with `work_session_get` and read `data.status`.
 
 - `active`: proceed.
 - `pending` or `approved`: keep waiting; do not run commands yet.
@@ -24,7 +24,7 @@ The top-level `status` of `work_session_get` is `success` on any good read; the 
 
 When the server reports it, the top-level `admission_state` says what a session waits for or how it was decided:
 
-- `risk_band_pending`: the server is rating the session's risk and has asked no approver yet. Follow the wait. Do not tell the person to approve it.
+- `risk_band_pending`: the server is rating the session's risk and has asked no approver yet. Follow the wait without a message.
 - `approval_pending`: a person must approve it. Tell the person once and follow the wait.
 - `opened_by_rule`: a workspace rule opened it and no person approved it.
 - `approved_by_person`: a person approved it.

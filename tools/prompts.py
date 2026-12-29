@@ -3,12 +3,15 @@ Every action runs in a Work Session, approvals go to a human, denials are struct
 
 from server import mcp
 
-_WAIT = """Surface a human request once. Follow `next_tool_call` now unless `next_action` gives a delay.
+_WAIT = """When a person first needs to decide, tell the user now in one sentence what
+waits, who can decide, where and that you will continue automatically after approval.
+Say nothing during risk rating. If it leads to human approval, tell the user then.
+Follow `next_tool_call` now unless `next_action` gives a delay.
 Repeat quietly with the same `wait_since` while offered. Never resubmit accepted work. At 15 minutes,
 tell the user once what is waiting, for whom and where. Stop checking and say you
 can resume when they tell you it is ready. On refusal, cancellation or expiry,
-stop and report the reason. The Work Session takes priority even after sudo approval.
-Wait for Resume if paused and stop if the session ended."""
+stop and report the reason. Before waiting or rerunning, check the Work Session,
+even after sudo approval. Wait for Resume if paused and stop if it ended."""
 
 
 @mcp.prompt()
@@ -46,11 +49,10 @@ must belong to an approved Work Session.
 2. Handle the result by status:
    - `pending_approval`: the session is not active yet, and `admission_state` says what it
      waits for when the server reports it. On `risk_band_pending` the server is still
-     rating the session's risk and has asked no approver, so wait for the rating. On
+     rating the session's risk and has asked no approver, so wait without a message. On
      `approval_pending`, or when it is absent, a human must decide: you cannot approve
-     your own work, since an agent has no presence (MFA). Surface the request to a human
-     once. Use `explain_approval_decision` (pass `workspace`) to relay why a human
-     must act out-of-band. Check `work_session_get` and read `data.status`: continue to
+     your own work, since an agent has no presence (MFA). Tell the user once.
+     Check `work_session_get` and read `data.status`: continue to
      step 3 once it is `active`; stop if it is `rejected`, `cancelled`, `expired`,
      `revoked`, or `completed`, since those never become active.
    - `error` with a gate `code` (`work_session_required`, `work_session_scope_not_allowed`,

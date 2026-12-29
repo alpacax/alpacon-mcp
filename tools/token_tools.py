@@ -1,6 +1,7 @@
 """API token tools; a `source='api'` token (stdio token.json) is refused by the API.
 The write tools refuse it up front, list/get 403 upstream; the catalogs are exempt."""
 
+from utils import approval_wait
 from utils.api_call import http_call_response
 from utils.common import build_list_params, error_response, exclude_none
 from utils.decorators import mcp_tool_handler, require_jwt_auth
@@ -175,7 +176,7 @@ async def create_api_token(
         'Update an existing API token. When to use: toggling enabled status, changing the expiration '
         'time, renaming, or narrowing scopes without rotating the key. Related: get_api_token (read '
         'current state), create_api_token (create new), delete_api_token (remove). '
-        'For pending scope changes, follow next_tool_call quietly when offered. Do not resubmit. '
+        f'{approval_wait.GUIDANCE} Do not resubmit. '
         f'Note: presets are create-only and rejected on update. {_JWT_REQUIRED_NOTE}'
     ),
     annotations=IDEMPOTENT_WRITE,
