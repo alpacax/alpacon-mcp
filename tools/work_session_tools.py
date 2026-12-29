@@ -571,9 +571,8 @@ async def work_session_list(
     return attach_hidden_targets_note(attach_admission_states(response), SESSION_PAGE)
 
 
-# Not IDEMPOTENT_WRITE: a repeated PATCH cannot stack approval requests
-# (server WORK_SESSION_MOD_ALREADY_PENDING guard), but one whose sudo_policies hold an
-# entry without an id removes the policy the first call added and asks for a new one.
+# Not IDEMPOTENT_WRITE: approval requests cannot stack, but repeating a call with an
+# id-less sudo policy replaces the policy the first call added.
 @mcp_tool_handler(
     description=(
         'Update a Work Session (partial update). Only provided fields are sent. '
@@ -656,8 +655,8 @@ async def work_session_update(
             'This update was queued as a modification request and is pending '
             'human approval. A human must approve it out-of-band (Alpacon web '
             'console or Slack) before the requested changes apply. Poll '
-            'work_session_get and only rely on the new scopes/servers once '
-            'pending_modification_request is cleared.',
+            'work_session_get and only rely on the changes once '
+            'pending_modification_request is cleared and the session shows them.',
             category='WORK_SESSION_MOD_PENDING',
             data=result,
             session_id=session_id,
@@ -695,10 +694,13 @@ async def work_session_update(
         'again; the preview itself is not refused. Clear sudo_gaps before '
         'submitting: a submission with any gap left is refused with '
         'work_session_execution_plan_sudo_not_covered, and a gap whose pattern is '
-        'null needs its step rewritten. Any other plan the '
-        'submission would refuse is refused here with the same error_code; a 400 '
+        'null needs its step rewritten. A plan or change the evaluation refuses is '
+        'refused here with the error_code the submission would get; a 400 '
         "refusal also carries the server's whole body in details, such as the "
-        'refused steps, reason_class and next_step. This '
+        'refused steps, reason_class and next_step. A preview does not check who may '
+        'approve the change, so a submission can still be refused when nobody else '
+        'may approve it. No tool here submits a plan yet; work_session_update sends '
+        'only the other fields. This '
         'MCP server checks nothing itself. Requires an Alpacon server release that '
         'serves the preview and accepts execution plans. '
         'Related: work_session_update (modify the session), work_session_get '

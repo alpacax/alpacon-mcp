@@ -705,6 +705,30 @@ class TestWorkSessionUpdate:
         assert result['data']['pending_modification_request']['id'] == 'mod-req-uuid-1'
 
     @pytest.mark.asyncio
+    async def test_update_queued_modification_never_says_to_retry(
+        self, mock_http_client, mock_token_manager
+    ):
+        """Sending an approved id-less sudo policy again replaces it with a new one."""
+        mock_http_client.patch.return_value = {
+            'id': SESSION_ID,
+            'status': 'active',
+            'pending_modification_request': {'id': 'mod-req-uuid-1'},
+        }
+
+        result = await work_session_update(
+            session_id=SESSION_ID,
+            workspace='testworkspace',
+            sudo_policies=[{'commands': ['systemctl restart nginx']}],
+            region='ap1',
+        )
+
+        next_action = result['next_action']
+        assert 'retry' not in next_action
+        assert 'Do not send the update again' in next_action
+        assert 'work_session_get' in next_action
+        assert 'pending_modification_request' in next_action
+
+    @pytest.mark.asyncio
     async def test_update_propagates_api_error(
         self, mock_http_client, mock_token_manager
     ):
