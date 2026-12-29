@@ -127,14 +127,14 @@ async def test_admission_stops_on_decision(clock, mock_http_client, status):
 async def test_budget(clock, mock_http_client, since):
     mock_http_client.get.return_value = PENDING
     result = await work_session_get(**TARGET, session_id=SESSION, wait_since=since)
-    assert clock.now == 44
-    assert result['waited_seconds'] == 44
-    assert len(clock.sleeps) == 15
+    assert clock.now == 42
+    assert result['waited_seconds'] == 42
+    assert clock.sleeps == [3] * 14
     args = follow(result, 'work_session_get', session_id=SESSION)
     assert datetime.fromisoformat(args['wait_since']) <= datetime.now(UTC)
     mock_http_client.get.return_value = ACTIVE
     assert (await work_session_get(**args))['data'] == ACTIVE
-    assert clock.now == 44
+    assert clock.now == 42
 
 
 async def test_poll_interval_follows_wait_since(clock, mock_http_client):
@@ -404,6 +404,18 @@ async def test_budget_includes_slow_read(mock_http_client, monkeypatch):
     mock_http_client.get.assert_awaited_once()
 
 
+@pytest.mark.parametrize('age', [860, 890])
+async def test_decision_during_last_sleep(clock, mock_http_client, age):
+    async def read(**kwargs):
+        return ACTIVE if age + clock.now >= 895 else PENDING
+
+    mock_http_client.get.side_effect = read
+    result = await work_session_get(**TARGET, session_id=SESSION, wait_since=ago(age))
+    assert result['data'] == ACTIVE
+    assert 'next_tool_call' not in result
+    assert clock.now == 900 - age
+
+
 async def test_cutoff_during_wait(clock, mock_http_client):
     mock_http_client.get.return_value = HELD
     result = await check_command_status(
@@ -581,14 +593,16 @@ async def test_approved_command_reports_a_new_sudo_hold_immediately(
 
 @pytest.mark.parametrize('cutoff', [False, True])
 async def test_last_get_is_cancelled_at_the_original_deadline(
-    clock, mock_http_client, cutoff
+    clock, mock_http_client, cutoff, monkeypatch
 ):
+    if cutoff:
+        # Give the final read just 50 ms after the reminder on the fake clock.
+        monkeypatch.setattr(approval_wait, '_POLL_BUDGET', 40.05)
+
     async def read(**kwargs):
         if clock.now == 0:
-            clock.now = 29.95 if cutoff else 40.95
+            clock.now = 30 if cutoff else 38.95
             return PENDING
-        if cutoff:
-            clock.now = 40
         await asyncio.Future()
 
     mock_http_client.get.side_effect = read
@@ -631,7 +645,7 @@ async def test_inactive_transfer_waits_without_resubmitting(
 
 async def test_fault_on_last_read_keeps_original_change(clock, mock_http_client):
     queued = {**ACTIVE, 'pending_extension_request': {'id': REQUEST}}
-    mock_http_client.get.side_effect = [queued] * 14 + [
+    mock_http_client.get.side_effect = [queued] * 13 + [
         {'error': 'Request Error'},
         queued,
         ACTIVE,
@@ -641,7 +655,7 @@ async def test_fault_on_last_read_keeps_original_change(clock, mock_http_client)
     )
     result = await work_session_get(**args)
     assert result['status'] == 'error'
-    assert result['waited_seconds'] >= 104
+    assert result['waited_seconds'] >= 102
     assert (
         follow(
             result, 'work_session_get', session_id=SESSION, change_request_id=REQUEST
@@ -733,15 +747,55 @@ async def test_resumed_command_offer(clock, mock_http_client, age, interval):
 
 
 @pytest.mark.parametrize('status', ['paused', 'expired'])
-async def test_queued_command_after_decision(clock, mock_http_client, status):
-    mock_http_client.get.side_effect = [
-        HELD,
-        {'id': COMMAND, 'status': 'queued', 'work_session': {'status': status}},
-    ]
-    result = await check_command_status(**TARGET, command_id=COMMAND, wait_since=ago(2))
+@pytest.mark.parametrize('waiting', [True, False])
+async def test_queued_command_after_decision(clock, mock_http_client, status, waiting):
+    queued = {'id': COMMAND, 'status': 'queued', 'work_session': {'status': status}}
+    mock_http_client.get.side_effect = [HELD, queued] if waiting else [queued]
+    result = await check_command_status(
+        **TARGET, command_id=COMMAND, wait_since=ago(2) if waiting else None
+    )
     assert result['work_session_status'] == status
     assert ('Resume' if status == 'paused' else 'Stop polling') in result['next_action']
     assert 'next_tool_call' not in result
+
+
+@pytest.mark.parametrize('status', [429, 503])
+async def test_session_lookup_preserves_retry_after(clock, mock_http_client, status):
+    marked = {**HELD, 'work_session_paused': True, 'work_session_id': SESSION}
+    limited = {'error': 'HTTP Error', 'status_code': status, 'retry_after': '65'}
+    mock_http_client.get.side_effect = [marked, limited]
+    since = ago(12)
+    result = await check_command_status(**TARGET, command_id=COMMAND, wait_since=since)
+    assert '65 seconds' in result['next_action']
+    assert (
+        follow(result, 'check_command_status', command_id=COMMAND)['wait_since']
+        == since
+    )
+    assert result['work_session_status'] is None
+    assert mock_http_client.get.await_count == 2
+
+
+async def test_session_lookup_backoff_past_reminder(clock, mock_http_client):
+    marked = {**HELD, 'work_session_paused': True, 'work_session_id': SESSION}
+    limited = {'error': 'HTTP Error', 'status_code': 429, 'retry_after': '65'}
+    mock_http_client.get.side_effect = [marked, limited]
+    result = await check_command_status(
+        **TARGET, command_id=COMMAND, wait_since=ago(890)
+    )
+    assert '65 seconds' in result['message']
+    assert 'Stop checking' in result['next_action']
+    assert 'next_tool_call' not in result
+
+
+async def test_resumed_command_checks_again_at_reminder(clock, mock_http_client):
+    marked = {**HELD, 'work_session_paused': True, 'work_session_id': SESSION}
+    mock_http_client.get.side_effect = [marked, ACTIVE]
+    result = await check_command_status(
+        **TARGET, command_id=COMMAND, wait_since=ago(890)
+    )
+    follow(result, 'check_command_status', command_id=COMMAND)
+    assert 'in 10 seconds' in result['next_action']
+    assert not clock.sleeps
 
 
 async def test_rate_limit_date(clock, mock_http_client, monkeypatch):

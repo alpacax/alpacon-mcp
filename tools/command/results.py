@@ -392,8 +392,9 @@ async def _offer_command_wait(
     resolved = response.get('work_session_status')
     if response.get('status') == 'error' or not _command_pending(row, resolved):
         return
+    repeat_after = 0
     if resolved == 'active' and not _command_pending(row):
-        await approval_wait.pace_repeat()
+        repeat_after = await approval_wait.pace_repeat()
     target = response
     subject = f'command {command_id}'
     reviewer = 'an approver in the Alpacon web console or Slack'
@@ -412,6 +413,7 @@ async def _offer_command_wait(
         command_id=command_id,
         subject=subject,
         reviewer=reviewer,
+        repeat_after=repeat_after,
     )
 
 
@@ -789,6 +791,11 @@ async def _command_status_response(
         workspace=workspace,
     )
     await _attach_work_session_pause(
-        response, result, region=region, workspace=workspace, token=token
+        response,
+        result,
+        region=region,
+        workspace=workspace,
+        token=token,
+        checking_progress=True,
     )
     return response

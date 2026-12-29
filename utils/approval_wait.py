@@ -90,7 +90,10 @@ def bounded[**P, R](
         finally:
             _current.reset(token)
         if isinstance(result, dict):
-            if wait.retry_after is not None and result.get('status') == 'error':
+            if wait.retry_after is not None and result.get('status') in (
+                'error',
+                'pending_approval',
+            ):
                 _retry_read(result, func.__name__, arguments, wait)
             elif (
                 result.get('status') in ('success', 'pending_approval')
@@ -142,10 +145,14 @@ def active() -> bool:
     return _current.get() is not None
 
 
-async def pace_repeat() -> None:
+async def pace_repeat() -> int:
+    """Leave the last command read to the agent when it needs a session lookup."""
     wait = _current.get()
     if wait and (remaining := _REPORT_AFTER - wait.elapsed()) > 0:
-        await sleep(min(wait.interval(), remaining))
+        if remaining <= wait.interval():
+            return remaining
+        await sleep(wait.interval())
+    return 0
 
 
 def wait_predates(value: object) -> bool:
@@ -194,6 +201,31 @@ def _delay(result: JsonValue, interval: int) -> int | None:
     return None
 
 
+def follow_up_delay(result: JsonValue, *, awaiting_approval: bool) -> str | None:
+    """A session lookup during a command wait shares the server's backoff."""
+    wait = _current.get()
+    if (
+        wait is None
+        or not isinstance(result, dict)
+        or result.get('status_code') not in (429, 503)
+        or not (delay := _delay(result, wait.interval()))
+    ):
+        return None
+    if awaiting_approval:
+        # The wrapper restores the exact command read and original wait_since.
+        wait.retry_after = delay
+        return None
+    notice = f'Wait {delay} seconds before another read.'
+    if wait.elapsed() + delay >= _REPORT_AFTER:
+        return (
+            f'{notice} Stop checking. Tell the user once that the Work Session '
+            'status could not be verified. Do not resubmit.'
+        )
+    return (
+        f'{notice} Check work_session_get before proceeding. Continue only if active.'
+    )
+
+
 def same_id(value: object, expected: str) -> bool:
     return isinstance(value, str) and value.lower() == expected.lower()
 
@@ -210,9 +242,11 @@ async def poll(
         return await read(**kwargs)
     # A repeated call reads immediately. Leave whole intervals between reads
     # instead of squeezing one more GET into the end of each long wait.
-    budget = _POLL_BUDGET
-    if wait.age >= _SLOW_AFTER:
-        budget -= budget % wait.interval()
+    budget = _POLL_BUDGET - _POLL_BUDGET % wait.interval()
+    # Reserve the rest of the call for a final GET at the reminder, even
+    # when the last sleep lands exactly on an interval boundary.
+    if wait.age + budget >= _REPORT_AFTER:
+        budget = _POLL_BUDGET
     deadline = wait.started + budget
     timeout: JsonValue = {
         'error': 'Timeout',
@@ -255,8 +289,6 @@ async def poll(
         if remaining <= 0:
             break
         await sleep(min(delay, remaining))
-        if wait.elapsed() >= _REPORT_AFTER:
-            break
     if _delay(last, wait.interval()) is not None:
         wait.retry_after = 0
     return last
@@ -316,6 +348,7 @@ def offer(
     subject: str,
     reviewer: str = 'an approver in the Alpacon web console',
     added_at: object = None,
+    repeat_after: int = 0,
     **ids: str,
 ) -> None:
     if 'next_tool_call' in response:
@@ -337,7 +370,8 @@ def offer(
         return
     response['next_tool_call'] = call
     action = response.get('next_action', '')
+    when = f'in {repeat_after} seconds' if repeat_after else 'now'
     response['next_action'] = (
-        f'Still waiting ({seconds} seconds). Call {tool} now using next_tool_call. '
+        f'Still waiting ({seconds} seconds). Call {tool} {when} using next_tool_call. '
         f'Repeat quietly while it carries wait_since. {action}'
     ).rstrip()

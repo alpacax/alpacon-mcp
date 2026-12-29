@@ -119,6 +119,7 @@ async def _attach_work_session_pause(
     workspace: str,
     token: str | None,
     sessions: dict[str, JsonValue] | None = None,
+    checking_progress: bool = False,
 ) -> None:
     """Keep pause history separate from the visible current Work Session state."""
     marked = result.get('work_session_paused') is True
@@ -132,7 +133,7 @@ async def _attach_work_session_pause(
         or (blocked and result.get('status') == 'awaiting_approval')
         or (
             blocked
-            and approval_wait.active()
+            and checking_progress
             and result.get('status') in _COMMAND_IN_PROGRESS
         )
     ):
@@ -177,7 +178,9 @@ async def _attach_work_session_pause(
                 response['data'] = dict(result)
                 response.pop('category', None)
         elif status is None:
-            response['next_action'] = (
+            response['next_action'] = approval_wait.follow_up_delay(
+                session, awaiting_approval=result.get('status') == 'awaiting_approval'
+            ) or (
                 'This command records a past Work Session pause. Check work_session_get '
                 'for its current status before proceeding; continue only if active, '
                 'wait for a person if paused, and stop if completed, revoked or expired.'
