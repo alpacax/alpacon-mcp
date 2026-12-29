@@ -1303,6 +1303,94 @@ class TestPlanStepWait:
         assert len(_one_submission(requests)) == 1
         assert fake_clock.sleeps == []
 
+    @pytest.mark.parametrize(
+        ('tool', 'arguments', 'read'),
+        [
+            ('execute_command', {}, httpx.Response(200, json=_RUNNING)),
+            ('execute_command', {'wait': False}, httpx.Response(200, json=_RUNNING)),
+            (
+                'execute_command',
+                {},
+                httpx.Response(403, json={'code': 'permission_denied'}),
+            ),
+            (
+                'execute_command',
+                {},
+                httpx.Response(
+                    200,
+                    json={
+                        'id': _PREDECESSOR,
+                        'status': 'awaiting_purpose',
+                        'handled_at': None,
+                    },
+                ),
+            ),
+            (
+                'execute_command',
+                {},
+                httpx.Response(
+                    200,
+                    json={
+                        'id': _PREDECESSOR,
+                        'status': 'awaiting_approval',
+                        'handled_at': None,
+                    },
+                ),
+            ),
+            (
+                'execute_command',
+                {},
+                httpx.Response(
+                    200,
+                    json={
+                        'id': _PREDECESSOR,
+                        'status': 'awaiting_approval',
+                        'approval_lane': 'assignee',
+                        'handled_at': None,
+                    },
+                ),
+            ),
+            (
+                'execute_command_multi_server',
+                {'server_ids': [_REFUSAL_SERVER_ID]},
+                httpx.Response(200, json=_RUNNING),
+            ),
+        ],
+        ids=[
+            'running',
+            'no-wait',
+            'unreadable',
+            'purpose',
+            'approval',
+            'assignee',
+            'batch',
+        ],
+    )
+    async def test_the_next_action_before_the_previous_steps_result(
+        self,
+        tool: str,
+        arguments: ToolPayload,
+        read: httpx.Response,
+        patched_http_client,
+        mock_token_for_integration,
+        fake_clock,
+    ) -> None:
+        patched_http_client.set_handler(_plan_step_server([read], []))
+        call = {**_COMMAND_ARGUMENTS, **arguments}
+        if 'server_ids' in call:
+            del call['server_id']
+
+        result = _structured(await mcp.call_tool(tool, call))
+
+        if 'server_ids' in call:
+            entries = result['deploy_shell_results']
+            assert isinstance(entries, dict)
+            result = entries[_REFUSAL_SERVER_ID]
+        assert result['status'] == 'held'
+        next_action = str(result['next_action'])
+        assert 'send this command again only if it succeeded' in next_action
+        assert 'If it failed or never ran, tell the user' in next_action
+
     async def test_an_unreadable_previous_step_keeps_the_held_result(
         self, patched_http_client, mock_token_for_integration, fake_clock
     ) -> None:

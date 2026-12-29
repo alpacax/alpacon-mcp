@@ -22,7 +22,9 @@ _PLAN_STEP_HELD = (
 )
 _PLAN_STEP_DECIDE = 'This call did not resend it; decide what to send next.'
 _PLAN_STEP_RESEND = (
-    'Once it has finished, send this command again only if it is still the step to run.'
+    'Once it has finished, send this command again only if it succeeded and this '
+    'is still the step to run. If it failed or never ran, tell the user, and do '
+    'not send this command again unless the user asks.'
 )
 _PLAN_STEP_NEXT_ACTION = (
     "Read the previous step's command with check_command_status. " + _PLAN_STEP_RESEND
@@ -45,8 +47,8 @@ _PLAN_STEP_PARKED = {
         'That command is waiting for its purpose.',
         (
             "Answer the previous step's purpose demand with state_command_purpose "
-            'and its command_id. Once that step has finished, send this command '
-            'again only if it is still the step to run.'
+            'and its command_id, then read that command with check_command_status. '
+            + _PLAN_STEP_RESEND
         ),
     ),
     'awaiting_approval': (

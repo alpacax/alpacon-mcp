@@ -517,7 +517,9 @@ purpose or a person's approval, or once its Work Session is paused or has ended.
 be read. A command that was denied, rejected or cancelled never ran, so its
 `finished` is `false`. `next_action` says what to do in that state: when the
 previous step failed or never ran, it is to tell the user, not to send the next
-step. A previous command that the session's assignee must confirm also carries
+step. While that step is unfinished or could not be read, `next_action` says to
+send the command again only if the step succeeds, and to tell the user if it
+fails or never runs. A previous command that the session's assignee must confirm also carries
 `approval_lane: "assignee"`. A paused or ended session adds `work_session_status`
 and the other pause fields described above to the held result, also when the
 previous command has finished or never ran. When
