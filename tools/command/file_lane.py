@@ -146,9 +146,10 @@ _SCRIPT_SINK_RE = re.compile(
 )
 _PIPE_LINE_BREAK_RE = re.compile(r'\|[ \t]*\n\s*')
 _SHEBANG_RE = re.compile(r'#!\s*/\S')
-#: A shell's -n, which reads a script without running it.
+#: A shell's -n or -o noexec, which reads a script without running it.
 _SYNTAX_CHECK_RE = re.compile(
-    r'(?:^|[\s;&|(/\'"])(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*n\w*(?:\s|$)'
+    r'(?:^|[\s;&|(/\'"])(?:ba|z|da|k)?sh\s+(?:-\w*o\s+\w+\s+|-\w+\s+)*'
+    r'(?:-\w*n\w*(?:\s|$)|-\w*o\s+noexec\b)'
 )
 _INTERPRETER_NAME_RE = re.compile(_SCRIPT_INTERPRETERS)
 #: Characters that make a command line more than plain words.
@@ -212,6 +213,9 @@ def _script_path_ran_hint(command: str) -> str | None:
     words = command.split()
     if (
         _SHELL_SPECIAL.intersection(command)
+        # split() breaks on a space such as U+00A0 and a shell does not, and a
+        # control or format character would be echoed into the hint.
+        or not command.replace('\t', ' ').isprintable()
         or len(words) < 2
         or not words[1].startswith('/')
     ):
