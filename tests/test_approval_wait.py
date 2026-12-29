@@ -410,6 +410,8 @@ async def test_guidance():
             < content.text.index('next_tool_call')
             < content.text.index('Repeat quietly')
         )
+        if name == 'guarded_execution':
+            assert 'unsafe to repeat, ask the user first' in content.text
         for text in ('next_tool_call', 'wait_since', '15 minutes'):
             assert text in content.text
 

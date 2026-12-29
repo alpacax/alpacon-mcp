@@ -2,6 +2,7 @@
 Every action runs in a Work Session, approvals go to a human, denials are structured."""
 
 from server import mcp
+from utils.common import SUDO_RETRY_CAUTION
 
 _WAIT = """When a person first needs to decide, tell the user now in one sentence what
 waits, who can decide, where and that you will continue automatically after approval.
@@ -95,7 +96,9 @@ reviews commands and records every action here.
    it once and follow the wait. Delivery needs approval and an active session. A `sudo` inside a command
    does not wait: unless a Work Session sudo policy already covers it, the server denies it
    at once and the command finishes with the denial in its result. Surface a `sudo_denial`
-   to a human and follow its `next_action`, which says whether to rerun the command. A `sudo_hint` with no `sudo_denial` is
+   to a human and follow its `next_action`, which says whether to rerun the command.
+   {SUDO_RETRY_CAUTION}
+   A `sudo_hint` with no `sudo_denial` is
    a hard denial with no request behind it, so waiting on it never ends. When the
    `sudo_denial` says another sudo call was denied outright, `sudo_hint` names that call,
    and a rerun hits it again. So do not prefix commands with `sudo` by default—a

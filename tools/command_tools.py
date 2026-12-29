@@ -41,6 +41,7 @@ from utils.common import (
     FILE_EXEC_REFUSAL_HINTS,
     INLINE_CREDENTIAL_HINT,
     PAGE_DESCRIPTION,
+    SUDO_RETRY_CAUTION,
     RefusalRendering,
     build_list_params,
     empty_value_error,
@@ -170,7 +171,10 @@ _COMMAND_DESCRIPTION = (
     'and the Work Session carries the "sudo" scope.'
 )
 
-_SESSION_PRIORITY = ' Even after sudo approval, wait for Resume if the Work Session is paused and stop if it ended.'
+_SESSION_PRIORITY = (
+    ' Even after sudo approval, wait for Resume if the Work Session is paused and stop if it ended.'
+    f' {SUDO_RETRY_CAUTION}'
+)
 
 
 @mcp_tool_handler(

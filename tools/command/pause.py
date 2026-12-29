@@ -121,7 +121,10 @@ def _needs_session_guidance(row: _CommandRecord) -> bool:
         *_COMMAND_REFUSED,
     ):
         return True
-    return row.get('sudo_grant_status') == 'authorized' or _open_sudo_grant(row)
+    # A successful sudo invocation can also leave an authorized grant.
+    return (
+        row.get('sudo_grant_status') == 'authorized' or _open_sudo_grant(row)
+    ) and bool(_sudo_denial_codes(row))
 
 
 def _prioritize_session(
