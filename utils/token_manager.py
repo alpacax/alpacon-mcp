@@ -31,11 +31,14 @@ class TokenFileError(Exception):
 
 
 def read_token_file(path: Path) -> dict[str, JsonValue]:
-    """Return the file's token object, {} if there is no file. Raises TokenFileError for
-    any other failure: the file may still hold tokens, so it must not be overwritten."""
+    """Return the file's token object, {} if the file is missing or empty. Raises
+    TokenFileError otherwise: the file may hold tokens, so it must not be overwritten."""
     try:
         with open(path) as f:
-            tokens: JsonValue = json.load(f)
+            text = f.read()
+        if not text.strip():
+            return {}
+        tokens: JsonValue = json.loads(text)
     except FileNotFoundError:
         return {}
     except json.JSONDecodeError as e:

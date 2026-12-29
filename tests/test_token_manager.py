@@ -46,6 +46,16 @@ class TestLoadTokens:
 
         assert tm.get_all_tokens() == {}
 
+    @pytest.mark.parametrize('content', ['', ' \n'])
+    def test_an_empty_file_holds_no_tokens_and_can_be_written(self, tmp_path, content):
+        path = tmp_path / 'token.json'
+        path.write_text(content)
+
+        result = TokenManager(config_file=str(path)).set_token('ap1', 'dev', 't')
+
+        assert result['status'] == 'success'
+        assert json.loads(path.read_text()) == {'ap1': {'dev': 't'}}
+
     @pytest.mark.parametrize(
         ('content', 'cause'),
         [
