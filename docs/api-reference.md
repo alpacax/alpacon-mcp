@@ -509,17 +509,22 @@ The server answers HTTP 409 with `code` `command_execution_plan_step_waiting`,
 `decision: "held"`, and a `wait_for_command` step that names the previous command.
 `execute_command` and `execute_file` then return `status: "held"`, not an error,
 with that `code`, the typed fields above, and `previous_command`. They read the
-previous command for up to 60 seconds, or `timeout` if shorter, and stop once it
-finishes, ends without running, or waits for its purpose or a person's approval.
+previous command for up to 60 seconds, or `timeout` if shorter, slow reads
+included, and stop once it finishes, ends without running, or waits for its
+purpose or a person's approval, or once its Work Session is paused or has ended.
 `previous_command` holds its `command_id`, its `status`, `finished`, and
 `exit_code` once it has finished; only `command_id` is present when it could not
 be read. A command that was denied, rejected or cancelled never ran, so its
 `finished` is `false`. `next_action` says what to do in that state: when the
 previous step failed or never ran, it is to tell the user, not to send the next
-step. With `wait: false`, and in an
-`execute_command_multi_server` entry, the held result returns at once with only
-`command_id`; a batch counts the entry in `failed_count`, since the command was
-not accepted. The tool never resends the command: decide what to send next.
+step. A previous command that the session's assignee must confirm also carries
+`approval_lane: "assignee"`. A paused or ended session adds `work_session_status`
+and the other pause fields described above to the held result. When
+`execute_file` already wrote the script with `write_file`, `next_action` says to
+leave out `write_file` and `overwrite` when sending it again. With `wait: false`
+on `execute_command`, and in an `execute_command_multi_server` entry, the held
+result returns at once with only `command_id`; a batch counts the entry in
+`failed_count`, since the command was not accepted. The tool never resends the command: decide what to send next.
 A 409 without `decision: "held"` and a valid step stays an error.
 
 ### `execute_command`

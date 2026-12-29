@@ -1,7 +1,7 @@
 """Wait for a host command, or a WebFTP transfer the host runs; only a settled
 transfer can be fetched."""
 
-from asyncio import sleep
+from asyncio import sleep, timeout
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from time import monotonic
@@ -181,12 +181,15 @@ async def await_command_settled(
     token: str | None,
     deadline: float,
     interval: float,
-) -> dict[str, JsonValue] | None:
-    """Read command_id until it finished, ended without running or waits for an
-    answer, or until ``deadline``; the last row read, or None once a read fails."""
-    last: dict[str, JsonValue] = {}
+    halted: Callable[[dict[str, JsonValue]], Awaitable[bool]],
+) -> dict[str, JsonValue] | Refused | None:
+    """Read command_id until it finished, ended without running, waits for an
+    answer or is ``halted``, or until ``deadline``, which also cuts off a read.
 
-    async def check() -> dict[str, JsonValue] | _Pending | None:
+    The last row read, None when there is none, or a read's error envelope."""
+    last: dict[str, JsonValue] | None = None
+
+    async def check() -> dict[str, JsonValue] | Refused | _Pending | None:
         nonlocal last
         command = await http_client.get(
             region=region,
@@ -194,17 +197,23 @@ async def await_command_settled(
             endpoint=f'/api/events/commands/{command_id}/',
             token=token,
         )
-        if is_http_error(command) or not isinstance(command, dict):
+        if is_http_error(command):
+            return Refused(command)
+        if not isinstance(command, dict):
             return None
         last = command
+        if command.get('handled_at') is not None or await halted(command):
+            return command
         status = command.get('status')
-        if command.get('handled_at') is None and not (
-            isinstance(status, str) and status in _COMMAND_STOPPED
-        ):
-            return _PENDING
-        return command
+        if isinstance(status, str) and status in _COMMAND_STOPPED:
+            return command
+        return _PENDING
 
-    outcome = await _poll(check, deadline=deadline, interval=interval)
+    try:
+        async with timeout(max(deadline - monotonic(), 0)):
+            outcome = await _poll(check, deadline=deadline, interval=interval)
+    except TimeoutError:
+        return last
     return last if isinstance(outcome, TimedOut) else outcome
 
 

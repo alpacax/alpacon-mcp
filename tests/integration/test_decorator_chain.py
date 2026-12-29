@@ -3,6 +3,7 @@ The decorators' own contracts are unit-tested in tests/test_decorators.py.
 """
 
 import ast
+import asyncio
 import base64
 import importlib
 import inspect
@@ -1317,6 +1318,171 @@ class TestPlanStepWait:
         assert body['previous_command'] == {'command_id': _PREDECESSOR}
         assert 'could not be read' in str(body['message'])
         assert len(_one_submission(requests)) == 1
+
+    @pytest.mark.parametrize('code', ['agent_blocked', 'workspace_agents_blocked'])
+    async def test_a_read_refused_with_a_stop_step_is_the_result(
+        self, code: str, patched_http_client, mock_token_for_integration, fake_clock
+    ) -> None:
+        requests: list[tuple[str, str]] = []
+        refusal = {
+            'code': code,
+            'decision': 'denied',
+            'reason_class': 'blocked',
+            'next_step': {'kind': 'stop'},
+        }
+        patched_http_client.set_handler(
+            _plan_step_server([httpx.Response(403, json=refusal)], requests)
+        )
+
+        result = _structured(await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS))
+
+        assert result['status'] == 'error'
+        assert result['error_code'] == code
+        assert result['next_step'] == {'kind': 'stop'}
+        assert {'previous_command', 'next_tool_call', 'command_id'}.isdisjoint(result)
+        assert len(_one_submission(requests)) == 1
+
+    async def test_a_slow_read_ends_with_the_wait(
+        self, patched_http_client, mock_token_for_integration
+    ) -> None:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == 'GET':
+                await asyncio.Event().wait()
+            return httpx.Response(409, json=_PLAN_STEP_WAITING)
+
+        patched_http_client.set_handler(handler)
+
+        async with asyncio.timeout(5):
+            body = _held(
+                await mcp.call_tool(
+                    'execute_command', {**_COMMAND_ARGUMENTS, 'timeout': 1}
+                )
+            )
+
+        assert body['previous_command'] == {'command_id': _PREDECESSOR}
+        assert 'check_command_status' in str(body['next_action'])
+
+    async def test_a_previous_step_its_assignee_must_confirm_says_so(
+        self, patched_http_client, mock_token_for_integration, fake_clock
+    ) -> None:
+        waiting = {
+            'id': _PREDECESSOR,
+            'status': 'awaiting_approval',
+            'approval_lane': 'assignee',
+            'handled_at': None,
+        }
+        patched_http_client.set_handler(
+            _plan_step_server([httpx.Response(200, json=waiting)], [])
+        )
+
+        body = _held(await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS))
+
+        assert body['previous_command'] == {
+            'command_id': _PREDECESSOR,
+            'status': 'awaiting_approval',
+            'finished': False,
+            'approval_lane': 'assignee',
+        }
+        next_action = str(body['next_action'])
+        assert 'must confirm the previous step themselves' in next_action
+        assert 'you cannot confirm it' in next_action
+        assert fake_clock.sleeps == []
+
+    @pytest.mark.parametrize(
+        ('session', 'says', 'sends_later'),
+        [
+            ('paused', 'Only a person can resume', True),
+            ('revoked', 'The Work Session has ended', False),
+        ],
+    )
+    async def test_stops_when_the_work_session_is_paused(
+        self,
+        session: str,
+        says: str,
+        sends_later: bool,
+        patched_http_client,
+        mock_token_for_integration,
+        fake_clock,
+    ) -> None:
+        requests: list[tuple[str, str]] = []
+        queued = {
+            'id': _PREDECESSOR,
+            'status': 'queued',
+            'handled_at': None,
+            'work_session_paused': True,
+            'work_session': {'id': _REFUSAL_SERVER_ID, 'status': session},
+        }
+        patched_http_client.set_handler(
+            _plan_step_server([httpx.Response(200, json=queued)], requests)
+        )
+
+        body = _held(await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS))
+
+        assert body['previous_command'] == {
+            'command_id': _PREDECESSOR,
+            'status': 'queued',
+            'finished': False,
+        }
+        assert body['work_session_status'] == session
+        assert session in str(body['message'])
+        next_action = str(body['next_action'])
+        assert says in next_action
+        assert ('send this command again only if' in next_action) is sends_later
+        assert len(_one_submission(requests)) == 1
+        assert fake_clock.sleeps == []
+
+    async def test_a_past_pause_does_not_end_the_wait(
+        self, patched_http_client, mock_token_for_integration, fake_clock
+    ) -> None:
+        resumed = {
+            **_RUNNING,
+            'work_session_paused': True,
+            'work_session': {'id': _REFUSAL_SERVER_ID, 'status': 'active'},
+        }
+        finished = {
+            'id': _PREDECESSOR,
+            'status': 'success',
+            'handled_at': '2026-12-14T10:00:02Z',
+            'success': True,
+            'exit_code': 0,
+        }
+        patched_http_client.set_handler(
+            _plan_step_server(
+                [httpx.Response(200, json=resumed), httpx.Response(200, json=finished)],
+                [],
+            )
+        )
+
+        body = _held(await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS))
+
+        assert body['previous_command'] == {
+            'command_id': _PREDECESSOR,
+            'status': 'success',
+            'finished': True,
+            'exit_code': 0,
+        }
+        assert 'work_session_status' not in body
+        assert fake_clock.sleeps == [1]
+
+    async def test_a_paused_session_keeps_what_the_previous_step_waits_for(
+        self, patched_http_client, mock_token_for_integration, fake_clock
+    ) -> None:
+        waiting = {
+            'id': _PREDECESSOR,
+            'status': 'awaiting_approval',
+            'handled_at': None,
+            'work_session_paused': True,
+            'work_session': {'id': _REFUSAL_SERVER_ID, 'status': 'paused'},
+        }
+        patched_http_client.set_handler(
+            _plan_step_server([httpx.Response(200, json=waiting)], [])
+        )
+
+        body = _held(await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS))
+
+        next_action = str(body['next_action'])
+        assert 'Only a person can resume' in next_action
+        assert 'A person must approve the previous step' in next_action
 
     async def test_wait_false_returns_without_reading_the_previous_step(
         self, patched_http_client, mock_token_for_integration, fake_clock

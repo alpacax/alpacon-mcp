@@ -674,6 +674,32 @@ class TestExecuteFileRefusalRendering:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('write_file', [True, False])
+    @pytest.mark.parametrize('status', ['held', 'success'])
+    async def test_a_held_run_says_the_script_is_already_written(
+        self, status, write_file, mock_http_client, mock_token_manager
+    ):
+        settled = {'status': status, 'next_action': 'Tell the user.'}
+        with (
+            patch('tools.command_tools._submit_file_execution', return_value={}),
+            patch('tools.command_tools._write_file_to_host', return_value=None),
+            patch('tools.command_tools._settle_submission', return_value=settled),
+        ):
+            result = await execute_file(
+                server_id=VALID_SERVER_ID,
+                path='/opt/deploy.sh',
+                content=_FILE_SCRIPT,
+                write_file=write_file,
+                workspace='testworkspace',
+                region='ap1',
+            )
+
+        assert result['next_action'].startswith('Tell the user.')
+        says = 'leave out write_file and overwrite' in result['next_action']
+        assert says is (write_file and status == 'held')
+        assert ('/opt/deploy.sh' in result['next_action']) is says
+
+    @pytest.mark.asyncio
     async def test_work_session_gate_is_translated_on_the_file_lane(
         self, mock_http_client, mock_token_manager
     ):

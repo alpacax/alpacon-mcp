@@ -2,9 +2,15 @@
 
 from http import HTTPStatus
 
+from tools.command.pause import _attach_work_session_pause
 from tools.command.submission import _COMMAND_REFUSED
-from utils.host_transfer import await_command_settled, deadline_after
-from utils.types import ToolErrorResponse, ToolResponse
+from utils.common import (
+    WORK_SESSION_ENDED_STATUSES,
+    refuses_blocked_agent,
+    unwrap_http_result,
+)
+from utils.host_transfer import Refused, await_command_settled, deadline_after
+from utils.types import JsonValue, ToolErrorResponse, ToolResponse
 
 #: The longest a held plan step waits for the step before it, and how often the
 #: previous step's command is read meanwhile.
@@ -15,9 +21,11 @@ _PLAN_STEP_HELD = (
     "execution plan, and the previous step's command had not finished."
 )
 _PLAN_STEP_DECIDE = 'This call did not resend it; decide what to send next.'
+_PLAN_STEP_RESEND = (
+    'Once it has finished, send this command again only if it is still the step to run.'
+)
 _PLAN_STEP_NEXT_ACTION = (
-    "Read the previous step's command with check_command_status. Once it has "
-    'finished, send this command again only if it is still the step to run.'
+    "Read the previous step's command with check_command_status. " + _PLAN_STEP_RESEND
 )
 _PLAN_STEP_FINISHED_NEXT_ACTION = (
     'The previous step has finished. Send this command again only if it is '
@@ -45,11 +53,19 @@ _PLAN_STEP_PARKED = {
         'That command is waiting for a person to approve it.',
         (
             'A person must approve the previous step out-of-band; read it with '
-            'check_command_status. Once it has finished, send this command again '
-            'only if it is still the step to run.'
+            'check_command_status. ' + _PLAN_STEP_RESEND
         ),
     ),
 }
+#: The same for a step its Work Session's assignee confirms, not an approver.
+_PLAN_STEP_ASSIGNEE = (
+    "That command is waiting for the user's own confirmation.",
+    (
+        "As this Work Session's assignee, the user must confirm the previous step "
+        'themselves in the Alpacon web console; you cannot confirm it. Tell the user '
+        'and wait, then read it with check_command_status. ' + _PLAN_STEP_RESEND
+    ),
+)
 
 
 def _plan_step_held(response: ToolErrorResponse) -> ToolResponse | None:
@@ -87,10 +103,22 @@ async def _await_previous_step(
     region: str,
     workspace: str,
     token: str | None,
-) -> None:
-    """Wait for the held step's previous command, then report its state in place."""
+) -> ToolResponse:
+    """Wait for the held step's previous command, then report its state in the
+    held result; a read that tells the agent to stop is the result instead."""
     previous = held['previous_command']
     seconds = max(0, min(timeout, _PLAN_STEP_WAIT_SECONDS))
+    pause: ToolResponse = {}
+
+    async def halted(command: dict[str, JsonValue]) -> bool:
+        pause.clear()
+        if command.get('status') in _COMMAND_REFUSED:
+            return False
+        await _attach_work_session_pause(
+            pause, command, region=region, workspace=workspace, token=token
+        )
+        return 'next_action' in pause
+
     row = await await_command_settled(
         previous['command_id'],
         region=region,
@@ -98,36 +126,85 @@ async def _await_previous_step(
         token=token,
         deadline=deadline_after(seconds),
         interval=_PLAN_STEP_POLL_INTERVAL,
+        halted=halted,
     )
-    next_action = _PLAN_STEP_NEXT_ACTION
+    if isinstance(row, Refused):
+        refusal = unwrap_http_result(
+            row.response,
+            default_message="Failed to read the previous step's command",
+            region=region,
+            workspace=workspace,
+        )
+        if refusal is not None and refuses_blocked_agent(refusal):
+            return refusal
+        row = None
     if row is None:
-        state = 'That command could not be read.'
+        state, next_action = 'That command could not be read.', _PLAN_STEP_NEXT_ACTION
     else:
-        status = row.get('status')
-        # The server also sets handled_at when it refuses a command.
-        refused = isinstance(status, str) and status in _COMMAND_REFUSED
-        finished = row.get('handled_at') is not None and not refused
-        if isinstance(status, str):
-            previous['status'] = status
-        previous['finished'] = finished
-        exit_code = row.get('exit_code')
-        if refused:
-            next_action = _PLAN_STEP_ENDED_NEXT_ACTION
-            state = f'That command ended as {status} without running.'
-        elif finished:
-            next_action = (
-                _PLAN_STEP_FAILED_NEXT_ACTION
-                if row.get('success') is False
-                else _PLAN_STEP_FINISHED_NEXT_ACTION
-            )
-            if isinstance(exit_code, int) and not isinstance(exit_code, bool):
-                previous['exit_code'] = exit_code
-                state = f'That command has since finished with exit code {exit_code}.'
-            else:
-                state = 'That command has since finished.'
-        elif isinstance(status, str) and status in _PLAN_STEP_PARKED:
-            state, next_action = _PLAN_STEP_PARKED[status]
-        else:
-            state = f'That command had not finished after {seconds} seconds.'
+        state, next_action = _previous_step_state(row, previous, seconds)
+        if not previous['finished'] and 'next_action' in pause:
+            state, next_action = _paused_state(held, pause, row, state, next_action)
     held['message'] = f'{_PLAN_STEP_HELD} {state} {_PLAN_STEP_DECIDE}'
     held['next_action'] = next_action
+    return held
+
+
+def _previous_step_state(
+    row: dict[str, JsonValue], previous: ToolResponse, seconds: int
+) -> tuple[str, str]:
+    """Record the previous step's row in ``previous``; its state and the next move."""
+    status = row.get('status')
+    # The server also sets handled_at when it refuses a command.
+    refused = isinstance(status, str) and status in _COMMAND_REFUSED
+    previous['finished'] = row.get('handled_at') is not None and not refused
+    if isinstance(status, str):
+        previous['status'] = status
+    if refused:
+        return (
+            f'That command ended as {status} without running.',
+            _PLAN_STEP_ENDED_NEXT_ACTION,
+        )
+    if previous['finished']:
+        next_action = (
+            _PLAN_STEP_FAILED_NEXT_ACTION
+            if row.get('success') is False
+            else _PLAN_STEP_FINISHED_NEXT_ACTION
+        )
+        exit_code = row.get('exit_code')
+        if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+            previous['exit_code'] = exit_code
+            return (
+                f'That command has since finished with exit code {exit_code}.',
+                next_action,
+            )
+        return 'That command has since finished.', next_action
+    if status == 'awaiting_approval' and row.get('approval_lane') == 'assignee':
+        previous['approval_lane'] = 'assignee'
+        return _PLAN_STEP_ASSIGNEE
+    if isinstance(status, str) and status in _PLAN_STEP_PARKED:
+        return _PLAN_STEP_PARKED[status]
+    return (
+        f'That command had not finished after {seconds} seconds.',
+        _PLAN_STEP_NEXT_ACTION,
+    )
+
+
+def _paused_state(
+    held: ToolResponse,
+    pause: ToolResponse,
+    row: dict[str, JsonValue],
+    state: str,
+    next_action: str,
+) -> tuple[str, str]:
+    """Add the Work Session pause to the held result; the state and next move with it."""
+    held.update(
+        (key, value)
+        for key, value in pause.items()
+        if key not in ('message', 'next_action', 'denial_code')
+    )
+    paused = pause.get('message') or 'That command records a Work Session pause.'
+    if pause['work_session_status'] in WORK_SESSION_ENDED_STATUSES:
+        return paused, pause['next_action']
+    if row.get('status') in _PLAN_STEP_PARKED:
+        paused = f'{state} {paused}'
+    return paused, f'{pause["next_action"]} {next_action}'

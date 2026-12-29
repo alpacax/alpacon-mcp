@@ -264,7 +264,7 @@ async def _settle_submission(
         exec_data, server_id=server_id, region=region, workspace=workspace
     ):
         if wait and err['status'] == 'held':
-            await _await_previous_step(
+            return await _await_previous_step(
                 err, timeout=timeout, region=region, workspace=workspace, token=token
             )
         return err

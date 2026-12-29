@@ -533,6 +533,11 @@ async def execute_file(
         )
         next_action = response.get('next_action')  # set when the session is paused
         response['next_action'] = f'{next_action} {advice}' if next_action else advice
+    if write_file and response.get('status') == 'held':
+        response['next_action'] += (
+            f' This call already wrote the script to {path} on the host, so to send it '
+            'again keep the same content and leave out write_file and overwrite.'
+        )
     response['file'] = file_echo
     return response
 
