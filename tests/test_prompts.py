@@ -153,3 +153,13 @@ async def test_security_audit_says_a_bounded_timeline_omits_the_sessions_end():
 
     assert 'reads' in text and 'forward' in text
     assert 'start of the session' in text
+
+
+@pytest.mark.asyncio
+async def test_workflow_names_sudo_commands_before_read_only_scope():
+    workflow = await _render('work_session_workflow', EXPECTED['work_session_workflow'])
+    assert workflow.index('scopes=["command","sudo"]') < workflow.index('sudo_commands')
+    assert 'restarting its own user service' in ' '.join(workflow.split())
+    assert workflow.index('a second time') < workflow.index('scopes=["command"]')
+    execution = await _render('guarded_execution', EXPECTED['guarded_execution'])
+    assert 'sudo_commands' in execution

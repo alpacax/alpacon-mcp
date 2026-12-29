@@ -211,11 +211,9 @@ async def list_sudo_policies(
         'Request a sudo policy: ask for named commands to be allowed under sudo on named servers. '
         'This creates an approval request, not a policy—an admin must approve it out-of-band '
         '(Alpacon web console or Slack) before the policy exists, and the tool returns '
-        'status="pending_approval". A session-authorized sudo policy, '
-        'which lets matching sudo commands run inside an approved Work Session without an MFA '
-        'prompt, cannot be requested here at all—the server refuses it on this endpoint, and '
-        'such a policy needs a usable Work Session. A human must set '
-        "session_authorized on that Work Session's sudo policy in the Alpacon web console. "
+        'status="pending_approval". For session-authorized sudo, use work_session_update '
+        'with sudo_commands on the active session instead. A person must approve '
+        'the commands in the web console. '
         'Related: list_sudo_policies (audit existing policies), list_approval_requests (watch the '
         'request), explain_approval_decision (what a human has to do).'
     ),

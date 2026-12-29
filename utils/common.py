@@ -45,6 +45,28 @@ PAGE_DESCRIPTION = (
 )
 PAGE_SIZE_DESCRIPTION = 'Records per page, up to 100; the server defaults to 15.'
 
+WORK_SESSION_SCOPE_GUIDANCE = (
+    'If the task changes system files, packages or system services or reads protected '
+    'files or logs, open the session with scopes=["command","sudo"]. You can request the '
+    'scope before you know the exact commands. If you know them, name them in '
+    'sudo_commands. Adding sudo later usually asks a person a second time. If your account'
+    ' can do the whole task itself, such as editing its own files or restarting its own '
+    'user service, scopes=["command"] is enough.'
+)
+
+_REQUEST_SESSION_SUDO = (
+    'Use work_session_update with sudo_commands on this session. '
+    'A person must approve in the web console. '
+    'Check data.sudo_policies with work_session_get before rerunning the command.'
+)
+SESSION_SUDO_GUIDANCE = (
+    'This session has no sudo policy covering the command. ' + _REQUEST_SESSION_SUDO
+)
+SESSION_SUDO_MFA_GUIDANCE = (
+    'The matching policy requires MFA. A non-interactive command needs a '
+    'session-authorized sudo policy. ' + _REQUEST_SESSION_SUDO
+)
+
 WORK_SESSION_PURPOSE_APPROVAL_HINT = (
     "MCP edits to a session's title or description and additions to its scopes are "
     'queued for human approval even for an admin or group manager, unless the workspace '
@@ -61,16 +83,15 @@ _WORK_SESSION_NOT_ACTIVE_MESSAGE = (
 # the guidance cannot drift apart.
 _SCOPE_NOT_ALLOWED_NEXT_ACTION = (
     'The attached Work Session does not include the scope for this operation. '
-    'Add the scope with work_session_update or create a new session with the '
-    'right scope. ' + WORK_SESSION_PURPOSE_APPROVAL_HINT
+    'Use work_session_update on this session instead of opening another. '
+    'Pass the full list of scopes to keep, including the missing scope. '
+    + WORK_SESSION_PURPOSE_APPROVAL_HINT
 )
 
 # The human-resolvable next action differs by category: SUDO_APPROVAL_REQUIRED /
 # WORK_SESSION_PENDING need an out-of-band approval, while SUDO_PRESENCE_REQUIRED
 # is an MFA step-up—neither of which the agent can perform itself.
-# SUDO_NO_WORKSESSION_POLICY and SUDO_POLICY_REQUEST_PENDING are the two ends of
-# the policy-request path: the agent may submit one with request_sudo_policy, but
-# only an admin's approval makes the policy live. COMMAND_AWAITING_APPROVAL is the
+# SUDO_NO_WORKSESSION_POLICY points to a session update. COMMAND_AWAITING_APPROVAL is the
 # command-level analogue of WORK_SESSION_PENDING. APPROVAL_DECISION_HUMAN_ONLY is
 # a pure explanation that approving/rejecting is human-only; nothing to retry.
 # SUDO_POLICY_MFA_REQUIRED needs a policy edit, not a step-up (a Command is
@@ -105,28 +126,14 @@ _NEXT_ACTION_BY_CATEGORY: dict[str, str] = {
         'A human must complete a fresh MFA step-up out-of-band, then retry. You '
         'cannot complete MFA yourself.'
     ),
-    'SUDO_NO_WORKSESSION_POLICY': (
-        'This command is not covered by the Work Session sudo policy. You can '
-        'submit a request with request_sudo_policy, but a human must approve it '
-        'before it takes effect, and a session-authorized sudo policy cannot be '
-        'requested that way at all. A human must set session_authorized on the '
-        'Work Session sudo policy in the Alpacon web console. Retry once the '
-        'policy is live; you cannot grant it yourself.'
-    ),
+    'SUDO_NO_WORKSESSION_POLICY': SESSION_SUDO_GUIDANCE,
     'SUDO_POLICY_REQUEST_PENDING': (
         'The policy does not exist yet: an admin must approve this request '
         'out-of-band (Alpacon web console or Slack). You cannot approve it '
         'yourself. Wait for the decision, then retry the sudo command; do not '
         'resubmit, which only creates a duplicate request.'
     ),
-    'SUDO_POLICY_MFA_REQUIRED': (
-        'A sudo policy covers this command but is not a session-authorized sudo '
-        'policy, and a command runs non-interactively so it can never supply MFA. '
-        'A human must set session_authorized on the covering Work Session sudo '
-        'policy in the Alpacon web console '
-        '(the policy must be tied to a usable Work Session), then retry. '
-        'You cannot grant it yourself.'
-    ),
+    'SUDO_POLICY_MFA_REQUIRED': SESSION_SUDO_MFA_GUIDANCE,
     'SUDO_INTENT_DEVIATION': (
         "Alpacon found that the command falls outside the Work Session's stated "
         'purpose, and an approval request was created. Either wait for a human '
@@ -770,7 +777,8 @@ def work_session_gate_response(
                 'No Work Session is attached. Create one with work_session_create '
                 '(scope covering this operation—"command" for command execution, '
                 '"webftp" for file transfers—plus the target server), have a human '
-                'approve it out-of-band, then retry passing its id as work_session_id.'
+                'approve it out-of-band, then retry passing its id as work_session_id. '
+                + WORK_SESSION_SCOPE_GUIDANCE
             )
         case 'work_session_not_usable':
             next_action = (

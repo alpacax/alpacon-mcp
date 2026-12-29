@@ -7,7 +7,9 @@ A Work Session is the approved window an agent works inside: which servers, whic
 - Reuse the session that already covers the task. Find it with `work_session_list` and pass its id as `work_session_id` on every command and transfer.
 - Never open a second session while one is pending; the result says so in `next_action`, and the second request only waits beside the first.
 - Ask `work_session_create` for what the whole task needs: every target server, the `scopes`, an `expires_at` long enough for the work, and a `description` the approver can judge.
-- Scopes: `command` runs `execute_command` and `execute_file`, `webftp` moves files, `tunnel` forwards ports, and `sudo` elevates. `execute_file` with `write_file` or `read_from_server` also moves the file, so it needs `webftp` as well as `command`. Request `sudo` only when the task truly needs root. Interactive Websh access is not available to an agent; asking for the `websh` scope is refused with `work_session_scope_not_allowed`.
+- If the task changes system files, packages or system services or reads protected files or logs, open the session with `scopes=["command","sudo"]`. You can request the scope before you know the exact commands. If you know them, name them in `sudo_commands`. Adding sudo later usually asks a person a second time. If your account can do the whole task itself, such as editing its own files or restarting its own user service, `scopes=["command"]` is enough.
+- If you need sudo later, use `work_session_update` on the same active session. Pass the full commands in `sudo_commands`. Leave out `sudo` and its options. If the session lacks `sudo`, include every scope to keep plus `sudo`. A person approves the commands in the web console.
+- Scopes: `command` runs `execute_command` and `execute_file`, `webftp` moves files, `tunnel` forwards ports, and `sudo` elevates. `execute_file` with `write_file` or `read_from_server` also moves the file, so it needs `webftp` as well as `command`. Interactive Websh access is not available to an agent; asking for the `websh` scope is refused with `work_session_scope_not_allowed`.
 - To run as another OS account such as `root`, set `target_account_username` at creation. The session approves that one account; pass the same account as `username` on each command. `work_session_update` cannot change the account, so a different account needs a new session, or a person who changes the session for you.
 
 ## Waiting for approval
@@ -32,8 +34,9 @@ Never close, recreate or reword a session to change its rating. `data.ai_suggest
 
 ## Changing a session
 
+- Use `sudo_commands` to add commands or `sudo_policies` to replace the list. Choose one per call.
 - `work_session_update` with `servers` replaces the whole list, and so do `scopes` and `sudo_policies`. Pass every server, scope and sudo policy the session keeps, not only the new one; keep a sudo policy by sending its `id` with the fields `work_session_get` shows, `session_authorized` included, since an omitted `session_authorized` turns it off.
-- On an approved or active session, widening it may wait for approval (`category="WORK_SESSION_MOD_PENDING"`); narrowing can apply at once. What waits does not apply until it is decided. Poll `work_session_get` until `pending_modification_request` clears, then check the session shows the change.
+- On an approved or active session, widening it may wait for approval (`category="WORK_SESSION_MOD_PENDING"`); narrowing can apply at once. What waits does not apply until it is decided. Poll `work_session_get` until `pending_modification_request` clears, then check the session shows the change. For sudo commands, check `data.sudo_policies`. A refusal clears the pending request too.
 - `expires_at` changes only while the session is still pending. To get more time on an approved or active session, call `work_session_extend` with a `reason` after the session has started and before `expires_at` passes. It may wait for approval (`category="WORK_SESSION_EXTENSION_PENDING"`); the session keeps its old `expires_at` meanwhile. Do not send the extension again, which files a second request. Once a session has expired, open a new one.
 
 ## Servers you cannot see

@@ -682,8 +682,22 @@ def with_error_handling[**P, R](
             workspace = arguments.get('workspace', 'unknown')
             region = arguments.get('region', 'unknown')
 
-            # Log the error with context
-            logger.exception('%s failed for %s.%s: %s', func_name, workspace, region, e)
+            # An exception can echo a submitted command, including in its traceback.
+            if (
+                arguments.get('sudo_commands') is not None
+                or arguments.get('sudo_reason') is not None
+            ):
+                logger.error(
+                    '%s failed for %s.%s: %s',
+                    func_name,
+                    workspace,
+                    region,
+                    type(e).__name__,
+                )
+            else:
+                logger.exception(
+                    '%s failed for %s.%s: %s', func_name, workspace, region, e
+                )
 
             # Return standardized error response with recovery hints
             resp = error_response(
