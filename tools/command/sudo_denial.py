@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 
 from tools.command.submission import _CommandRecord
 from utils.common import (
+    SESSION_SUDO_GUIDANCE,
     WORK_SESSION_PURPOSE_APPROVAL_HINT,
     exclude_none,
     pending_approval_response,
@@ -18,16 +19,7 @@ from utils.types import JsonValue
 # alpacon-server utils/error_codes.py. Surfaced to the agent as category-level
 # guidance only—the server never sends the risk score or reasoning to a client.
 _SUDO_DENIAL_HINTS: dict[str, str] = {
-    'SUDO_NO_WORKSESSION_POLICY': (
-        'sudo was denied: this command is not covered by a session-authorized sudo '
-        'policy in the Work Session. You can ask for a policy with '
-        'request_sudo_policy, but an admin has to approve that request before '
-        'it takes effect, and the request cannot carry session-authorized sudo—the '
-        'server refuses it on that endpoint. A session-authorized sudo policy still '
-        'needs a human, who sets session_authorized on a Work Session sudo policy '
-        "in the Alpacon web console or with the CLI's 'work-session update "
-        "--sudo'. Re-run once the policy is live."
-    ),
+    'SUDO_NO_WORKSESSION_POLICY': 'sudo was denied. ' + SESSION_SUDO_GUIDANCE,
     'SUDO_PRESENCE_REQUIRED': (
         'sudo needs a recent human MFA: a human must complete a step-up, then '
         're-run. An agent cannot satisfy this.'
@@ -63,9 +55,11 @@ _SUDO_DENIAL_HINTS: dict[str, str] = {
         'way; report this to a workspace administrator.'
     ),
     'WORK_SESSION_SCOPE_NOT_ALLOWED': (
-        'sudo was denied: the Work Session does not carry the sudo scope. Add '
-        'it with work_session_update(scopes=[...]), or open a session that has '
-        'it. ' + WORK_SESSION_PURPOSE_APPROVAL_HINT
+        'sudo was denied: this Work Session lacks the sudo scope. Add it to this '
+        'session with work_session_update(scopes=[...]), keeping every scope you need. '
+        'Name the commands in sudo_commands. Next time, request "command" and "sudo" '
+        'together for server changes or protected reads. '
+        + WORK_SESSION_PURPOSE_APPROVAL_HINT
     ),
     # These three never advise a re-run: another sudo call in the same command may
     # carry a rejected or expired approval, which rules one out.

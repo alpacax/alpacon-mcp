@@ -227,6 +227,7 @@ class AlpaconHTTPClient:
             )
             return True
 
+        has_policies = json_data is not None and 'sudo_policies' in json_data
         logger.info('HTTP %s request to %s', method, url)
         # Names and sizes only: a body carries the command a call runs, and
         # the params the text a caller filtered by.
@@ -353,7 +354,10 @@ class AlpaconHTTPClient:
 
             except httpx.RequestError as e:
                 timed_out = isinstance(e, httpx.TimeoutException)
-                reason = 'Request timed out' if timed_out else f'Network error: {e}'
+                detail = type(e).__name__ if has_policies else str(e)
+                reason = (
+                    'Request timed out' if timed_out else f'Network error: {detail}'
+                )
                 if _may_act_twice(idempotent, e):
                     logger.error('%s: %s, not resending', method, reason)
                     return _outcome_unknown(
@@ -376,7 +380,10 @@ class AlpaconHTTPClient:
                     )
                 else:
                     error_response = {'error': _ERR_REQUEST, 'message': str(e)}
-                    logger.error('Network error after all retries: %s', error_response)
+                    logger.error(
+                        'Network error after all retries: %s',
+                        detail if has_policies else error_response,
+                    )
                 return error_response
 
             except MfaStepUpRequired:
@@ -384,7 +391,10 @@ class AlpaconHTTPClient:
 
             except Exception as e:
                 # Unexpected error - don't retry
-                logger.exception('Unexpected error: %s', e)
+                if has_policies:
+                    logger.error('Unexpected error: %s', type(e).__name__)
+                else:
+                    logger.exception('Unexpected error: %s', e)
                 # It may have run: a 2xx whose body failed to parse lands here.
                 if not idempotent:
                     return _outcome_unknown(

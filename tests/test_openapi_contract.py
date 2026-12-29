@@ -318,6 +318,16 @@ KNOWN_MISMATCHES: dict[Mismatch, tuple[set[str], str]] = {
         {'full', 'minimal'},
         'The client still sends this flag for servers that predate cursor paging.',
     ),
+    (
+        'work_session_update',
+        'PATCH',
+        '/api/work-sessions/sessions/{id}/',
+        'body',
+        'sudo_policies',
+    ): (
+        {'full'},
+        'PATCH accepts sudo_policies on active and approved sessions. OpenAPI lists the pending-session fields.',
+    ),
 }
 
 VALUES: dict[str, object] = {
@@ -404,7 +414,7 @@ TOOL_VALUES: dict[str, dict[str, object]] = {
     'update_server_acl': {'service_token_id': None},
     'work_session_create': {'scopes': ['command']},
     'work_session_timeline': {'include_records': None},
-    'work_session_update': {'scopes': ['command']},
+    'work_session_update': {'scopes': ['command', 'sudo']},
 }
 EXTRA_VARIANTS: dict[str, list[dict[str, object]]] = {
     'bulk_server_acl': [
@@ -532,6 +542,13 @@ def canned_response(tool, method, path, params) -> JsonValue:
         return {'devices': ['sda']}
     if tool.startswith('work_session_') and method != 'GET':
         return cast(JsonValue, work_session_body())
+    if tool == 'work_session_update' and method == 'GET':
+        return {
+            'id': VALID_SERVER_ID,
+            'status': 'active',
+            'scopes': ['command'],
+            'sudo_policies': [],
+        }
     if tool == 'work_session_get':
         return cast(JsonValue, work_session_body())
     if path.startswith('/api/events/commands/'):

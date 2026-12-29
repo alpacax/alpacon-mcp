@@ -478,3 +478,11 @@ class TestUnreachedServersAreCounted:
         for name in ('get_approval_request', 'list_approval_requests'):
             assert 'servers_hidden' in descriptions[name]
             assert 'hidden_targets_note' in descriptions[name]
+
+
+@pytest.mark.asyncio
+async def test_request_sudo_policy_points_to_session_commands():
+    description = (await tool_descriptions())['request_sudo_policy']
+    assert 'work_session_update' in description
+    assert 'sudo_commands' in description
+    assert 'person must approve' in description

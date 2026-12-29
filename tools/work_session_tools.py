@@ -4,11 +4,13 @@ from typing import Annotated
 
 from pydantic import Field
 
+from utils import work_session_sudo as sudo
 from utils.api_call import http_call_response
 from utils.command_rejection import attach_rejection
 from utils.common import (
     PAGE_DESCRIPTION,
     WORK_SESSION_PAUSED_NEXT_ACTION,
+    WORK_SESSION_SCOPE_GUIDANCE,
     WORK_SESSION_STATUS_PAUSED,
     build_list_params,
     error_response,
@@ -126,8 +128,9 @@ _FORCE_DESCRIPTION = (
 _SCOPES_DESCRIPTION = (
     'Operations the session allows: "command" (execute_command, execute_file), '
     '"webftp" (file transfers), "tunnel" (port forwarding), "sudo" (privilege elevation). '
-    'Request "sudo" only when the work genuinely requires root.'
 )
+
+_CREATE_SCOPES_DESCRIPTION = _SCOPES_DESCRIPTION + WORK_SESSION_SCOPE_GUIDANCE
 
 _SESSION_DESCRIPTION = (
     'What you are doing and why, written as prose for the human who approves the '
@@ -141,7 +144,11 @@ _SESSION_DESCRIPTION = (
 @mcp_tool_handler(
     description=(
         'Create a Work Session to scope all infrastructure actions under an auditable, '
-        'approval-gated session. An active, approved Work Session '
+        'approval-gated session. '
+        + WORK_SESSION_SCOPE_GUIDANCE
+        + ' If you need sudo later, add it to this session with work_session_update. '
+        'A person approves named commands in the web console. '
+        'An active, approved Work Session '
         'is required for command execution and REST file-transfer creation with '
         'personal API tokens, MCP OAuth or browser login. The Alpacon server enforces this; '
         'personal-token enforcement requires a server release that supports it. '
@@ -149,7 +156,7 @@ _SESSION_DESCRIPTION = (
         'Service tokens retain their endpoint-specific authorization rules. '
         'A new session usually lands in pending: this tool then returns '
         'status="pending_approval", and no command or file transfer runs in it until a '
-        'human approves out-of-band (Alpacon web console or Slack) or, after the risk '
+        'human approves in the web console or, after the risk '
         'rating, a workspace rule opens it. Do not open another '
         'session; call work_session_get and proceed once data.status is active, or stop '
         'if it is rejected, cancelled, expired, revoked, or completed, since those never become active. '
@@ -166,7 +173,7 @@ _SESSION_DESCRIPTION = (
 )
 async def work_session_create(
     workspace: str,
-    scopes: Annotated[list[str], Field(description=_SCOPES_DESCRIPTION)],
+    scopes: Annotated[list[str], Field(description=_CREATE_SCOPES_DESCRIPTION)],
     servers: ServerIds,
     expires_at: Annotated[str, Field(description=_ISO_EXPIRES_DESCRIPTION)],
     description: Annotated[str, Field(description=_SESSION_DESCRIPTION)],
@@ -175,12 +182,16 @@ async def work_session_create(
     target_account_username: Annotated[
         str | None, Field(description=_TARGET_ACCOUNT_DESCRIPTION)
     ] = None,
+    sudo_commands: sudo.SudoCommands = None,
+    sudo_reason: sudo.SudoReason = None,
     **kwargs: str,
 ) -> ToolResponse:
     """Create a Work Session for auditable, approval-gated infrastructure access."""
     token = kwargs.get('token')
+    if problem := sudo.validate_commands(sudo_commands, sudo_reason):
+        return error_response(problem, region=region, workspace=workspace)
 
-    data: dict[str, str | list[str]] = {
+    data: dict[str, object] = {
         'requester_type': 'agent',
         'scopes': scopes,
         'servers': servers,
@@ -191,6 +202,11 @@ async def work_session_create(
         data['title'] = title
     if target_account_username:
         data['target_account_username'] = target_account_username
+
+    if sudo_commands:
+        data['sudo_policies'] = [sudo.new_policy(sudo_commands, sudo_reason)]
+        if 'sudo' not in scopes:
+            data['scopes'] = [*scopes, 'sudo']
 
     result = await http_client.post(
         region=region,
@@ -206,7 +222,7 @@ async def work_session_create(
         region=region,
         workspace=workspace,
     ):
-        return err
+        return sudo.explain_refusal(err, create=True) if sudo_commands else err
 
     # A new session commonly lands in `pending`, for its risk rating or for a person's
     # approval. Report that as `pending_approval`, so the agent waits instead of running
@@ -231,6 +247,9 @@ async def work_session_create(
         response = success_response(data=result, region=region, workspace=workspace)
     response = attach_admission_state(response)
 
+    if sudo_commands:
+        return sudo.check_result(response, sudo_commands, create=True)
+
     if (
         isinstance(result, dict)
         and result.get('status') in ('pending', 'approved', 'active')
@@ -241,7 +260,9 @@ async def work_session_create(
             'If you need more servers, use work_session_update with '
             f'session_id="{session_id}" and every server the session keeps (the '
             'list replaces the current one) to widen this session instead of '
-            'creating another one.'
+            'creating another one. If you need sudo later, update this session '
+            'with every scope you want to keep plus "sudo". Name known commands in '
+            'sudo_commands once active. Wait for any required approval.'
         )
         response['next_action'] = (
             f'{response["next_action"]} {guidance}'
@@ -365,20 +386,23 @@ async def work_session_list(
     return attach_hidden_targets_note(attach_admission_states(response), SESSION_PAGE)
 
 
-# IDEMPOTENT_WRITE: repeated PATCH cannot stack approval requests (server WORK_SESSION_MOD_ALREADY_PENDING guard).
+# Repeating sudo_commands after a decision can add another policy.
 @mcp_tool_handler(
     description=(
         'Update a Work Session (partial update). Only provided fields are sent. '
         'servers replaces the whole server list, so pass every server the session '
         'keeps. '
-        'Pending sessions update immediately; approved/active sessions go through '
+        'Use sudo_commands to add exact commands once the session is active. '
+        'If it lacks sudo, include every scope to keep plus sudo in the same call. '
+        'A person approves in the web console. Check data.sudo_policies with work_session_get. '
+        'Other edits to pending sessions apply immediately. Approved/active sessions go through '
         'the modification flow—when the server queues an approval request, this '
         'tool returns status="pending_approval" and the changes only apply after '
         'a human approves them out-of-band. '
         'Terminal sessions (completed/rejected/cancelled/expired/revoked) cannot be updated. '
         'Related: work_session_get (check status), work_session_extend (extend expiry only).'
     ),
-    annotations=IDEMPOTENT_WRITE,
+    annotations=ADDITIVE,
     meta={
         'anthropic/searchHint': 'work session update modify scopes servers description'
     },
@@ -392,7 +416,9 @@ async def work_session_update(
         list[str] | None,
         Field(
             description='Replaces the whole scope list, so list every scope the '
-            'session keeps. ' + _SCOPES_DESCRIPTION
+            'session keeps. '
+            + _SCOPES_DESCRIPTION
+            + 'For server changes or protected reads, include "sudo".'
         ),
     ] = None,
     servers: OptionalServerIds = None,
@@ -400,12 +426,16 @@ async def work_session_update(
         str | None, Field(description=_UPDATE_EXPIRES_DESCRIPTION)
     ] = None,
     region: str = '',
+    sudo_commands: sudo.SudoCommands = None,
+    sudo_reason: sudo.SudoReason = None,
     **kwargs: str,
 ) -> ToolResponse:
     """Partially update a Work Session."""
     token = kwargs.get('token')
+    if problem := sudo.validate_commands(sudo_commands, sudo_reason):
+        return error_response(problem, region=region, workspace=workspace)
 
-    data: dict[str, str | list[str]] = exclude_none(
+    data: dict[str, object] = exclude_none(
         title=title,
         description=description,
         scopes=scopes,
@@ -413,10 +443,38 @@ async def work_session_update(
         expires_at=expires_at,
     )
 
+    if sudo_commands:
+        session = await http_client.get(
+            region=region,
+            workspace=workspace,
+            endpoint=f'{_API_SESSIONS}{session_id}/',
+            token=token,
+        )
+        if err := unwrap_http_result(
+            session,
+            default_message='Could not read the Work Session',
+            session_id=session_id,
+            region=region,
+            workspace=workspace,
+        ):
+            err.setdefault(
+                'next_action',
+                'Check access with work_session_get before updating this session.',
+            )
+            return err
+        if refusal := sudo.prepare_update(
+            session,
+            session_id,
+            scopes,
+            sudo.new_policy(sudo_commands, sudo_reason),
+            data,
+        ):
+            return refusal
+
     if not data:
         return error_response(
             'No fields to update. Provide at least one of: '
-            'title, description, scopes, servers, expires_at.',
+            'title, description, scopes, servers, expires_at, sudo_commands.',
             session_id=session_id,
             region=region,
             workspace=workspace,
@@ -437,7 +495,7 @@ async def work_session_update(
         region=region,
         workspace=workspace,
     ):
-        return err
+        return sudo.explain_refusal(err, create=False) if sudo_commands else err
 
     # Queued modification (server 202): http_client hides 2xx status codes, so branch on the body marker (ADR 0015).
     if isinstance(result, dict) and result.get('pending_modification_request'):
@@ -445,8 +503,8 @@ async def work_session_update(
             'This update was queued as a modification request and is pending '
             'human approval. A human must approve it out-of-band (Alpacon web '
             'console or Slack) before the requested changes apply. Poll '
-            'work_session_get and only rely on the new scopes/servers once '
-            'pending_modification_request is cleared.',
+            'work_session_get. When pending_modification_request clears, check '
+            'the actual values. A rejected change also clears the request.',
             category='WORK_SESSION_MOD_PENDING',
             data=result,
             session_id=session_id,
@@ -455,12 +513,21 @@ async def work_session_update(
         )
         if (state := admission_state(result)) is not None:
             queued['admission_state'] = state
-        return queued
+        return (
+            sudo.check_result(queued, sudo_commands, create=False)
+            if sudo_commands
+            else queued
+        )
 
-    return attach_admission_state(
+    response = attach_admission_state(
         success_response(
             data=result, session_id=session_id, region=region, workspace=workspace
         )
+    )
+    return (
+        sudo.check_result(response, sudo_commands, create=False)
+        if sudo_commands
+        else response
     )
 
 

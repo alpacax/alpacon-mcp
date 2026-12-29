@@ -24,8 +24,14 @@ must belong to an approved Work Session. Follow this order.
      Work Session sudo policy already covers the command, a sudo invocation is denied at
      once—a human can clear some denials before you rerun the command, and others leave
      no request a human can unblock.
-     Request `sudo` only when the work genuinely requires root. Interactive `websh`/`editor`
-     access requires human presence (MFA) and is not available to you.
+     If the task changes the server (edit, install, delete, restart) or reads protected
+     files or logs, open the session with scopes=["command","sudo"]. You can request the
+     scope before you know the exact commands. If you know them, name them in
+     sudo_commands. Adding sudo later usually asks a person a second time. If you only
+     read what your account can already see, scopes=["command"] is enough.
+     If needed later, add sudo_commands to this session with work_session_update.
+     A person approves them in the web console.
+     Interactive `websh`/`editor` access requires human presence (MFA) and is unavailable.
    - Scope to the specific target servers only—do not request workspace-wide access.
 
 2. Handle the result by status:
@@ -96,7 +102,9 @@ reviews commands and records every action here. Follow this discipline.
    restate in prose what the session is for with `work_session_update(description=...)`—never
    paste the command text into the description, which is read by the approver and never executed.
    `WORK_SESSION_SCOPE_NOT_ALLOWED` means you may add the missing scope with
-   `work_session_update(scopes=[...])`, and `WORK_SESSION_SERVER_NOT_ALLOWED` the missing
+   `work_session_update(scopes=[...])`, listing every scope you keep. For sudo, add
+   the full commands in `sudo_commands` on the same session and wait for approval. For
+   `WORK_SESSION_SERVER_NOT_ALLOWED`, add the missing
    server with `work_session_update(servers=[...])`, listing every server the session
    keeps. A title or description edit or an added scope
    made through MCP is queued for its own approval, even for an admin or group manager,

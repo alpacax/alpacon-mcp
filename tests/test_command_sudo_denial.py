@@ -368,7 +368,8 @@ def test_no_worksession_policy_hint_names_the_request_tool():
     """The hint must not claim a policy cannot be asked for through MCP anymore."""
     hint = _SUDO_DENIAL_HINTS['SUDO_NO_WORKSESSION_POLICY']
 
-    assert 'request_sudo_policy' in hint
+    assert 'work_session_update' in hint
+    assert 'sudo_commands' in hint
     assert 'no MCP tool' not in hint
     assert 'approve' in hint
 
@@ -377,7 +378,9 @@ def test_no_worksession_policy_next_action_names_the_request_tool():
     """The structured next action carries the same route as the hint."""
     next_action = _NEXT_ACTION_BY_CATEGORY['SUDO_NO_WORKSESSION_POLICY']
 
-    assert 'request_sudo_policy' in next_action
+    assert 'work_session_update' in next_action
+    assert 'sudo_commands' in next_action
+    assert 'web console' in next_action
 
 
 _HELD_COMMAND_ID = '0a6f4d9c-2232-4703-b924-b370229ba52f'
