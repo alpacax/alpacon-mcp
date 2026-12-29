@@ -2817,6 +2817,17 @@ async def test_explain_approval_decision_never_signals(desktop_notifications):
     desktop_notifications.assert_not_called()
 
 
+@pytest.mark.parametrize('request_id', [None, 'approval-1'])
+def test_acl_approval_signal(request_id):
+    result = {'status': 'pending_approval', 'category': 'ACL_CHANGE_PENDING'}
+    if request_id:
+        result['approval_request_id'] = request_id
+    signal = local_signal._from_result(result, {}, 'create_server_acl')
+    assert signal is not None
+    assert signal.text()[1].startswith('Access change is waiting for approval.')
+    assert signal.pending_id == (request_id or '')
+
+
 @pytest.mark.parametrize(
     'tool_name, result, arguments, subject',
     [

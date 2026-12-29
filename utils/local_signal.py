@@ -947,7 +947,7 @@ def _from_result(
     if tool_name.startswith('work_session_') and isinstance(data, dict):
         session_id = _raw_string(data, 'id') or session_id
     target: SignalTarget = 'command'
-    if result.get('category') == 'HELD_WRITE_PENDING':
+    if result.get('category') in ('HELD_WRITE_PENDING', 'ACL_CHANGE_PENDING'):
         target = 'held_write'
         pending_id = _raw_string(result, 'approval_request_id')
     elif result.get('category') == 'SUDO_POLICY_REQUEST_PENDING':

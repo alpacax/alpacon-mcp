@@ -14,7 +14,7 @@ from utils.common import (
     success_response,
     unwrap_http_result,
 )
-from utils.http_client import AcceptedWrite
+from utils.http_client import AcceptedWrite, SignInMfaRefusal
 from utils.types import ApiMethod, QueryParams, RequestBody, ToolResponse
 
 type HeldWrite = Literal['registration_token', 'membership']
@@ -159,7 +159,12 @@ async def http_call_response(
             action = _HELD_WRITE_ACTIONS.get(
                 (err.get('status_code', 0), err.get('error_code', ''))
             )
-            if isinstance(result, dict) and result.get('mfa_required') is True:
+            if isinstance(result, SignInMfaRefusal):
+                action = (
+                    'Stop and ask a person to sign in again with MFA and refresh '
+                    'the local credentials. Do not retry with the current token.'
+                )
+            elif isinstance(result, dict) and result.get('mfa_required') is True:
                 action = (
                     'Stop and ask a person to complete MFA in the Alpacon web console '
                     'before trying this operation again.'

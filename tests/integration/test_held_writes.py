@@ -197,11 +197,20 @@ async def test_shared_wrapper_handles_a_held_patch(
     assert 'Do not resubmit' in result['next_action']
 
 
-async def test_local_mfa_refusal_stops_for_a_person(write):
+@pytest.mark.parametrize(
+    ('code', 'guidance'),
+    [
+        ('auth_mfa_required', 'complete MFA in the Alpacon web console'),
+        ('auth_token_mfa_missing', 'sign in again with MFA'),
+    ],
+)
+async def test_local_mfa_refusal_stops_for_a_person(write, code, guidance):
     call, _ = write
-    result = await call(401, {'code': 'auth_mfa_required', 'source': 'policy'})
+    result = await call(401, {'code': code, 'source': 'policy'})
     assert result['status'] == 'error'
     assert result['status_code'] == 401
+    assert guidance in result['message']
+    assert guidance in result['next_action']
     assert 'MFA' in result['next_action']
     assert 'person' in result['next_action']
     assert 'recovery_hints' not in result
