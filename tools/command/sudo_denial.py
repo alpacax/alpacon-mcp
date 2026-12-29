@@ -58,7 +58,7 @@ _SUDO_DENIAL_HINTS: dict[str, str] = {
         'sudo was denied: this Work Session lacks the sudo scope. Add it to this '
         'session with work_session_update(scopes=[...]), keeping every scope you need. '
         'Name the commands in sudo_commands. Next time, request "command" and "sudo" '
-        'together for server changes or protected reads. '
+        'together for system changes or protected reads. '
         + WORK_SESSION_PURPOSE_APPROVAL_HINT
     ),
     # These three never advise a re-run: another sudo call in the same command may

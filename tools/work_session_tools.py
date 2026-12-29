@@ -418,7 +418,7 @@ async def work_session_update(
             description='Replaces the whole scope list, so list every scope the '
             'session keeps. '
             + _SCOPES_DESCRIPTION
-            + 'For server changes or protected reads, include "sudo".'
+            + 'For system changes or protected reads, include "sudo". Use "command" alone if your account can do the whole task.'
         ),
     ] = None,
     servers: OptionalServerIds = None,

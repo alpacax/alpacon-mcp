@@ -46,11 +46,12 @@ PAGE_DESCRIPTION = (
 PAGE_SIZE_DESCRIPTION = 'Records per page, up to 100; the server defaults to 15.'
 
 WORK_SESSION_SCOPE_GUIDANCE = (
-    'If the task changes the server (edit, install, delete, restart) or reads protected '
+    'If the task changes system files, packages or system services or reads protected '
     'files or logs, open the session with scopes=["command","sudo"]. You can request the '
     'scope before you know the exact commands. If you know them, name them in '
-    'sudo_commands. Adding sudo later usually asks a person a second time. If you only '
-    'read what your account can already see, scopes=["command"] is enough.'
+    'sudo_commands. Adding sudo later usually asks a person a second time. If your account'
+    ' can do the whole task itself, such as editing its own files or restarting its own '
+    'user service, scopes=["command"] is enough.'
 )
 
 SESSION_SUDO_GUIDANCE = (

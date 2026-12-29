@@ -24,11 +24,12 @@ must belong to an approved Work Session. Follow this order.
      Work Session sudo policy already covers the command, a sudo invocation is denied at
      once—a human can clear some denials before you rerun the command, and others leave
      no request a human can unblock.
-     If the task changes the server (edit, install, delete, restart) or reads protected
+     If the task changes system files, packages or system services or reads protected
      files or logs, open the session with scopes=["command","sudo"]. You can request the
      scope before you know the exact commands. If you know them, name them in
-     sudo_commands. Adding sudo later usually asks a person a second time. If you only
-     read what your account can already see, scopes=["command"] is enough.
+     sudo_commands. Adding sudo later usually asks a person a second time. If your account
+     can do the whole task itself, such as editing its own files or restarting its own
+     user service, scopes=["command"] is enough.
      If needed later, add sudo_commands to this session with work_session_update.
      A person approves them in the web console.
      Interactive `websh`/`editor` access requires human presence (MFA) and is unavailable.

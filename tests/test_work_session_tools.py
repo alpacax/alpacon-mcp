@@ -1401,7 +1401,10 @@ async def test_create_help_explains_when_to_request_sudo():
     assert 'scopes=["command"]' in scopes
     assert create.description is not None
     for text in (create.description, scopes):
-        assert text.index('changes the server') < text.index('sudo_commands')
+        assert 'editing its own files or restarting its own user service' in text
+        assert text.index(
+            'changes system files, packages or system services'
+        ) < text.index('sudo_commands')
         assert (
             text.index('sudo_commands')
             < text.index('a second time')
@@ -1494,7 +1497,7 @@ class TestWorkSessionParameterDescriptions:
         ):
             assert meaning in field['description']
         if tool_name == 'work_session_update':
-            assert 'For server changes or protected reads' in field['description']
+            assert 'For system changes or protected reads' in field['description']
         else:
             assert 'protected files or logs' in field['description']
         for phrase in (
