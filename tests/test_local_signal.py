@@ -2822,6 +2822,16 @@ async def test_explain_approval_decision_never_signals(desktop_notifications):
     [
         ('execute_file', {'status': 'pending_approval'}, {}, 'Command'),
         (
+            'create_registration_token',
+            {
+                'status': 'pending_approval',
+                'category': 'HELD_WRITE_PENDING',
+                'resource': {'key': 'one-time-value'},
+            },
+            {},
+            'Access change',
+        ),
+        (
             'execute_command',
             {'status': 'pending_approval'},
             {'command': 'cu"rl" secret'},
@@ -2846,6 +2856,7 @@ def test_signal_target_comes_from_tool(tool_name, result, arguments, subject):
     assert signal is not None
     title, body = signal.text()
     assert body.startswith(subject + ' ')
+    assert 'one-time-value' not in body
     assert 'Work Session' not in body
     if subject == 'File transfer':
         assert title == 'Alpacon: file transfer denied'

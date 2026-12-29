@@ -444,6 +444,11 @@ COMMAND_ENV_REFUSAL_HINTS: dict[str, str] = {
 
 _ERROR_CODE_HINT: dict[str, str] = {
     **COMMAND_ENV_REFUSAL_HINTS,
+    'registration_token_no_access_path': (
+        'First check the Alpacon web console for a group assignment waiting for '
+        'approval. If one is pending, wait for the decision. Otherwise, ask the user '
+        'for a group they may assign that also lets them reach the new servers.'
+    ),
     'auth_session_principal_required': (
         'This action requires a signed-in session. Use the Alpacon web console.'
     ),
@@ -735,8 +740,10 @@ def pending_approval_response(
             # Machine-actionable flags: the agent must wait/escalate, not act.
             'requires_human_approval': True,
             'approvable_by_agent': False,
-            'next_action': _NEXT_ACTION_BY_CATEGORY.get(category, _DEFAULT_NEXT_ACTION),
         }
+    )
+    response.setdefault(
+        'next_action', _NEXT_ACTION_BY_CATEGORY.get(category, _DEFAULT_NEXT_ACTION)
     )
     return response
 

@@ -2,11 +2,10 @@
 
 from http import HTTPStatus
 from typing import Annotated
-from urllib.parse import urlsplit
 
-from pydantic import Field, HttpUrl
+from pydantic import Field
 
-from utils.api_call import http_call_response
+from utils.api_call import approval_review_url, http_call_response
 from utils.common import (
     COMMAND_PREAPPROVAL_HANDOFF,
     COMMAND_RULE_SYNTAX_NOTE,
@@ -75,31 +74,6 @@ _SERVICE_TOKEN_REFUSAL_HINTS = {
 }
 
 
-def _approval_review_url(value: object) -> str | None:
-    """Accept an absolute HTTPS link or an HTTP link to localhost."""
-    if (
-        not isinstance(value, str)
-        or '\\' in value
-        or any(char.isspace() or not char.isprintable() for char in value)
-    ):
-        return None
-    try:
-        parts = urlsplit(value)
-        HttpUrl(value)
-    except ValueError:
-        return None
-    if (
-        parts.hostname
-        and parts.username is None
-        and (
-            parts.scheme == 'https'
-            or (parts.scheme == 'http' and parts.hostname == 'localhost')
-        )
-    ):
-        return value
-    return None
-
-
 async def _acl_change_response(
     method: ApiMethod,
     *,
@@ -124,6 +98,7 @@ async def _acl_change_response(
         token=token,
         data=data,
         params=None,
+        held_write=None,  # ACL changes have their own approval contract below.
         default_message=default_message,
         **id_context,
     )
@@ -133,24 +108,30 @@ async def _acl_change_response(
             response['message'] = f'{message}. {hint}'
         return response
 
-    # The HTTP client returns the JSON body of a 202 without its status code.
-    body = response.get('data')
+    # Older replies with both ACL markers also identify a queued change.
+    held = response.get('category') == 'HELD_WRITE_PENDING'
+    body = response if held else response.get('data')
     if (
         action != 'remove'
         and isinstance(body, dict)
         and body.get('status') == 'pending_approval'
-        and isinstance(approval_id := body.get('approval_request_id'), str)
-        and approval_id
     ):
-        review_url = _approval_review_url(body.get('review_url'))
+        approval_id = body.get('approval_request_id')
+        if not isinstance(approval_id, str) or not approval_id.strip():
+            if not held:
+                return response
+            approval_id = None
+        review_url = (
+            approval_review_url(body.get('review_url')) if approval_id else None
+        )
         response = pending_approval_response(
             'The ACL change is waiting for approval.',
             category='ACL_CHANGE_PENDING',
-            approval_request_id=approval_id,
             region=region,
             workspace=workspace,
             **id_context,
             **exclude_none(
+                approval_request_id=approval_id,
                 server_id=data.get('server'),
                 server_ids=data.get('servers'),
                 api_token_id=data.get('token'),
@@ -159,6 +140,8 @@ async def _acl_change_response(
             ),
         )
         review_location = f' ({review_url})' if review_url else ''
+        if not approval_id:
+            review_location = ' under Approval requests'
         edit_note = 'The old rule stays in force until approval. ' if acl_id else ''
         response['next_action'] = (
             f'A person decides this request in the Alpacon web console{review_location}. '
