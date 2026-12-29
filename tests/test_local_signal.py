@@ -2817,10 +2817,31 @@ async def test_explain_approval_decision_never_signals(desktop_notifications):
     desktop_notifications.assert_not_called()
 
 
+@pytest.mark.parametrize('request_id', [None, 'approval-1'])
+def test_acl_approval_signal(request_id):
+    result = {'status': 'pending_approval', 'category': 'ACL_CHANGE_PENDING'}
+    if request_id:
+        result['approval_request_id'] = request_id
+    signal = local_signal._from_result(result, {}, 'create_server_acl')
+    assert signal is not None
+    assert signal.text()[1].startswith('Access change is waiting for approval.')
+    assert signal.pending_id == (request_id or '')
+
+
 @pytest.mark.parametrize(
     'tool_name, result, arguments, subject',
     [
         ('execute_file', {'status': 'pending_approval'}, {}, 'Command'),
+        (
+            'create_registration_token',
+            {
+                'status': 'pending_approval',
+                'category': 'HELD_WRITE_PENDING',
+                'resource': {'key': 'one-time-value'},
+            },
+            {},
+            'Access change',
+        ),
         (
             'execute_command',
             {'status': 'pending_approval'},
@@ -2846,6 +2867,7 @@ def test_signal_target_comes_from_tool(tool_name, result, arguments, subject):
     assert signal is not None
     title, body = signal.text()
     assert body.startswith(subject + ' ')
+    assert 'one-time-value' not in body
     assert 'Work Session' not in body
     if subject == 'File transfer':
         assert title == 'Alpacon: file transfer denied'

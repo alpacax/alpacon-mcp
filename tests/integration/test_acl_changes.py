@@ -294,3 +294,30 @@ async def test_acl_list_passes_through_pending_approval_fields(
 
     assert result['status'] == 'success'
     assert result['data'] == _PENDING_BODY
+
+
+async def test_accepted_acl_without_id_stays_pending(
+    acl_write, patched_http_client, mock_token_for_integration
+):
+    tool, arguments, list_tool = acl_write
+
+    def handler(request):
+        return httpx.Response(
+            202,
+            json={
+                'status': 'pending_approval',
+                'review_url': 'https://example.com/approvals',
+            },
+        )
+
+    async with patched_http_client.set_handler(handler):
+        result = await tool(workspace='testworkspace', region='ap1', **arguments)
+
+    assert result['status'] == 'pending_approval'
+    assert result['category'] == 'ACL_CHANGE_PENDING'
+    assert 'approval_request_id' not in result
+    assert 'review_url' not in result
+    assert 'https://' not in result['next_action']
+    assert 'approval requests' in result['next_action'].lower()
+    assert 'Do not resubmit' in result['next_action']
+    assert list_tool in result['next_action']

@@ -22,7 +22,9 @@ server raises desktop notifications through the platform tool, best effort.
 - **Approve/reject is human-only.** No `approve_request` tool exists
   and the server answers agent/token channels with 403. When a tool returns
   `status="pending_approval"`, surface it to a human who decides out-of-band in
-  the web console or Slack, then retry.
+  the web console or Slack, then retry a refused operation as directed by
+  `next_action`. Never resend a write the server accepted and held (HTTP 202)
+  because the server applies it on approval.
 
 ## Development commands
 

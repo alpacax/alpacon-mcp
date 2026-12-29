@@ -508,7 +508,7 @@ async def list_iam_memberships(
 
 
 @mcp_tool_handler(
-    description='Add a user to an IAM group by creating a membership. Requires both group ID and user ID. Related: remove_iam_member, list_iam_memberships.',
+    description='Add a user to an IAM group by creating a membership. Requires both group ID and user ID. If a manager or owner request returns pending_approval, no membership exists yet. Follow next_action and do not resubmit. Related: remove_iam_member, list_iam_memberships.',
     annotations=ADDITIVE,
     meta={'anthropic/searchHint': 'iam member add group user membership'},
 )
@@ -537,6 +537,7 @@ async def add_iam_member(
         endpoint='/api/iam/memberships/',
         token=token,
         default_message='Failed to add IAM member',
+        held_write='membership',
         data={'group': group_id, 'user': user_id, 'role': role},
         group_id=group_id,
         user_id=user_id,

@@ -270,6 +270,16 @@ def enrich_error_response(
     if response.get('outcome_unknown') is True or 'next_tool_call' in response:
         return response
 
+    # A held write's refusal already names the next step. Generic 401/403
+    # advice would suggest replacing a valid token.
+    if (
+        tool_name in ('create_registration_token', 'add_iam_member')
+        and response.get('status_code')
+        in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN)
+        and 'next_action' in response
+    ):
+        return response
+
     # A server hint, or a gate or missing class known here, says more than a status guess.
     if 'hint' in response or refusal_hint(
         response.get('gate'), response.get('missing')

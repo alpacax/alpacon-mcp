@@ -55,8 +55,10 @@ _ALLOWED_GROUPS_DESCRIPTION = (
     'name at least one group they may assign: list_iam_groups gives the ids, in '
     'rows whose `permissions.update` is true; read every page before deciding '
     'that none or only one qualifies. At least one named group must also let them '
-    'reach the new servers; on `registration_token_no_access_path`, ask the user '
-    'for a group that meets both conditions. If list_iam_groups is refused with '
+    'reach the new servers. On `registration_token_no_access_path`, first check '
+    'whether the group assignment is waiting for approval. If so, wait for the '
+    'decision. Otherwise, ask the user for a group that meets both conditions. '
+    'If list_iam_groups is refused with '
     '`api_token_scope_missing`, ask the user for the group UUID. Without a group, '
     'which only an admin may choose, those servers are reachable by admins only.'
 )
@@ -750,7 +752,9 @@ async def list_registration_tokens(
         '`<REGISTRATION_TOKEN>` in its place. Name the token per cohort/batch '
         '(e.g., `prod-web-2026-q2`) for clean rotation later. `allowed_groups` '
         'decides who can reach the new servers: when several groups qualify, ask '
-        'the user which one instead of picking. '
+        'the user which one instead of picking. On pending_approval, save '
+        '`resource.key` now. It works only after approval. Follow next_action '
+        'and do not create another token. '
         'Related: list_iam_groups (find group IDs), list_registration_tokens, delete_registration_token, get_registration_guide.'
     ),
     annotations=ADDITIVE,
@@ -789,6 +793,7 @@ async def create_registration_token(
         token=token,
         data=data,
         default_message='Failed to create registration token',
+        held_write='registration_token',
     )
 
 

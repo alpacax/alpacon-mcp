@@ -27,6 +27,12 @@ All MCP tools follow a consistent response structure:
 }
 ```
 
+### Write waiting for approval
+
+When a write returns HTTP 202 with `status: "pending_approval"`, the tool reports `pending_approval` at the top level. For `category: "HELD_WRITE_PENDING"`, `resource` contains the current values if the response includes them. A null `resource` means no resource was returned. Other fields in the same request may already be saved. The result carries `requires_human_approval: true` and `approvable_by_agent: false`.
+
+Tell the user which change is still waiting. Share `approval_request_id` and `review_url` when available. A person decides in the Alpacon web console, where they can find the request even if the link is missing. The server applies the change on approval. Do not resubmit it. Follow `next_action` to check the resource after the decision.
+
 ### HTTP request with API error
 ```json
 {
@@ -180,7 +186,7 @@ They run through a Work Session and `execute_command`—see "Keeping hosts curre
 ### Registration tokens (Alpamon)
 
 - `list_registration_tokens`: `workspace`, `region` (`ap1` or `us1`, optional), `page` (optional), `page_size` (optional)
-- `create_registration_token`: `workspace`, `name`, `description` (optional), `allowed_groups` (list of IAM group UUIDs, optional), `region` (`ap1` or `us1`, optional). Servers registered with the token join `allowed_groups`, so the choice decides who can reach them. A non-admin must name at least one group they may assign; `list_iam_groups` gives the ids, in rows whose `permissions.update` is true, so read every page before deciding that none or only one qualifies. A personal API token without the `group:read` scope gets 403 `api_token_scope_missing` from `list_iam_groups`; the assistant then asks the user for the group UUID, which `allowed_groups` accepts without that scope. When several groups qualify, the assistant asks the user which one; the tool never picks a group. An admin may omit the argument, and the servers are then reachable by admins only. If any group UUID is malformed, the tool rejects it locally and skips the registration POST. The server refuses a group the caller may not assign, and answers 400 `registration_token_no_access_path` when a non-admin names no group, or only groups that would not let them reach the new servers; the assistant then asks the user for a group that meets both conditions
+- `create_registration_token`: `workspace`, `name`, `description` (optional), `allowed_groups` (list of IAM group UUIDs, optional), `region` (`ap1` or `us1`, optional). Servers registered with the token join `allowed_groups`, so the choice decides who can reach them. A non-admin must name at least one group they may assign; `list_iam_groups` gives the ids, in rows whose `permissions.update` is true, so read every page before deciding that none or only one qualifies. A personal API token without the `group:read` scope gets 403 `api_token_scope_missing` from `list_iam_groups`; the assistant then asks the user for the group UUID, which `allowed_groups` accepts without that scope. When several groups qualify, the assistant asks the user which one; the tool never picks a group. An admin may omit the argument, and the servers are then reachable by admins only. If any group UUID is malformed, the tool rejects it locally and skips the registration POST. The server refuses a group the caller may not assign, and answers 400 `registration_token_no_access_path` when a non-admin names no group, or only groups that would not let them reach the new servers. Enrollment can return the same code while a group assignment waits for approval. Check for a pending request before asking the user for another group. On `pending_approval`, save the one-time `resource.key` now. It works only after approval. Verify the groups with `list_registration_tokens`
 - `delete_registration_token`: `token_id`, `workspace`, `region` (`ap1` or `us1`, optional)
 - `get_registration_guide`: `token_id`, `workspace`, `platform` (`debian`, `rhel`, `suse`, `darwin`, `windows`), `server_name` (optional), `region` (`ap1` or `us1`, optional). Returns the platform-specific `install_commands` and `register_command`; `register_command` carries `<REGISTRATION_TOKEN>` in place of the key; replace it with the `key` that `create_registration_token` returned, the only response that carries it
 
@@ -1115,6 +1121,8 @@ List group memberships. **Parameters:** `workspace`, `group_id` (optional filter
 #### `add_iam_member`
 Add a user to a group. **Parameters:** `group_id`, `user_id`, `workspace`, `role` (optional, `member`, `manager`, or `owner`; default `member`), `region` (`ap1` or `us1`, optional).
 
+When Alpacon holds a `manager` or `owner` request, no membership exists yet. After the decision, check `list_iam_memberships` for that group.
+
 #### `remove_iam_member`
 Remove a membership. **Parameters:** `membership_id`, `workspace`, `region` (`ap1` or `us1`, optional).
 
@@ -1329,7 +1337,7 @@ When `create_command_acl` or `update_command_acl` returns HTTP 400, check the op
 
 For command and file ACLs, an empty `username` on an API token's rule matches only the system account whose name equals the token user's Alpacon username; on a service token's rule, which has no user, it allows any system account. `*` also allows any system account; a specific username restricts the rule to that account. On update, omitting `username` keeps its current value, while sending `""` restores that token-specific matching. An empty `groupname` allows any group.
 
-When Alpacon queues a service token's ACL create, update, or bulk add for approval, the tool returns `status: "pending_approval"` and `category: "ACL_CHANGE_PENDING"`. The result includes `approval_request_id`, `region`, `workspace`, IDs supplied by the caller, and `action` for a bulk add. `requires_human_approval` is `true` and `approvable_by_agent` is `false`. If Alpacon sends an HTTPS `review_url` or an HTTP link to `localhost`, the tool includes it in the result and in `next_action`.
+When Alpacon queues a service token's ACL create, update, or bulk add for approval, the tool returns `status: "pending_approval"` and `category: "ACL_CHANGE_PENDING"`. The result includes `region`, `workspace`, IDs supplied by the caller, `action` for a bulk add and `approval_request_id` when available. Without a request ID, look under approval requests in the web console. The tool omits the link in that case. `requires_human_approval` is `true` and `approvable_by_agent` is `false`. With a request ID, the tool includes an HTTPS `review_url` or an HTTP link to `localhost` in the result and in `next_action` when Alpacon supplies one.
 
 Give the request ID and any review link to a person to decide in the Alpacon web console. The old rule stays in force while the edit waits and if it is rejected. After approval, check `list_server_acls`, `list_file_acls`, or `list_command_acls` for the requested rule. Do not resubmit. Removals apply immediately.
 
@@ -1465,7 +1473,7 @@ Webhook tools need an admin account, and creating or updating a webhook needs a 
 - `list_api_tokens`: `workspace`, `region` (`ap1` or `us1`, optional), `page` (optional), `page_size` (optional), `name` (optional), `enabled` (optional), `search` (optional, name only), `ordering` (optional, `added_at`, `updated_at`, `last_used_at`)
 - `get_api_token`: `token_id`, `workspace`, `region` (`ap1` or `us1`, optional)
 - `create_api_token`: `workspace`, `name`, `scopes` (optional), `presets` (optional), `expires_at` (optional), `enabled` (optional), `region` (`ap1` or `us1`, optional). An omitted `expires_at` is issued at the workspace maximum lifetime
-- `update_api_token`: `token_id`, `workspace`, `name` (optional), `enabled` (optional), `expires_at` (optional), `clear_expires_at` (optional), `scopes` (optional), `region` (`ap1` or `us1`, optional). `clear_expires_at` sends a null expiry, which the server resets to the workspace maximum lifetime; no token can be made non-expiring
+- `update_api_token`: `token_id`, `workspace`, `name` (optional), `enabled` (optional), `expires_at` (optional), `clear_expires_at` (optional), `scopes` (optional), `region` (`ap1` or `us1`, optional). `clear_expires_at` sends a null expiry, which the server resets to the workspace maximum lifetime; no token can be made non-expiring. When a scope expansion waits for approval, the tool returns `pending_approval` with `requested_scopes` and `added_scopes` when supplied. Other edits in the request are already saved. Check `get_api_token` after the decision and do not resend the update
 - `delete_api_token`: `token_id`
 - `duplicate_api_token`: `token_id`, `name` (optional)
 - `rotate_api_token`: `token_id`, `workspace`, `region` (`ap1` or `us1`, optional). Regenerates the secret in place; the old secret dies immediately, and the id, name, scopes and ACLs survive. A token that had no expiry comes back with the workspace maximum expiry, and one already past its expiry is refused with 400 `API_TOKEN_ALREADY_EXPIRED`. Paid plans only

@@ -49,6 +49,14 @@ _NEVER_SENT_ERRORS = (
 _REJECTED_BEFORE_VIEW_CODES = frozenset({'auth_verification_unavailable'})
 
 
+class AcceptedWrite(dict[str, JsonValue]):
+    """Mark a write's HTTP 202 without adding a field to the JSON body."""
+
+
+class SignInMfaRefusal(dict[str, JsonValue]):
+    """Distinguish sign-in from step-up without changing the error payload."""
+
+
 def _error_code_of(text: str) -> str | None:
     """The `code` of a JSON object error body; None for HTML, arrays or no code."""
     try:
@@ -273,6 +281,12 @@ class AlpaconHTTPClient:
                     result: JsonValue = response.json()
                     if logger.isEnabledFor(logging.DEBUG):
                         logger.debug('Response body: %s', redact_for_log(result))
+                    if (
+                        response.status_code == HTTPStatus.ACCEPTED
+                        and method.upper() != 'GET'
+                        and isinstance(result, dict)
+                    ):
+                        return AcceptedWrite(result)
                     return result
                 else:
                     result = {'status': 'success', 'status_code': response.status_code}
@@ -582,6 +596,8 @@ class AlpaconHTTPClient:
             mfa_required,
             source,
         )
+        if code == _MFA_SIGN_IN_CODE:
+            return SignInMfaRefusal(error_response)
         return error_response
 
 
