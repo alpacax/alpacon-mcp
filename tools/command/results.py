@@ -240,7 +240,7 @@ async def _submitted_entry(
             sessions=sessions,
         )
         if isinstance(command_id, str):
-            _offer_command_wait(entry, row, command_id, workspace, region)
+            await _offer_command_wait(entry, row, command_id, workspace, region)
     return entry
 
 
@@ -355,20 +355,22 @@ async def _settled_response(
         await _attach_work_session_pause(
             response, result, region=region, workspace=workspace, token=token
         )
-        _offer_command_wait(response, result, command_id, workspace, region)
+        await _offer_command_wait(response, result, command_id, workspace, region)
     return response
 
 
-def _command_pending(row: _CommandRecord) -> bool:
+def _command_pending(row: _CommandRecord, resolved_status: object = None) -> bool:
     session = row.get('work_session')
-    if isinstance(session, dict) and session.get('status', 'active') != 'active':
+    current = resolved_status or (
+        session.get('status') if isinstance(session, dict) else None
+    )
+    if current is not None and current != 'active':
         return False
     code = row.get('denial_code')
     if row.get('work_session_paused') or (
         isinstance(code, str) and code in PAUSE_DENIAL_CODES
     ):
-        # Let the existing pause resolver check the current session first.
-        if not isinstance(session, dict) or session.get('status') != 'active':
+        if current != 'active':
             return False
     if row.get('handled_at') is None:
         return row.get('status') == 'awaiting_approval'
@@ -380,15 +382,18 @@ def _command_pending(row: _CommandRecord) -> bool:
     )
 
 
-def _offer_command_wait(
+async def _offer_command_wait(
     response: ToolResponse,
     row: _CommandRecord,
     command_id: str,
     workspace: str,
     region: str,
 ) -> None:
-    if response.get('status') == 'error' or not _command_pending(row):
+    resolved = response.get('work_session_status')
+    if response.get('status') == 'error' or not _command_pending(row, resolved):
         return
+    if resolved == 'active' and not _command_pending(row):
+        await approval_wait.pace_repeat()
     target = response
     subject = f'command {command_id}'
     reviewer = 'an approver in the Alpacon web console or Slack'
@@ -711,7 +716,7 @@ async def _command_status_response(
             return False
         if row.get('status') == 'awaiting_approval':
             waiting_for_command = True
-        elif waiting_for_command:
+        elif waiting_for_command or approval_wait.wait_predates(row.get('handled_at')):
             # Approval let the command run. Its sudo hold is a separate request.
             approval_wait.end_current_wait()
             return False

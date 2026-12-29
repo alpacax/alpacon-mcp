@@ -6,8 +6,10 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from functools import wraps
 from inspect import signature
+from math import ceil
 from time import monotonic
 from typing import Annotated
 
@@ -24,8 +26,11 @@ WaitSince = Annotated[
     ),
 ]
 _SLICE = 45
+_POLL_BUDGET = _SLICE - 1
 _REPORT_AFTER = 900
 _INTERVAL = 3
+# Leave room in the shared HTTP pool for calls outside the wait loop.
+_poll_slots = asyncio.Semaphore(16)
 
 
 def _now() -> datetime:
@@ -74,8 +79,7 @@ def bounded[**P, R](
         wait = _Wait(since, monotonic(), (now - since).total_seconds())
         token = _current.set(wait)
         try:
-            # Leave a few seconds after polling for a pause lookup or MFA link.
-            async with asyncio.timeout(_SLICE + 3):
+            async with asyncio.timeout(_SLICE):
                 result = await func(*args, **kwargs)
         except TimeoutError:
             result = error_response('Could not verify the decision in time.')
@@ -115,11 +119,11 @@ def _retry_read(
         else ''
     )
     result['message'] = ('Could not verify the decision. ' + delay).rstrip()
-    if seconds >= _REPORT_AFTER:
+    if seconds + (wait.retry_after or 0) >= _REPORT_AFTER:
         result['next_action'] = (
-            f'After 15 minutes, tell the user once that the decision for {", ".join(ids.values())} '
+            f'Tell the user once that the decision for {", ".join(ids.values())} '
             f'in {workspace} could not be verified. Stop checking. Check the Alpacon web console. '
-            'Say you can resume when they tell you after approval. Do not resubmit.'
+            'Say you can resume when they tell you it is ready. Do not resubmit.'
         )
     elif call := next_read(
         tool, workspace, region, wait_since=wait.since.isoformat(), **ids
@@ -133,6 +137,18 @@ def _retry_read(
 def active() -> bool:
     """The approval loop owns the retry budget for the current read."""
     return _current.get() is not None
+
+
+async def pace_repeat() -> None:
+    wait = _current.get()
+    if wait and (remaining := _REPORT_AFTER - wait.elapsed()) > 0:
+        await sleep(min(_INTERVAL, remaining))
+
+
+def wait_predates(value: object) -> bool:
+    wait = _current.get()
+    now = _now()
+    return wait is not None and wait.since < _start(value, now) < now
 
 
 def end_current_wait() -> None:
@@ -157,7 +173,13 @@ def _delay(result: JsonValue) -> int | None:
             try:
                 return max(_INTERVAL, int(value))
             except ValueError:
-                pass
+                try:
+                    retry_at = parsedate_to_datetime(value)
+                    if retry_at.tzinfo is None:
+                        retry_at = retry_at.replace(tzinfo=UTC)
+                    return max(_INTERVAL, ceil((retry_at - _now()).total_seconds()))
+                except (ValueError, TypeError, OverflowError):
+                    pass
         return _INTERVAL
     if isinstance(status, int):
         return _INTERVAL if 500 <= status < 600 else None
@@ -180,16 +202,18 @@ async def poll(
     wait = _current.get()
     if wait is None:
         return await read(**kwargs)
-    deadline = wait.started + _SLICE
-    last: JsonValue = {
+    deadline = wait.started + _POLL_BUDGET
+    timeout: JsonValue = {
         'error': 'Timeout',
         'message': 'Could not verify the decision in time.',
     }
+    last = timeout
     while (remaining := deadline - monotonic()) > 0:
         try:
-            async with asyncio.timeout(remaining):
+            async with asyncio.timeout(remaining), _poll_slots:
                 row = await read(**kwargs)
         except TimeoutError:
+            last = timeout
             break
         delay = _delay(row)
         if delay is None:
@@ -210,7 +234,7 @@ async def poll(
         last = row
         remaining = min(deadline - monotonic(), _REPORT_AFTER - wait.elapsed())
         if (
-            delay > remaining
+            delay >= remaining
             and isinstance(row, dict)
             and row.get('status_code') in (429, 503)
         ):

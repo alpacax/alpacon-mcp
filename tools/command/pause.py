@@ -3,7 +3,7 @@
 from collections.abc import MutableMapping
 
 from tools.command.submission import _COMMAND_IN_PROGRESS, _CommandRecord
-from utils import mfa_step_up, request_signal
+from utils import approval_wait, mfa_step_up, request_signal
 from utils.common import (
     PAUSE_DENIAL_CODES,
     WORK_SESSION_ENDED_STATUSES,
@@ -130,6 +130,11 @@ async def _attach_work_session_pause(
         marked
         or pause_code
         or (blocked and result.get('status') == 'awaiting_approval')
+        or (
+            blocked
+            and approval_wait.active()
+            and result.get('status') in _COMMAND_IN_PROGRESS
+        )
     ):
         return
     if marked:
