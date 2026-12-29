@@ -28,7 +28,7 @@ WaitSince = Annotated[
 _SLICE = 45
 _POLL_BUDGET = _SLICE - 1
 _REPORT_AFTER = 900
-_INTERVAL = 3
+_SLOW_AFTER = 120
 # Leave room in the shared HTTP pool for calls outside the wait loop.
 _poll_slots = asyncio.Semaphore(16)
 
@@ -57,6 +57,9 @@ class _Wait:
 
     def elapsed(self) -> int:
         return int(self.age + (monotonic() - self.started))
+
+    def interval(self) -> int:
+        return 3 if self.elapsed() < _SLOW_AFTER else 10
 
 
 # Validation and a resumed MFA challenge also spend the client's time budget.
@@ -142,7 +145,7 @@ def active() -> bool:
 async def pace_repeat() -> None:
     wait = _current.get()
     if wait and (remaining := _REPORT_AFTER - wait.elapsed()) > 0:
-        await sleep(min(_INTERVAL, remaining))
+        await sleep(min(wait.interval(), remaining))
 
 
 def wait_predates(value: object) -> bool:
@@ -163,28 +166,31 @@ def needs_attention(row: Mapping[str, object]) -> bool:
     )
 
 
-def _delay(result: JsonValue) -> int | None:
+def _delay(result: JsonValue, interval: int) -> int | None:
     if not isinstance(result, dict) or 'error' not in result:
         return None
     status = result.get('status_code')
     if status in (429, 503):
+        # Back off even when a 429 omits Retry-After or asks for a shorter pause.
+        if status == 429:
+            interval *= 2
         value = result.get('retry_after')
         if isinstance(value, str):
             try:
-                return max(_INTERVAL, int(value))
+                return max(interval, int(value))
             except ValueError:
                 try:
                     retry_at = parsedate_to_datetime(value)
                     if retry_at.tzinfo is None:
                         retry_at = retry_at.replace(tzinfo=UTC)
-                    return max(_INTERVAL, ceil((retry_at - _now()).total_seconds()))
+                    return max(interval, ceil((retry_at - _now()).total_seconds()))
                 except (ValueError, TypeError, OverflowError):
                     pass
-        return _INTERVAL
+        return interval
     if isinstance(status, int):
-        return _INTERVAL if 500 <= status < 600 else None
+        return interval if 500 <= status < 600 else None
     if result.get('error') in ('Timeout', 'Request Error'):
-        return _INTERVAL
+        return interval
     return None
 
 
@@ -202,7 +208,12 @@ async def poll(
     wait = _current.get()
     if wait is None:
         return await read(**kwargs)
-    deadline = wait.started + _POLL_BUDGET
+    # A repeated call reads immediately. Leave whole intervals between reads
+    # instead of squeezing one more GET into the end of each long wait.
+    budget = _POLL_BUDGET
+    if wait.age >= _SLOW_AFTER:
+        budget -= budget % wait.interval()
+    deadline = wait.started + budget
     timeout: JsonValue = {
         'error': 'Timeout',
         'message': 'Could not verify the decision in time.',
@@ -215,7 +226,8 @@ async def poll(
         except TimeoutError:
             last = timeout
             break
-        delay = _delay(row)
+        interval = wait.interval()
+        delay = _delay(row, interval)
         if delay is None:
             if isinstance(row, dict) and 'error' in row:
                 return row
@@ -230,7 +242,7 @@ async def poll(
                 }
             if not pending(row):
                 return row
-            delay = _INTERVAL
+            delay = interval
         last = row
         remaining = min(deadline - monotonic(), _REPORT_AFTER - wait.elapsed())
         if (
@@ -245,7 +257,7 @@ async def poll(
         await sleep(min(delay, remaining))
         if wait.elapsed() >= _REPORT_AFTER:
             break
-    if _delay(last) is not None:
+    if _delay(last, wait.interval()) is not None:
         wait.retry_after = 0
     return last
 

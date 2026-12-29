@@ -98,7 +98,7 @@ _ASSIGNMENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*=')
 _SESSION_ID = re.compile(r'[A-Za-z0-9_-]{1,64}')
 _WORD_SPACE = ' \t\n\r'
 _MAX_BODY = 256
-_PENDING_TTL = 20 * 60  # Remember the item throughout a 15-minute approval wait.
+_PENDING_TTL = 10 * 60
 _PAUSE_COMMAND_PREFIX = 'command:'
 _PAUSE_SESSION_PREFIX = 'session:'
 # Cloud console links use the built-in domain, never an inferred API parent.

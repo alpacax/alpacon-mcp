@@ -2968,14 +2968,14 @@ async def test_denied_item_polling_notifies_once_until_expiry(
     monkeypatch.setattr(local_signal, 'monotonic', lambda: now[0])
     original = json.dumps(result).encode()
     with local_signal.stdio_transport():
-        for seconds in [0, 10, 20, 70, 599, 600, 900, 1199]:
+        for seconds in [0, 10, 20, 70, 599]:
             now[0] = seconds
             local_signal.signal_result(result, arguments, tool_name=tool_name)
         await drain_signals()
         desktop_notifications.assert_called_once()
-        now[0] = 1200
+        now[0] = 600
         local_signal.signal_result(result, arguments, tool_name=tool_name)
-        now[0] = 1210
+        now[0] = 610
         local_signal.signal_result(result, arguments, tool_name=tool_name)
     await drain_signals()
     assert desktop_notifications.call_count == 2
@@ -3204,8 +3204,8 @@ async def test_repeated_folded_pending_item_counts_once(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('expiry', [1200, 1201])
-async def test_announced_work_session_notifies_after_twenty_minutes(
+@pytest.mark.parametrize('expiry', [600, 601])
+async def test_announced_work_session_notifies_after_ten_minutes(
     monkeypatch, desktop_notifications, expiry
 ):
     now = [0.0]
@@ -3215,11 +3215,10 @@ async def test_announced_work_session_notifies_after_twenty_minutes(
         local_signal.signal_result(result, {}, tool_name='work_session_get')
         await drain_signals()
         desktop_notifications.assert_called_once()
-        for seconds in (300, 600, 900, 1199):
-            now[0] = seconds
-            local_signal.signal_result(result, {}, tool_name='work_session_get')
-            await drain_signals()
-            desktop_notifications.assert_called_once()
+        now[0] = 300
+        local_signal.signal_result(result, {}, tool_name='work_session_get')
+        await drain_signals()
+        desktop_notifications.assert_called_once()
         now[0] = expiry
         local_signal.signal_result(result, {}, tool_name='work_session_get')
         now[0] += 1

@@ -137,6 +137,61 @@ async def test_budget(clock, mock_http_client, since):
     assert clock.now == 44
 
 
+async def test_poll_interval_follows_wait_since(clock, mock_http_client):
+    mock_http_client.get.side_effect = [PENDING, PENDING, ACTIVE]
+    result = await work_session_get(**TARGET, session_id=SESSION, wait_since=ago(117))
+    assert result['data'] == ACTIVE
+    assert clock.sleeps == [3, 10]
+
+
+@pytest.mark.parametrize('age', [0, 120])
+async def test_rate_limit_slows_only_the_wait(
+    clock, mock_http_client, monkeypatch, age
+):
+    backing_off = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def backoff(seconds):
+        backing_off.set()
+        await resume.wait()
+        await clock.sleep(seconds)
+
+    monkeypatch.setattr(approval_wait, 'sleep', backoff)
+    limited = {'error': 'HTTP Error', 'status_code': 429, 'retry_after': '1'}
+    mock_http_client.get.side_effect = [limited, ACTIVE, ACTIVE]
+
+    async def wait():
+        return await work_session_get(**TARGET, session_id=SESSION, wait_since=ago(age))
+
+    async with asyncio.timeout(2), asyncio.TaskGroup() as group:
+        waiting = group.create_task(wait())
+        await backing_off.wait()
+        immediate = await work_session_get(**TARGET, session_id=SESSION)
+        assert immediate['data'] == ACTIVE
+        assert not waiting.done()
+        resume.set()
+    assert waiting.result()['data'] == ACTIVE
+    assert clock.sleeps == [6 if age == 0 else 20]
+
+
+async def test_full_wait_read_budget(clock, mock_http_client, monkeypatch):
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr(
+        approval_wait, '_now', lambda: start + timedelta(seconds=clock.now)
+    )
+    mock_http_client.get.return_value = PENDING
+    for _ in range(24):
+        result = await work_session_get(
+            **TARGET, session_id=SESSION, wait_since=start.isoformat()
+        )
+        if 'next_tool_call' not in result:
+            break
+        args = follow(result, 'work_session_get', session_id=SESSION)
+        assert args['wait_since'] == start.isoformat()
+    assert result['waited_seconds'] == 900
+    assert mock_http_client.get.await_count <= 120
+
+
 async def test_one_shot_and_old_wait(clock, mock_http_client):
     mock_http_client.get.return_value = PENDING
     result = await work_session_get(**TARGET, session_id=SESSION)
@@ -475,13 +530,15 @@ async def test_approval_after_five_minutes(clock, mock_http_client, monkeypatch)
         expires_at='2030-01-02T03:04:05Z',
         description='Inspect logs',
     )
-    for seconds in range(0, 300, 44):
+    while clock.now < 300:
         args = follow(result, 'work_session_get', session_id=SESSION)
         assert args['wait_since'] == start.isoformat()
-        assert result['waited_seconds'] == seconds
+        assert result['waited_seconds'] == clock.now
+        before = clock.now
         result = await work_session_get(**args)
+        assert before < clock.now <= before + 45
     assert result['data'] == ACTIVE
-    assert 300 <= result['waited_seconds'] < 303
+    assert 300 <= result['waited_seconds'] < 310
     assert 'next_tool_call' not in result
     mock_http_client.post.assert_awaited_once()
 
@@ -528,16 +585,16 @@ async def test_last_get_is_cancelled_at_the_original_deadline(
 ):
     async def read(**kwargs):
         if clock.now == 0:
-            clock.now = 40.95
+            clock.now = 29.95 if cutoff else 40.95
             return PENDING
         if cutoff:
-            clock.now = 44
+            clock.now = 40
         await asyncio.Future()
 
     mock_http_client.get.side_effect = read
     async with asyncio.timeout(2):
         result = await work_session_get(
-            **TARGET, session_id=SESSION, wait_since=ago(856 if cutoff else 1)
+            **TARGET, session_id=SESSION, wait_since=ago(860 if cutoff else 1)
         )
     assert result['status'] == 'error'
     assert 'could not verify' in result['message'].lower()
@@ -546,7 +603,7 @@ async def test_last_get_is_cancelled_at_the_original_deadline(
         assert 'stop checking' in result['next_action'].lower()
     else:
         follow(result, 'work_session_get', session_id=SESSION)
-    assert clock.sleeps == [3]
+    assert clock.sleeps == [10 if cutoff else 3]
     assert mock_http_client.get.await_count == 2
 
 
@@ -661,16 +718,18 @@ async def test_timeout_before_region_resolution_repeats_original_read():
     assert result['next_tool_call'] == {'tool': 'work_session_get', 'arguments': args}
 
 
-async def test_resumed_command_offer(clock, mock_http_client):
+@pytest.mark.parametrize(('age', 'interval'), [(0, 3), (120, 10)])
+async def test_resumed_command_offer(clock, mock_http_client, age, interval):
     marked = {**HELD, 'work_session_paused': True, 'work_session_id': SESSION}
     mock_http_client.get.side_effect = [marked, ACTIVE]
     result = await check_command_status(**TARGET, command_id=COMMAND)
     assert result['work_session_status'] == 'active'
     args = follow(result, 'check_command_status', command_id=COMMAND)
+    args['wait_since'] = ago(age)
     mock_http_client.get.side_effect = [marked, ACTIVE]
     again = await check_command_status(**args)
     assert again['next_tool_call']['arguments'] == args
-    assert clock.sleeps == [3]
+    assert clock.sleeps == [interval]
 
 
 @pytest.mark.parametrize('status', ['paused', 'expired'])
