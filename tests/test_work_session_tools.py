@@ -2,6 +2,7 @@
 
 import copy
 from http import HTTPStatus
+from inspect import signature
 
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
@@ -589,6 +590,23 @@ class TestWorkSessionUpdate:
                 'expires_at': '2026-06-06T13:00:00+00:00',
             },
         )
+
+    @pytest.mark.asyncio
+    async def test_update_is_not_annotated_idempotent(self):
+        """Repeating a call whose sudo policy has no id replaces that policy."""
+        tools = {t.name: t for t in await mcp.list_tools()}
+
+        annotations = tools['work_session_update'].annotations
+        assert annotations is not None
+        assert annotations.idempotent_hint is False
+        assert annotations.destructive_hint is False
+        assert annotations.read_only_hint is False
+
+    def test_update_keeps_the_position_of_region(self):
+        parameters = list(signature(work_session_update).parameters)
+
+        assert parameters.index('region') == 7
+        assert parameters.index('sudo_policies') == 8
 
     @pytest.mark.asyncio
     async def test_update_sends_only_provided_fields(

@@ -290,3 +290,53 @@ class TestWorkSessionPreviewUpdate:
                     'sudo_policies': [policy],
                 },
             )
+
+    async def test_the_request_outlasts_the_servers_evaluation(
+        self, patched_http_client, mock_token_for_integration
+    ) -> None:
+        timeouts: list[float] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            timeouts.append(request.extensions['timeout']['read'])
+            return httpx.Response(HTTPStatus.OK, json={'decision': 'allowed'})
+
+        patched_http_client.set_handler(handler)
+
+        await mcp.call_tool(
+            _TOOL,
+            {
+                'session_id': _SESSION_ID,
+                'workspace': 'testworkspace',
+                'execution_plan': _PLAN,
+            },
+        )
+
+        (read_timeout,) = timeouts
+        assert read_timeout > 90
+
+    async def test_a_timed_out_preview_says_nothing_was_applied(
+        self, patched_http_client, mock_token_for_integration
+    ) -> None:
+        sent: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            sent.append(request)
+            raise httpx.ReadTimeout('no answer', request=request)
+
+        patched_http_client.set_handler(handler)
+
+        result = await mcp.call_tool(
+            _TOOL,
+            {
+                'session_id': _SESSION_ID,
+                'workspace': 'testworkspace',
+                'execution_plan': _PLAN,
+            },
+        )
+
+        assert len(sent) == 1
+        body = _structured(result)
+        assert body['status'] == 'error'
+        next_action = str(body['next_action'])
+        assert 'Nothing was applied' in next_action
+        assert 'AI usage' in next_action

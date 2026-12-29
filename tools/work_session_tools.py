@@ -151,6 +151,15 @@ _UPDATE_SCOPES_DESCRIPTION = (
     + _SCOPES_DESCRIPTION
 )
 
+# Alpacon evaluates every step before it answers, for up to 90 seconds.
+_PREVIEW_TIMEOUT = 100.0
+
+_PREVIEW_UNANSWERED_NEXT_ACTION = (
+    'Nothing was applied: a preview never changes the session. Its result is lost, '
+    'so preview again if you still need it; each preview evaluates every step again '
+    "and counts toward the workspace's AI usage again."
+)
+
 _EXECUTION_PLAN_DESCRIPTION = (
     "The plan to preview, in the order its steps run: a step's place in the list "
     'is its order, counted from 0, which evidence_steps name. Each step runs on '
@@ -209,7 +218,12 @@ class ExecutionPlanStepInput(TypedDict):
     shell: NotRequired[
         Annotated[
             str,
-            Field(description='"system" (the default) or "internal"; only with line.'),
+            Field(
+                description=(
+                    '"system", the default and the only shell a plan step may '
+                    'name; only with line.'
+                )
+            ),
         ]
     ]
     file: NotRequired[
@@ -556,7 +570,9 @@ async def work_session_list(
     return attach_hidden_targets_note(attach_admission_states(response), SESSION_PAGE)
 
 
-# IDEMPOTENT_WRITE: repeated PATCH cannot stack approval requests (server WORK_SESSION_MOD_ALREADY_PENDING guard).
+# ADDITIVE, not IDEMPOTENT_WRITE: a repeated PATCH cannot stack approval requests
+# (server WORK_SESSION_MOD_ALREADY_PENDING guard), but one whose sudo_policies hold an
+# entry without an id removes the policy the first call added and asks for a new one.
 @mcp_tool_handler(
     description=(
         'Update a Work Session (partial update). Only provided fields are sent. '
@@ -569,7 +585,7 @@ async def work_session_list(
         'Terminal sessions (completed/rejected/cancelled/expired/revoked) cannot be updated. '
         'Related: work_session_get (check status), work_session_extend (extend expiry only).'
     ),
-    annotations=IDEMPOTENT_WRITE,
+    annotations=ADDITIVE,
     meta={
         'anthropic/searchHint': 'work session update modify scopes servers description'
     },
@@ -586,11 +602,11 @@ async def work_session_update(
     expires_at: Annotated[
         str | None, Field(description=_UPDATE_EXPIRES_DESCRIPTION)
     ] = None,
+    region: str = '',
     sudo_policies: Annotated[
         list[SudoPolicyInput] | None,
         Field(description=_UPDATE_SUDO_POLICIES_DESCRIPTION),
     ] = None,
-    region: str = '',
     **kwargs: str,
 ) -> ToolResponse:
     """Partially update a Work Session."""
@@ -673,7 +689,10 @@ async def work_session_update(
         'advice is not empty, data.next_step is an advisory {"kind": '
         '"amend_purpose", "session_id": ...}: amend the session, such as by adding '
         'the missing patterns through sudo_policies, or the plan, and preview it '
-        'again; it is not a refusal. A plan the '
+        'again; the preview itself is not refused. Clear sudo_gaps before '
+        'submitting: a submission with any gap left is refused with '
+        'work_session_execution_plan_sudo_not_covered, and a gap whose pattern is '
+        'null needs its step rewritten. Any other plan the '
         'submission would refuse is refused here with the same error_code; a 400 '
         "refusal also carries the server's whole body in details, such as the "
         'refused steps, reason_class and next_step. This '
@@ -728,6 +747,7 @@ async def work_session_preview_update(
         endpoint=f'{_API_SESSIONS}{session_id}/modification-preview/',
         token=token,
         data=data,
+        timeout=_PREVIEW_TIMEOUT,
     )
 
     if err := unwrap_http_result(
@@ -741,6 +761,8 @@ async def work_session_preview_update(
         # names the refused steps and why, so it rides along whole.
         if (body := _bad_request_body(result)) is not None:
             err['details'] = body
+        if err.get('outcome_unknown') is True:
+            err['next_action'] = _PREVIEW_UNANSWERED_NEXT_ACTION
         return err
 
     return success_response(
