@@ -17,6 +17,7 @@ from scripts.refresh_openapi_snapshot import body_options, reduce_paths
 from server import TOOLS_PACKAGE, _modules_to_load, mcp
 from tests.conftest import VALID_SERVER_ID, work_session_body
 from tests.contract.openapi import Contract, Mismatch, Request
+from tests.contract.request_items import item_errors
 from utils.http_client import AlpaconHTTPClient
 from utils.ledger_auth import ledger_authorizer
 from utils.types import JsonValue, QueryParams, RequestBody
@@ -318,9 +319,57 @@ KNOWN_MISMATCHES: dict[Mismatch, tuple[set[str], str]] = {
         {'full', 'minimal'},
         'The client still sends this flag for servers that predate cursor paging.',
     ),
+    (
+        'work_session_update',
+        'PATCH',
+        '/api/work-sessions/sessions/{id}/',
+        'body',
+        'sudo_policies',
+    ): (
+        {'full'},
+        (
+            'OpenAPI documents the pending-session update body; only the modification '
+            'body of an approved or active session accepts sudo_policies.'
+        ),
+    ),
+}
+
+PLAN_STEP: dict[str, object] = {
+    'server': VALID_SERVER_ID,
+    'username': 'deploy',
+    'line': 'systemctl status nginx',
+    'proposed_class': 'read',
+}
+PLAN_FILE: dict[str, object] = {
+    'interpreter': '/bin/sh',
+    'path': '/tmp/sample.sh',
+    'content': 'true',
+    'args': ['sample'],
 }
 
 VALUES: dict[str, object] = {
+    'execution_plan': [
+        PLAN_STEP
+        | {'groupname': 'deploy', 'shell': 'system', 'expected_result': 'nginx is up'},
+        {
+            'server': VALID_SERVER_ID,
+            'username': 'deploy',
+            'file': PLAN_FILE,
+            'proposed_class': 'write',
+            'evidence_steps': [0],
+        },
+    ],
+    'sudo_policies': [
+        {
+            'id': VALID_SERVER_ID,
+            'commands': ['systemctl status nginx'],
+            'session_authorized': False,
+            'reason': 'contract sample',
+            'valid_until': '2026-09-02T00:00:00Z',
+            'users': [VALID_SERVER_ID],
+        },
+        {'commands': ['systemctl restart nginx']},
+    ],
     'action_type': 'checked',
     'agent_rollout_policy': {'mode': 'latest'},
     'allowed_groups': [VALID_SERVER_ID],
@@ -403,8 +452,9 @@ TOOL_VALUES: dict[str, dict[str, object]] = {
     'update_file_acl': {'action': 'upload'},
     'update_server_acl': {'service_token_id': None},
     'work_session_create': {'scopes': ['command']},
+    'work_session_preview_update': {'scopes': ['command', 'sudo']},
     'work_session_timeline': {'include_records': None},
-    'work_session_update': {'scopes': ['command']},
+    'work_session_update': {'scopes': ['command', 'sudo']},
 }
 EXTRA_VARIANTS: dict[str, list[dict[str, object]]] = {
     'bulk_server_acl': [
@@ -707,6 +757,10 @@ async def test_registered_tools_conform_to_the_tenant_request_contract(
             if tenant_requests:
                 covered.add(tool.name)
             for request in tenant_requests:
+                execution_errors.extend(
+                    f'{tool.name} [{variant}]: {error}'
+                    for error in item_errors(request.json_data)
+                )
                 mismatches.update(
                     (mismatch, variant)
                     for mismatch in contract.compare(tool.name, request)
@@ -730,6 +784,27 @@ async def test_registered_tools_conform_to_the_tenant_request_contract(
         ),
     ]
     assert not failures, '\n'.join(['', *failures, FAILURE_HINT])
+
+
+@pytest.mark.asyncio
+async def test_samples_with_sudo_policies_carry_the_sudo_scope():
+    for module in sorted(_modules_to_load(None, remote_mode=True)):
+        importlib.import_module(f'{TOOLS_PACKAGE}.{module}')
+    samples = [
+        (tool.name, variant, arguments)
+        for tool in await mcp.list_tools()
+        for variant, arguments in argument_variants(
+            tool.name, tool.input_schema, 'sample.txt'
+        )
+        if arguments.get('sudo_policies')
+    ]
+
+    assert {name for name, _, _ in samples} == {
+        'work_session_preview_update',
+        'work_session_update',
+    }
+    for name, variant, arguments in samples:
+        assert 'sudo' in arguments['scopes'], f'{name} [{variant}]'
 
 
 def test_mismatch_in_an_unlisted_variant_fails_even_when_another_variant_is_allowlisted():
@@ -906,3 +981,27 @@ def test_refresh_keeps_the_snapshot_when_the_server_schema_is_empty(
     assert exit_info.value.code == 2
     assert 'none of the snapshot operations' in capsys.readouterr().err
     assert snapshot.read_text(encoding='utf-8') == original
+
+
+@pytest.mark.parametrize(
+    ('field', 'entry', 'refused'),
+    [
+        (
+            'execution_plan',
+            PLAN_STEP | {'file': PLAN_FILE},
+            'a step runs either a line or a file',
+        ),
+        (
+            'execution_plan',
+            PLAN_STEP | {'proposed_class': 'sample'},
+            'execution_plan.0.proposed_class',
+        ),
+        (
+            'sudo_policies',
+            {'commands': ['true'], 'users': ['sample']},
+            'sudo_policies.0.users.0',
+        ),
+    ],
+)
+def test_an_entry_alpacon_would_refuse_is_reported(field, entry, refused):
+    assert any(refused in error for error in item_errors({field: [entry]}))

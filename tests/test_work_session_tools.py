@@ -2,8 +2,10 @@
 
 import copy
 from http import HTTPStatus
+from inspect import signature
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult
 
 from server import mcp
@@ -34,6 +36,7 @@ SERVER_ID = '550e8400-e29b-41d4-a716-446655440001'
 SESSION_ID = '550e8400-e29b-41d4-a716-446655440020'
 WEBSH_SESSION_ID = '550e8400-e29b-41d4-a716-446655440030'
 UNKNOWN_SESSION_ID = '550e8400-e29b-41d4-a716-446655440099'
+SUDO_POLICY_ID = '550e8400-e29b-41d4-a716-446655440040'
 
 
 class TestWorkSessionCreate:
@@ -589,6 +592,23 @@ class TestWorkSessionUpdate:
         )
 
     @pytest.mark.asyncio
+    async def test_update_is_not_annotated_idempotent(self):
+        """Repeating a call whose sudo policy has no id replaces that policy."""
+        tools = {t.name: t for t in await mcp.list_tools()}
+
+        annotations = tools['work_session_update'].annotations
+        assert annotations is not None
+        assert annotations.idempotent_hint is False
+        assert annotations.destructive_hint is True
+        assert annotations.read_only_hint is False
+
+    def test_update_keeps_the_position_of_region(self):
+        parameters = list(signature(work_session_update).parameters)
+
+        assert parameters.index('region') == 7
+        assert parameters.index('sudo_policies') == 8
+
+    @pytest.mark.asyncio
     async def test_update_sends_only_provided_fields(
         self, mock_http_client, mock_token_manager
     ):
@@ -685,6 +705,30 @@ class TestWorkSessionUpdate:
         assert result['data']['pending_modification_request']['id'] == 'mod-req-uuid-1'
 
     @pytest.mark.asyncio
+    async def test_update_queued_modification_never_says_to_retry(
+        self, mock_http_client, mock_token_manager
+    ):
+        """Sending an approved id-less sudo policy again replaces it with a new one."""
+        mock_http_client.patch.return_value = {
+            'id': SESSION_ID,
+            'status': 'active',
+            'pending_modification_request': {'id': 'mod-req-uuid-1'},
+        }
+
+        result = await work_session_update(
+            session_id=SESSION_ID,
+            workspace='testworkspace',
+            sudo_policies=[{'commands': ['systemctl restart nginx']}],
+            region='ap1',
+        )
+
+        next_action = result['next_action']
+        assert 'retry' not in next_action
+        assert 'Do not send the update again' in next_action
+        assert 'work_session_get' in next_action
+        assert 'pending_modification_request' in next_action
+
+    @pytest.mark.asyncio
     async def test_update_propagates_api_error(
         self, mock_http_client, mock_token_manager
     ):
@@ -704,6 +748,118 @@ class TestWorkSessionUpdate:
 
         assert result['status'] == 'error'
         assert 'not modifiable' in result['message']
+
+    @pytest.mark.asyncio
+    async def test_update_sends_sudo_policies_as_given(
+        self, mock_http_client, mock_token_manager
+    ):
+        # Through the SDK, as a client calls it: a kept policy restates its
+        # fields, a new one carries commands alone, and no key is added to either.
+        policies = [
+            {
+                'id': SUDO_POLICY_ID,
+                'commands': ['systemctl status nginx'],
+                'session_authorized': True,
+                'reason': 'Read the service state',
+            },
+            {'commands': ['systemctl restart nginx']},
+        ]
+        mock_http_client.patch.return_value = {'id': SESSION_ID}
+
+        await mcp.call_tool(
+            'work_session_update',
+            {
+                'session_id': SESSION_ID,
+                'workspace': 'testworkspace',
+                'region': 'ap1',
+                'sudo_policies': policies,
+            },
+        )
+
+        mock_http_client.patch.assert_awaited_once_with(
+            region='ap1',
+            workspace='testworkspace',
+            endpoint=f'/api/work-sessions/sessions/{SESSION_ID}/',
+            token='test-token',
+            data={'sudo_policies': policies},
+        )
+
+    @pytest.mark.asyncio
+    async def test_update_sends_an_empty_sudo_policies_list(
+        self, mock_http_client, mock_token_manager
+    ):
+        """An empty list is a value, sent so the server removes every policy."""
+        mock_http_client.patch.return_value = {'id': SESSION_ID}
+
+        await work_session_update(
+            session_id=SESSION_ID,
+            workspace='testworkspace',
+            sudo_policies=[],
+            region='ap1',
+        )
+
+        assert mock_http_client.patch.await_args.kwargs['data'] == {'sudo_policies': []}
+
+    @pytest.mark.asyncio
+    async def test_update_omits_sudo_policies_when_not_given(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.patch.return_value = {'id': SESSION_ID}
+
+        await mcp.call_tool(
+            'work_session_update',
+            {
+                'session_id': SESSION_ID,
+                'workspace': 'testworkspace',
+                'region': 'ap1',
+                'scopes': ['command', 'sudo'],
+            },
+        )
+
+        assert mock_http_client.patch.await_args.kwargs['data'] == {
+            'scopes': ['command', 'sudo']
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('policy', 'field'),
+        [
+            pytest.param({'id': SUDO_POLICY_ID}, 'commands', id='no-commands'),
+            pytest.param(
+                {'commands': 'systemctl restart nginx'}, 'commands', id='bare-string'
+            ),
+            pytest.param(
+                {'commands': ['uptime'], 'session_authorized': 'yes'},
+                'session_authorized',
+                id='lax-bool',
+            ),
+        ],
+    )
+    async def test_a_malformed_sudo_policy_is_refused_before_any_request(
+        self, mock_http_client, mock_token_manager, policy, field
+    ):
+        with pytest.raises(ToolError, match=rf'sudo_policies\.0\.{field}'):
+            await mcp.call_tool(
+                'work_session_update',
+                {
+                    'session_id': SESSION_ID,
+                    'workspace': 'testworkspace',
+                    'region': 'ap1',
+                    'sudo_policies': [policy],
+                },
+            )
+
+        mock_http_client.patch.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_update_sudo_policies_field_states_replacement_and_pending(self):
+        tools = {t.name: t for t in await mcp.list_tools()}
+
+        field = tools['work_session_update'].input_schema['properties']['sudo_policies']
+
+        assert 'the list replaces' in field['description']
+        assert 'an empty list removes them all' in field['description']
+        assert 'A pending session ignores sudo_policies.' in field['description']
 
 
 class TestWorkSessionExtend:
