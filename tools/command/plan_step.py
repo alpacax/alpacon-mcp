@@ -41,6 +41,10 @@ _PLAN_STEP_ENDED_NEXT_ACTION = (
     'The previous step did not run, so this one cannot follow it. Tell the '
     'user, and do not send this command again unless the user asks.'
 )
+_PLAN_STEP_SESSION_ENDED_NEXT_ACTION = (
+    'The Work Session has ended. Stop polling and tell the user; do not send this '
+    'command again in this session.'
+)
 #: A previous step parked for an answer: what it waits for, and the next move.
 _PLAN_STEP_PARKED = {
     'awaiting_purpose': (
@@ -228,11 +232,15 @@ def _paused_state(
     )
     session, status = pause['work_session_status'], row.get('status')
     ended = session in WORK_SESSION_ENDED_STATUSES
-    paused = pause.get('message') or (
-        f'The Work Session is {session}.'
-        if ended or session == 'paused'
-        else 'That command records a Work Session pause.'
-    )
+    paused = str(
+        pause.get('message')
+        or (
+            f'The Work Session is {session}.'
+            if ended or session == 'paused'
+            else 'That command records a Work Session pause.'
+        )
+        # Here that would read as the state of the command that was not created.
+    ).removeprefix(f'Command status is {status}. ')
     settled = row.get('handled_at') is not None or status in _COMMAND_REFUSED
     # None for a cancelled command, or a session neither paused nor ended.
     guidance = pause.get('next_action')
@@ -240,4 +248,6 @@ def _paused_state(
         paused = f'{state} {paused}'
     if guidance is None:
         return paused, next_action
-    return paused, guidance if ended else f'{guidance} {next_action}'
+    if ended:
+        return paused, _PLAN_STEP_SESSION_ENDED_NEXT_ACTION
+    return paused, f'{guidance} {next_action}'

@@ -1685,6 +1685,38 @@ class TestPlanStepWait:
         assert 'work_session_status' not in body
         assert fake_clock.sleeps == [1]
 
+    @pytest.mark.parametrize(
+        ('session', 'again'),
+        [
+            ('paused', 'send this command again only if'),
+            ('expired', 'do not send this command again in this session'),
+        ],
+    )
+    async def test_a_stopped_session_speaks_of_the_command_that_was_not_created(
+        self,
+        session: str,
+        again: str,
+        patched_http_client,
+        mock_token_for_integration,
+        fake_clock,
+    ) -> None:
+        running = {
+            **_RUNNING,
+            'work_session': {'id': _REFUSAL_SERVER_ID, 'status': session},
+        }
+        patched_http_client.set_handler(
+            _plan_step_server([httpx.Response(200, json=running)], [])
+        )
+
+        body = _held(
+            await mcp.call_tool('execute_command', _COMMAND_ARGUMENTS),
+            reads_again=False,
+        )
+
+        assert f'The Work Session is {session}.' in str(body['message'])
+        assert 'Command status is' not in str(body['message'])
+        assert again in str(body['next_action'])
+
     async def test_a_session_neither_paused_nor_ended_keeps_the_commands_state(
         self, patched_http_client, mock_token_for_integration, fake_clock
     ) -> None:
