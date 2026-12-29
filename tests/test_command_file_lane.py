@@ -238,6 +238,7 @@ class TestHeldCommandSuggestsTheFileLane:
         assert result['status'] == 'pending_approval'
         assert result['script_body_suggestion'] == {'signal': 'embedded_script'}
         assert 'write_file=true' in result['message']
+        assert 'the whole program in one host script' in result['message']
         assert "kubectl exec -i POD -- python - <<'PY'" in result['message']
         # The generic read_from_server hint gives way to the specific one.
         assert 'read_from_server=true' not in result['message']
@@ -518,6 +519,34 @@ class TestHeldCommandSuggestsTheFileLane:
         assert result['status'] == 'pending_approval'
         assert result['script_body_suggestion'] == {'signal': 'embedded_script'}
         assert 'write_file=true' in result['message']
+        assert 'known here' not in result['message']
+        assert 'the webftp scope' in result['message']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('nested', [False, True])
+    async def test_the_script_body_hint_names_where_the_held_command_runs(
+        self, mock_http_client, mock_token_manager, nested
+    ):
+        session_id = '550e8400-e29b-41d4-a716-446655440009'
+        row = {
+            'id': 'cmd-910',
+            'status': 'awaiting_approval',
+            'handled_at': None,
+            'server': {'id': VALID_SERVER_ID} if nested else VALID_SERVER_ID,
+            'username': 'deploy',
+            'groupname': 'ops',
+            'work_session': {'id': session_id} if nested else session_id,
+            'script_body_suggestion': {'signal': 'embedded_script'},
+        }
+        with patch('tools.command.results._get_command_result', return_value=row):
+            result = await check_command_status(
+                command_id='cmd-910', workspace='testworkspace', region='ap1'
+            )
+
+        assert (
+            f'(known here: server_id={VALID_SERVER_ID}, username=deploy, groupname=ops, '
+            f'work_session_id={session_id})'
+        ) in result['message']
 
 
 _OTHER_SERVER_ID = '550e8400-e29b-41d4-a716-446655440002'

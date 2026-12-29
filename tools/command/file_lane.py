@@ -375,6 +375,15 @@ def _attach_file_execution_suggestion(
         and not _stdin_was_fed(result, stdin_fed)
     ):
         response['message'] += _SCRIPT_BODY_HINT
+        coordinates = _rerun_coordinates(result)
+        if server_id:
+            coordinates = {'server_id': server_id, **coordinates}
+        where = ', '.join(f'{key}={value}' for key, value in coordinates.items())
+        response['message'] += (
+            " Keep the held command's server, account, group and Work Session"
+            f'{f" (known here: {where})" if where else ""}. Writing the file needs '
+            'the webftp scope on that session as well as command.'
+        )
         response['script_body_suggestion'] = {'signal': signal}
         return
     if shell_lane or well_formed:

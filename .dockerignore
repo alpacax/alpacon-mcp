@@ -18,3 +18,4 @@ logs
 config/token.json
 .env
 .mcp.json
+plugins
