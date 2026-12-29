@@ -79,7 +79,7 @@ async def test_create_matches_cli_inline_policy(
     assert result['status'] == 'pending_approval'
     for command in commands:
         assert command in result['next_action']
-    assert 'did not record' not in result['next_action']
+    assert 'Could not confirm' not in result['next_action']
 
 
 async def test_create_without_commands_keeps_body(mock_http_client, mock_token_manager):
@@ -100,8 +100,8 @@ async def test_create_unrecorded_commands(mock_http_client, mock_token_manager):
     assert data['sudo_policies'] == [
         {'commands': [COMMAND], 'session_authorized': True, 'allow_bypass_mfa': True}
     ]
-    assert 'did not record' in result['next_action']
-    assert 'may each need approval' in result['next_action']
+    assert 'Could not confirm' in result['next_action']
+    assert 'Each command may need approval when it runs.' in result['next_action']
 
 
 @pytest.mark.parametrize(
@@ -238,7 +238,7 @@ async def test_update_checks_live_commands(
         'sudo_policies': [OLD, POLICY] if recorded else [OLD],
     }
     result = await work_session_update(**UPDATE)
-    assert ('did not record' in result.get('next_action', '')) is not recorded
+    assert ('Could not confirm' in result.get('next_action', '')) is not recorded
 
 
 @pytest.mark.parametrize(
@@ -449,7 +449,7 @@ async def test_create_trims_commands(mock_http_client, mock_token_manager):
     result = await work_session_create(
         **TARGET, **CREATE, sudo_commands=[f' {COMMAND} ', f'{LOGS} ']
     )
-    assert 'did not record' not in result['next_action']
+    assert 'Could not confirm' not in result['next_action']
     assert (
         mock_http_client.post.call_args.kwargs['data']['sudo_policies'][0]['commands']
         == commands
@@ -526,7 +526,7 @@ async def test_live_policy_requires_session_authorization(
     result = await work_session_update(
         **TARGET, session_id=SESSION, sudo_commands=[LOGS]
     )
-    assert 'did not record' in result['next_action']
+    assert 'Could not confirm' in result['next_action']
     assert LOGS in result['next_action']
 
 
@@ -594,7 +594,7 @@ async def test_update_transport(monkeypatch, mock_token_manager, case):
         assert 'reject this request' in result['next_action']
         assert added in result['next_action']
     else:
-        assert 'did not record' not in result['next_action']
+        assert 'Could not confirm' not in result['next_action']
         assert COMMAND in result['next_action']
 
 
@@ -610,3 +610,56 @@ async def test_update_rejects_adding_and_replacing_together(
     assert 'sudo_policies' in result['message']
     mock_http_client.get.assert_not_called()
     mock_http_client.patch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    'policy',
+    [
+        {**OLD, 'commands': [LOGS, 'tail /var/log/messages']},
+        {**OLD, 'session_authorized': True, 'allow_bypass_mfa': True},
+    ],
+)
+async def test_update_policy_review_message(
+    mock_http_client, mock_token_manager, policy
+):
+    mock_http_client.get.return_value = ACTIVE
+    mock_http_client.patch.return_value = {**QUEUED, 'sudo_policies': [policy]}
+    result = await work_session_update(**UPDATE)
+    assert 'reject this request' in result['message']
+    assert 'needs approval' not in result['next_action']
+    assert all(command in result['next_action'] for command in policy['commands'])
+
+
+async def test_update_command_summary(mock_http_client, mock_token_manager):
+    mock_http_client.get.return_value = ACTIVE
+    mock_http_client.patch.return_value = QUEUED
+    result = await work_session_update(
+        **TARGET, session_id=SESSION, sudo_commands=[LOGS]
+    )
+    action = result['next_action']
+    assert 'Sudo commands awaiting approval' not in action
+    assert f'Could not confirm that the session\'s approval covers ["{LOGS}"]' in action
+    assert 'Each command may need approval when it runs.' in action
+
+
+@pytest.mark.parametrize(
+    ('fields', 'channel'),
+    [
+        ({'sudo_commands': [COMMAND]}, 'web console'),
+        (
+            {'sudo_policies': [{'commands': [COMMAND], 'session_authorized': True}]},
+            'web console',
+        ),
+        ({'sudo_policies': []}, 'web console'),
+        ({'scopes': ['command', 'sudo']}, 'web console or Slack'),
+    ],
+)
+async def test_update_approval_channel(
+    mock_http_client, mock_token_manager, fields, channel
+):
+    mock_http_client.get.return_value = ACTIVE
+    mock_http_client.patch.return_value = QUEUED
+    result = await work_session_update(**TARGET, session_id=SESSION, **fields)
+    for key in ('message', 'next_action'):
+        assert channel in result[key]
+        assert ('Slack' in result[key]) == ('Slack' in channel)

@@ -229,15 +229,13 @@ def _unexpected_changes(live: list[Policy], pending: list[Policy]) -> list[str]:
             affected.extend(current or ['all commands'])
             continue
         proposed = _commands(replacement)
+        authorized = _authorized(policy)
         if (
-            not proposed
-            or not set(proposed).issubset(current)
-            or (
-                _authorized(policy) is not True
-                and _authorized(replacement) is not False
-            )
+            set(current) != set(proposed)
+            or authorized is None
+            or _authorized(replacement) is not authorized
         ):
-            affected.extend(current)
+            affected.extend(current or ['all commands'])
             affected.extend(proposed or ['all commands'])
     return list(dict.fromkeys(affected))
 
@@ -267,13 +265,15 @@ def check_result(
             f'{response["message"]} It would remove or widen existing sudo permissions for {json.dumps(affected)}.'
         )
 
-    recorded = {c for p in live if _authorized(p) is not False for c in _commands(p)}
-    recorded.update(c for p in proposed for c in _commands(p))
+    recorded = {
+        c for p in live + proposed if _authorized(p) is True for c in _commands(p)
+    }
     missing = [c for c in commands if c not in recorded]
     waiting = [c for c in commands if c in recorded]
     if missing:
         actions.append(
-            f'The server did not record {json.dumps(missing)}. These sudo commands may each need approval.'
+            f"Could not confirm that the session's approval covers {json.dumps(missing)}. "
+            'Each command may need approval when it runs.'
         )
     broad = [
         c

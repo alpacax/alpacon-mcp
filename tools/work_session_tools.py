@@ -738,6 +738,15 @@ async def work_session_update(
             region=region,
             workspace=workspace,
         )
+        if 'sudo_policies' in data:
+            queued['message'] = (
+                'This change needs approval from a person in the web console.'
+            )
+            queued['next_action'] = (
+                'Ask a person to review the change in the web console. '
+                'Poll work_session_get until pending_modification_request clears, '
+                'then check whether the change was applied. Do not send the update again.'
+            )
         if (state := admission_state(result)) is not None:
             queued['admission_state'] = state
         return (
