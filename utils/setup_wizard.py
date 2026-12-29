@@ -63,6 +63,15 @@ def _load_config_to_update(config_path: Path) -> dict[str, dict[str, JsonValue]]
         sys.exit(1)
 
 
+def _save_token(config_path: Path, region: str, workspace: str, token: str) -> None:
+    """Store the token in the file as it is now: it may have changed, or become
+    unusable, while the prompts were open. Exits as _load_config_to_update does."""
+    config = _load_config_to_update(config_path)
+    workspaces = config.setdefault(region, {})
+    workspaces[workspace] = entry_with_token(workspaces.get(workspace), token)
+    save_config(config, config_path)
+
+
 def _load_config_to_list(config_path: Path) -> dict[str, dict[str, JsonValue]]:
     """Load a token.json for display; an unusable one is reported and reads as empty."""
     try:
@@ -136,8 +145,8 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
         config_path = get_global_config_path()
         print(f'📁 Using global config: {config_path}')
 
-    # Load existing config
-    config = _load_config_to_update(config_path)
+    # Stop on an unusable file before asking for anything
+    _load_config_to_update(config_path)
 
     # Get region
     print('\n' + '-' * 60)
@@ -157,14 +166,9 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
         print('❌ Error: API token is required')
         sys.exit(1)
 
-    # Update config
-    if region not in config:
-        config[region] = {}
-    config[region][workspace] = entry_with_token(config[region].get(workspace), token)
-
     # Save config
     try:
-        save_config(config, config_path)
+        _save_token(config_path, region, workspace, token)
         print('\n✅ Configuration saved!')
         print(f'   📁 Location: {config_path}')
     except Exception as e:
@@ -234,7 +238,7 @@ def add_workspace() -> None:
     force_local = choice == '2'
     config_path = get_local_config_path() if force_local else get_global_config_path()
 
-    # Load and update config
+    # Load existing config
     config = _load_config_to_update(config_path)
 
     region = input('\nEnter region (default: ap1): ').strip() or 'ap1'
@@ -262,13 +266,8 @@ def add_workspace() -> None:
         print('❌ Error: API token is required')
         return
 
-    # Update and save
-    if region not in config:
-        config[region] = {}
-    config[region][workspace] = entry_with_token(config[region].get(workspace), token)
-
     try:
-        save_config(config, config_path)
+        _save_token(config_path, region, workspace, token)
         print(f"\n✅ Workspace '{workspace}' added!")
         print(f'   📁 Location: {config_path}')
 

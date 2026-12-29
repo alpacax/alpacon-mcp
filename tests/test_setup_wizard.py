@@ -116,10 +116,10 @@ WRITERS = [
 ]
 
 
-def _run(command, answers):
+def _run(command, answers, getpass=lambda prompt: 'new'):
     with (
         patch('builtins.input', side_effect=answers),
-        patch('utils.setup_wizard.getpass', return_value='new'),
+        patch('utils.setup_wizard.getpass', getpass),
         patch('utils.setup_wizard.test_connection', return_value=True),
     ):
         command()
@@ -151,6 +151,37 @@ class TestUnusableTokenFile:
         assert cause in output
         assert str(home_token_file) in output
         assert 'run the command again' in output
+
+    @pytest.mark.parametrize(('command', 'answers'), WRITERS)
+    def test_a_file_broken_during_the_prompts_is_left_unchanged(
+        self, home_token_file, command, answers
+    ):
+        home_token_file.write_text('{"ap1": {"production": "old"}}')
+
+        def edit_then_answer(prompt):
+            home_token_file.write_text('{oops')
+            return 'new'
+
+        with pytest.raises(SystemExit) as exited:
+            _run(command, answers, getpass=edit_then_answer)
+
+        assert exited.value.code == 1
+        assert home_token_file.read_text() == '{oops'
+
+    @pytest.mark.parametrize(('command', 'answers'), WRITERS)
+    def test_a_token_added_during_the_prompts_is_kept(
+        self, home_token_file, command, answers
+    ):
+        home_token_file.write_text('{"ap1": {"production": "old"}}')
+
+        def edit_then_answer(prompt):
+            home_token_file.write_text('{"ap1": {"production": "old", "dr": "d"}}')
+            return 'new'
+
+        _run(command, answers, getpass=edit_then_answer)
+
+        saved = json.loads(home_token_file.read_text())
+        assert saved == {'ap1': {'production': 'new', 'dr': 'd'}}
 
     def test_list_names_the_cause_and_still_lists_the_other_file(
         self, home_token_file, tmp_path, capsys
