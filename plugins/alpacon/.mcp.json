@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "alpacon": {
-      "type": "http",
-      "url": "https://mcp.alpacon.io/mcp"
-    }
-  }
-}

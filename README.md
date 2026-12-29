@@ -172,34 +172,6 @@ On first use, Claude Code opens your browser to sign in. Verify with `claude mcp
 
 > **Tip**: Any MCP client that supports remote/streamable-http servers can connect—just give it the URL `https://mcp.alpacon.io/mcp`. Clients that only support local (stdio) servers should use the `mcp-remote` bridge shown above for Claude Desktop.
 
-### Agent plugin
-
-Claude Code, Codex, Copilot CLI, and Cursor can install the hosted server as a plugin instead of a bare URL. Besides the connection, the plugin carries the rules for using the tools, which a bare URL cannot:
-
-- `.mcp.json`: names `https://mcp.alpacon.io/mcp` over HTTP. The server stays hosted; nothing runs on your machine, and the first tool call opens the browser sign-in.
-- `using-alpacon` skill: teaches the agent that `server_id` is a UUID from `list_servers`, that commands run inside a Work Session, that a `pending_approval` result waits for a person, or for the server to rate a new session's risk (and that a held command runs on its own once approved), and that a write with `outcome_unknown: true` is checked before it is retried. Reference files it loads on demand hold the details.
-- Vulnerability skills: `vuln-diagnose` reads the installed version on each server and reports it `affected`, `not_affected`, or `unknown`; `vuln-remediate` runs one reviewed recipe with `execute_file`, one server at a time, and stops at the first run that does not reach the fixed version; `vuln-verify` checks the fixed version is installed and lists services and kernels still running old code. `vuln-patch` chains the three; a request that names no CVE takes its pending security updates path on Debian and Ubuntu, which lists the security updates a server has pending, kept-back kernel updates and held packages included, and applies only the ones the person chooses. `vuln-mitigate` is for servers that cannot be patched yet: it writes one config-tested PHP-FPM drop-in from the vendor advisory, one server at a time, and lists the services that must reload for it to apply; the vulnerability stays present. None of them runs a restart or reboot itself; a package's own upgrade script may still restart its service.
-- Exposure skill: `exposure-check` reads, as an ordinary account, the TCP listeners bound beyond loopback, the Docker daemon's TCP hosts and socket mode, and the endpoints the person lists, and reports each server `exposed`, `not_exposed`, or `unknown`; presets cover the Docker API and MinIO. A factory default login runs only after its own agreement, because the attempt lands in the service's access log; its credential goes in the command's `env`, never in the command text. It changes no configuration, though a WebSocket probe the service accepts can start a session there, and a socket bound to every interface is reported as what the host listens on, not as proof of internet reachability.
-- Compromise log skill: `compromise-log-check` searches the log files on each server, rotated and compressed copies included, for the request pattern a vendor advisory, or another source the person names, publishes, as an ordinary account, and reports each server `matched`, `not_matched`, or `unknown`. A log it cannot read, or one that does not reach back to the start date, is `unknown`, never `not_matched`. What comes back is each file's status, change time and counts, what precedes the request on its first and last request lines, and the first matching lines, cut off after the status and without query strings; a match is the advisory's pattern, not proof of compromise. The search runs with `execute_file`, which leaves one script in the account's directory on each server.
-- A `PreToolUse` hook on Bash: refuses a command that runs the `alpacon` CLI, so Claude stays on the MCP tools when a call fails. It needs `python3` on the `PATH`.
-
-```bash
-/plugin marketplace add alpacax/alpacon-mcp
-/plugin install alpacon@alpacon-mcp
-```
-
-To try a local checkout for one session, run `claude --plugin-dir plugins/alpacon`.
-
-#### Codex, Copilot CLI, and Cursor
-
-The same plugin directory installs in three other agents. Each one loads the skill and the server, and asks for the browser sign-in on the first tool call:
-
-- Codex: reads the Claude manifest. Run `codex plugin marketplace add alpacax/alpacon-mcp` and `codex plugin add alpacon@alpacon-mcp`. Codex runs a plugin's hook only after you trust it in `/hooks`. An MCP server you already named `alpacon` in `config.toml` takes the plugin's place, so remove or rename it first.
-- Copilot CLI: reads the Claude manifest. Run `copilot plugin marketplace add alpacax/alpacon-mcp` and `copilot plugin install alpacon@alpacon-mcp`. The hook refuses the command, but the agent sees only that the hook exited with code 2, not the reason.
-- Cursor: reads `.cursor-plugin/plugin.json`, which points at the same `.mcp.json` and runs the same hook script on `beforeShellExecution`. Run `cursor-agent --plugin-dir plugins/alpacon` from a checkout, or copy the directory to `~/.cursor/plugins/local/alpacon` for the desktop app.
-
-Do not add a root `plugin.json` (the Agent Plugins manifest) to the plugin: Codex then reads that manifest instead and stops running the hook.
-
 ### Hosted vs. local—which should I use?
 
 | | Hosted (remote MCP) | Local (`uvx alpacon-mcp`) |
@@ -663,7 +635,7 @@ We welcome contributions! Please see our [Contributing Guide](CONTRIBUTING.md) f
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
 
-The Alpacon name and logo, including `plugins/alpacon/assets/icon.svg`, are trademarks of AlpacaX and are not covered by the MIT License.
+The Alpacon name and logo are trademarks of AlpacaX and are not covered by the MIT License.
 
 ---
 

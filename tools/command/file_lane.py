@@ -89,11 +89,13 @@ _SCRIPT_BODY_HINT = (
     ' This command line carries a script body. To have the script reviewed by '
     'its content, move the body into a file and send it with execute_file and '
     'write_file=true; for code that runs inside a container or pod, put the '
-    'container command and the whole program in one host script (see '
-    '"Multi-step work inside a container" in the using-alpacon skill). An '
-    'approver can then mark that file standing so an unchanged re-run needs no '
-    'human. This held command stays queued and runs if approved: do not '
-    'resubmit it; tell the user, who can cancel it in the Alpacon console '
+    'container command and the whole program in one host script, feeding the '
+    'program to the interpreter in a quoted heredoc (such as kubectl exec -i '
+    "POD -- python - <<'PY'); a file copied into the container and run by its "
+    'path hides its code from the reviewer. An approver can then mark that '
+    'file standing so an unchanged re-run needs no human. This held command '
+    'stays queued and runs if approved: do not resubmit it; tell the user, '
+    'who can cancel it in the Alpacon console '
     '(Commands) before you send the script. No MCP tool cancels it.'
 )
 

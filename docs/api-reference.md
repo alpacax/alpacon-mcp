@@ -559,7 +559,8 @@ itself), the server may report it in `script_body_suggestion`, and the response
 then carries `script_body_suggestion: {"signal": "embedded_script"}` in place of the
 `read_from_server` hint. Its `message` says to move the body into a file and send it with
 `execute_file` and `write_file: true`, and, for code that runs inside a container or pod, to put the
-container command and the whole program in one host script. Nothing is rewritten or resubmitted:
+container command and the whole program in one host script, with the program in a quoted heredoc
+rather than copied into the container and run by its path. Nothing is rewritten or resubmitted:
 the held command stays queued, so the agent tells the user, who can cancel it first. The server
 sends this only when the file lane would take the script and names no script path; when
 `execute_file_suggestion` applies, that more specific form wins. A run fed `data` gets neither. The
@@ -1635,7 +1636,7 @@ The process also remembers the current pause identity for up to 256 sessions, sc
 
 An unverified `work_session_paused: true` trigger is announced once by command id as a past pause event, with a request to check its current state. The process remembers up to 256 triggering commands as well as 256 pause episodes; learning a remembered trigger's pause timestamp later does not alert again. A historical pause denial code alone does not produce an alert while current state is unknown.
 
-The streamable-http server never raises desktop notifications. The hosted server, including access through `mcp-remote` or the `alpacon` plugin, never raises a notification: the notifier runs on the host the MCP server runs on. A stdio server in a container or launched over SSH attempts delivery on that host, not on the user's desktop.
+The streamable-http server never raises desktop notifications. The hosted server, including access through `mcp-remote`, never raises a notification: the notifier runs on the host the MCP server runs on. A stdio server in a container or launched over SSH attempts delivery on that host, not on the user's desktop.
 
 For every emitted local event under the rate limit, the operating system's notification tool is attempted, including in CI, SSH shells, and sessions without a desktop. Delivery is skipped for OS-reported Windows session 0, Linux without `notify-send` in `/usr/bin` or `/bin`, and unsupported platforms. There is no new dependency or opt-out setting. Delivery runs in the background with a two-second timeout and fails silently when the desktop cannot show it, with a debug log only. Windows PowerShell is located using the system directory reported by the OS. Tool results and stdout/stderr are unchanged; MCP writes no banner.
 

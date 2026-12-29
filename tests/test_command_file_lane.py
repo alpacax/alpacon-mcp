@@ -238,7 +238,7 @@ class TestHeldCommandSuggestsTheFileLane:
         assert result['status'] == 'pending_approval'
         assert result['script_body_suggestion'] == {'signal': 'embedded_script'}
         assert 'write_file=true' in result['message']
-        assert 'Multi-step work inside a container' in result['message']
+        assert "kubectl exec -i POD -- python - <<'PY'" in result['message']
         # The generic read_from_server hint gives way to the specific one.
         assert 'read_from_server=true' not in result['message']
         assert 'execute_file_suggestion' not in result

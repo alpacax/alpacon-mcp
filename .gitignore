@@ -63,7 +63,6 @@ node_modules/
 # MCP configuration with real API keys
 .mcp.json
 mcp.json
-!plugins/alpacon/.mcp.json
 
 # Editor directories and files
 *.suo
@@ -81,6 +80,3 @@ mcp.json
 package-lock.json
 package.json
 test_result.md
-
-# claude plugin eval cases
-plugins/alpacon/evals/
