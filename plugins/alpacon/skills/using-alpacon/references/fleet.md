@@ -15,6 +15,6 @@ It submits one command to several servers and returns without waiting for any of
 
 - `execute_command` waits up to `timeout` seconds (default 300), and the wait restarts while the command is still active, up to three times `timeout` in all. If the wait ends first, the result is an error with `error_type="timeout"` and a `command_id`; the command is still going. Read it later with `check_command_status`; do not resubmit.
 - `wait=false` returns the `command_id` at once. It never asks for a purpose afterwards either, so state `purpose` up front. The same is true of `scheduled_at` and `run_after`.
-- `check_command_status` never waits. It returns the finished result, a `pending_approval` or `purpose_required` result, a refusal, or a `success` that says the command is still running and to check again shortly.
+- `check_command_status` reads once by default. Follow each entry's `next_tool_call` with `wait_since` for approval. It returns the finished result, a `pending_approval` or `purpose_required` result, a refusal, or a `success` that says the command is still running and to check again shortly.
 - A command reported as `stuck` has not reported for a while; that is not a failure. Check again later.
 - `execute_file` always waits; it has no `wait` option.

@@ -318,7 +318,7 @@ Personal API tokens and OAuth/browser callers use an active, approved Work Sessi
 
 ### 5a. Sudo needs approval
 
-A command that escalates privileges can finish with a `sudo_denial`. Its `category` is one of `SUDO_APPROVAL_REQUIRED`, `SUDO_INTENT_DEVIATION`, `SUDO_PRESENCE_REQUIRED`, `SUDO_NO_WORKSESSION_POLICY`, `SUDO_POLICY_MFA_REQUIRED` and `WORK_SESSION_SCOPE_NOT_ALLOWED`. For `WORK_SESSION_SCOPE_NOT_ALLOWED`, add `sudo` to the current session and wait for any required approval. For `SUDO_NO_WORKSESSION_POLICY`, request the command through `work_session_update` with `sudo_commands`. A person approves in the web console. An agent cannot approve its own request—that is deliberate. Surface it to a human, who acts out of band, then follow its `next_action`, which says when to rerun the command; when it carries `held`, follow `wait_hint`.
+A command that escalates privileges can finish with a `sudo_denial`. Its `category` is one of `SUDO_APPROVAL_REQUIRED`, `SUDO_INTENT_DEVIATION`, `SUDO_PRESENCE_REQUIRED`, `SUDO_NO_WORKSESSION_POLICY`, `SUDO_POLICY_MFA_REQUIRED` and `WORK_SESSION_SCOPE_NOT_ALLOWED`. For `WORK_SESSION_SCOPE_NOT_ALLOWED`, add `sudo` to the current session and wait for any required approval. For `SUDO_NO_WORKSESSION_POLICY`, request the command through `work_session_update` with `sudo_commands`. A person approves in the web console. An agent cannot approve its own request—that is deliberate. Surface it to a human, who acts out of band, then follow its `next_action`, which says when to rerun the command; when it carries `held`, follow `wait_hint`. If an earlier part of the command already ran and is unsafe to repeat, ask the user first.
 
 ### 5b. Local desktop notifications
 

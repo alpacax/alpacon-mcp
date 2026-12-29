@@ -80,8 +80,10 @@ work_session_create(
     title="Restart nginx on web-01",
     description="Service unresponsive since 03:10 UTC",
 )
-# A person approves the commands in the web console.
-work_session_get(session_id=session_id, workspace="production")
+# Say nothing during risk rating. When approval is needed, tell the user once
+# that an approver must review the commands in the web console and you will
+# continue automatically. Follow next_tool_call and repeat quietly.
+work_session_get(session_id=session_id, workspace="production", wait_since=wait_since)
 # Wait for an active session and check data.sudo_policies for the command.
 execute_command(
     server_id=server_id,
@@ -91,6 +93,8 @@ execute_command(
 )
 work_session_close(session_id=session_id, workspace="production")
 ```
+
+Use `sudo_commands` when you know the command and its arguments. Otherwise diagnose first. [Follow the approval](api-reference.md#following-an-approval) without resubmitting.
 
 The create result's `next_action` names `work_session_update` and this session's ID: if more servers are needed mid-task, widen this session with the full server list instead of creating another one. Carry `session_id` forward from the create result and use the same `server_id` you scoped the session to. No command or file transfer runs while the session is pending: a person approves it, or a workspace rule opens it after its risk rating, and `admission_state` says which one it waits for.
 
@@ -370,7 +374,8 @@ The `security_audit` prompt helps pick between these lenses when the question is
    A sudo invocation not already covered by a Work Session sudo policy is denied at once, and the
    command finishes with the denial in its result. With `sudo_denial`, surface its `category` to a
    human and follow its `next_action`, which says when to rerun the command; a `sudo_hint` with no `sudo_denial` is a hard denial
-   that no one can approve; when the `sudo_denial` says another sudo call was denied outright, `sudo_hint` names that call, and a rerun hits it again
+   that no one can approve. If an earlier part of the command already ran and is unsafe to repeat, ask the user first.
+   When the `sudo_denial` says another sudo call was denied outright, `sudo_hint` names that call, and a rerun hits it again
 3. `sudo reboot` through `execute_command` in that same session if the upgrade needs a restart
 
 ### Setting the agent auto-upgrade policy
@@ -387,7 +392,7 @@ The `security_audit` prompt helps pick between these lenses when the question is
 ## 🖥️ Bringing a new host in
 
 1. `list_iam_groups(workspace)` to find the group the new servers should join—use the `id` of a row whose `permissions.update` is true, or pass `name="web-admins"` to look up one group by its exact name. Results are paginated, so read every page before deciding that none or only one qualifies. The group decides who can reach the servers, so when several qualify the assistant asks you which one. If none does, ask a workspace admin to make you an owner or manager of one. If the call is refused with `api_token_scope_missing`, your personal API token cannot list groups: give the assistant the group UUID yourself and go on to step 2
-2. `create_registration_token(workspace, name="batch-2026-08", allowed_groups=["<group-uuid>"])`—save the `key` in the response; no later call returns it. Only an admin may leave `allowed_groups` out, and the servers are then reachable by admins only. A 400 `registration_token_no_access_path` means none of the named groups lets you reach the new servers: name a group you may assign that also gives you access to its servers
+2. `create_registration_token(workspace, name="batch-2026-08", allowed_groups=["<group-uuid>"])`—save the `key` in the response; no later call returns it. Only an admin may leave `allowed_groups` out, and the servers are then reachable by admins only. For `pending_approval`, save `resource.key`, give the review link to a person and wait for approval before using the token. Do not create another token. On `registration_token_no_access_path`, first check whether the group assignment is still waiting for approval. If no request is pending, choose a group you may assign that also gives you access to its servers
 3. `get_registration_guide(token_id, workspace, platform="debian", server_name="web-04")`—returns the commands to run on the host; `register_command` has `<REGISTRATION_TOKEN>` where the key goes, so replace it with the key from step 2. Valid platforms: `debian`, `rhel`, `suse`, `darwin`, `windows`
 4. The host appears in `list_servers` once the agent registers
 5. `update_server(server_id, workspace, name=..., description=...)` to label it, `star_server` to pin it for yourself

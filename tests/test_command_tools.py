@@ -2467,6 +2467,37 @@ async def test_execute_command_late_environment_denial(
     assert response['command_id'] == 'cmd-env-denied'
 
 
+@pytest.mark.parametrize(('code', 'message'), _ENV_REFUSALS)
+@pytest.mark.parametrize('session', ['paused', 'expired'])
+@pytest.mark.parametrize('wait_since', [None, '2026-11-09T10:00:00Z'])
+@pytest.mark.asyncio
+async def test_session_guidance_keeps_environment_refusal(
+    mock_http_client, mock_token_manager, code, message, session, wait_since
+):
+    mock_http_client.get.return_value = {
+        'id': 'cmd-env-denied',
+        'status': 'denied',
+        'denial_code': code,
+        'result': message,
+        'work_session_paused': True,
+        'work_session': {'status': session},
+    }
+    response = await check_command_status(
+        command_id='cmd-env-denied',
+        workspace='testworkspace',
+        region='ap1',
+        wait_since=wait_since,
+    )
+    assert response['status'] == 'error'
+    assert response['denial_code'] == code
+    assert response['message'] == message
+    assert ('resume' if session == 'paused' else 'stop polling') in response[
+        'next_action'
+    ].lower()
+    assert 'next_tool_call' not in response
+    mock_http_client.get.assert_awaited_once()
+
+
 @pytest.mark.parametrize('denial_code', [['command_invalid_env'], {'a': 1}])
 @pytest.mark.asyncio
 async def test_execute_command_unhashable_denial_code_is_a_plain_refusal(
@@ -2502,6 +2533,7 @@ async def test_execute_command_description_explains_environment_policy():
     assert 'refused by the server; set them inside the command instead' in description
 
 
+@pytest.mark.usefixtures('fixed_wait_start')
 class TestAssigneeLane:
     """A held command the session's assignee decides (ADR 0114)."""
 
@@ -2549,16 +2581,21 @@ class TestAssigneeLane:
         assert result['approval_lane'] == 'assignee'
         assert result['command_id'] == 'cmd-a1'
         assert result['next_action'] == (
+            'Tell the user now in one sentence that command cmd-a1 in testworkspace '
+            'is waiting for the Work Session assignee to confirm in the Alpacon web '
+            'console and you will continue automatically after approval. '
+            'Call check_command_status now using next_tool_call. '
+            'Repeat quietly while it carries wait_since. '
             'The user must confirm this command themselves in the Alpacon web '
-            'console; you cannot confirm it. Tell the user and wait, then retrieve '
+            'console; you cannot confirm it. Retrieve '
             'the result with check_command_status. Do not re-run: a resubmission '
             'is held again and may double-execute the command.'
         )
         assert result['message'] == (
             "Command is waiting for the user's own confirmation. As this Work "
             "Session's assignee, the user must confirm it themselves in the "
-            'Alpacon web console; it then runs automatically. Tell the user, '
-            'wait, then retrieve the result with check_command_status. Do not '
+            'Alpacon web console. It then runs automatically. The check_command_status tool '
+            'reports progress and the result. Do not '
             'resubmit the command: a resubmission is held again and may '
             'double-execute the command.'
         )

@@ -29,6 +29,7 @@ from utils.common import (
     expect_json_object,
     has_refusal_outcome_fields,
     json_records,
+    pending_approval_response,
     plan_limit_response,
     resolve_time_window,
     resolve_work_session_id,
@@ -1519,3 +1520,19 @@ def test_unrelated_or_malformed_refusal_omits_names(status, code, names):
         default_message='Command execution failed',
     )
     assert 'refused_keys' not in result
+
+
+def test_explicit_pending_action_preserves_category_defaults():
+    category = 'WORK_SESSION_PENDING'
+    result = pending_approval_response(
+        'Wait', category=category, next_action='Read back.'
+    )
+    assert result['next_action'] == 'Read back.'
+    assert (
+        pending_approval_response('Wait', category=category)['next_action']
+        == _NEXT_ACTION_BY_CATEGORY[category]
+    )
+    assert (
+        pending_approval_response('Wait', category='UNKNOWN')['next_action']
+        == _NEXT_ACTION_BY_CATEGORY['SUDO_APPROVAL_REQUIRED']
+    )

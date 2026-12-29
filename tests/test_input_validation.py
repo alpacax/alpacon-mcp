@@ -519,13 +519,14 @@ class TestPathIdentifierValidation:
     # because it travels in a request body after its padding is stripped.
     DECORATOR_IDENTIFIERS = frozenset({'server_id', 'session_id', 'work_session_id'})
 
-    # None of these reaches a path: each is sent as a query filter or a request
-    # body field. The gate still checks them, because it picks arguments by the
+    # These identify query filters, request fields or a change to follow locally.
+    # The gate still checks them, because it picks arguments by the
     # suffix rather than by destination, and a `#` or an `&` in a query value
     # corrupts the request it rides on just as a `..` retargets a path.
     NON_PATH_IDENTIFIERS = [
         'api_token_id',
         'authority_id',
+        'change_request_id',
         'principal_id',
         'service_token_id',
         'target_id',

@@ -10,7 +10,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from utils import mfa_step_up, request_signal, response_warning
+from utils import approval_wait, mfa_step_up, request_signal, response_warning
 from utils.common import MCP_USER_AGENT, is_auth_enabled
 from utils.declared_agent import declared_agent_headers
 from utils.error_handler import MfaStepUpRequired, UpstreamAuthError
@@ -47,6 +47,14 @@ _NEVER_SENT_ERRORS = (
 )
 # 5xx codes alpacon-server answers while checking the credential, before any view runs.
 _REJECTED_BEFORE_VIEW_CODES = frozenset({'auth_verification_unavailable'})
+
+
+class AcceptedWrite(dict[str, JsonValue]):
+    """Mark a write's HTTP 202 without adding a field to the JSON body."""
+
+
+class SignInMfaRefusal(dict[str, JsonValue]):
+    """Distinguish sign-in from step-up without changing the error payload."""
 
 
 def _error_code_of(text: str) -> str | None:
@@ -273,6 +281,12 @@ class AlpaconHTTPClient:
                     result: JsonValue = response.json()
                     if logger.isEnabledFor(logging.DEBUG):
                         logger.debug('Response body: %s', redact_for_log(result))
+                    if (
+                        response.status_code == HTTPStatus.ACCEPTED
+                        and method.upper() != 'GET'
+                        and isinstance(result, dict)
+                    ):
+                        return AcceptedWrite(result)
                     return result
                 else:
                     result = {'status': 'success', 'status_code': response.status_code}
@@ -292,6 +306,18 @@ class AlpaconHTTPClient:
                 if e.response.status_code != HTTPStatus.UNAUTHORIZED:
                     logger.error('Response body: %s', _error_body_for_log(e.response))
 
+                # Let the bounded approval read honor Retry-After before any retry.
+                if (
+                    method == 'GET'
+                    and approval_wait.active()
+                    and e.response.status_code
+                    in (HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.SERVICE_UNAVAILABLE)
+                ):
+                    return {
+                        'error': _ERR_HTTP,
+                        'status_code': e.response.status_code,
+                        'retry_after': e.response.headers.get('Retry-After'),
+                    }
                 if e.response.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR:
                     code = _error_code_of(e.response.text)
                     code_field: dict[str, JsonValue] = (
@@ -582,6 +608,8 @@ class AlpaconHTTPClient:
             mfa_required,
             source,
         )
+        if code == _MFA_SIGN_IN_CODE:
+            return SignInMfaRefusal(error_response)
         return error_response
 
 
