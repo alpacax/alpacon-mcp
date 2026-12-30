@@ -153,16 +153,16 @@ class _Options(NamedTuple):
     value: str
     #: Takes only the rest of the word, as in perl -i.bak.
     attached: str
-    #: Takes the program or a module, so stdin is data.
+    #: Takes the program or a module, so stdin is data, or only checks syntax.
     program: str
 
 
 _INTERPRETER_OPTIONS = {
-    'sh': _Options('oO', '', 'c'),
+    'sh': _Options('oO', '', 'cn'),
     'python': _Options('WX', '', 'cm'),
-    'perl': _Options('IMm', 'iFCx', 'eE'),
-    'ruby': _Options('CEIr', 'iFKTWx', 'e'),
-    'node': _Options('Cr', '', 'ep'),
+    'perl': _Options('IMm', 'iFCx', 'eEc'),
+    'ruby': _Options('CEIr', 'iFKTWx', 'ec'),
+    'node': _Options('Cr', '', 'epc'),
 }
 _LONG_OPTIONS_WITH_VALUE = frozenset(
     '--rcfile --init-file --check-hash-based-pycs --encoding --disable --require '
@@ -334,7 +334,7 @@ def _argument_words(line: str, start: int, outer: str) -> list[str] | None:
             word = (word or '') + line[at + 1 : close]
             at = close
         elif char in '<>' or line.startswith('&>', at):
-            if char == '<':
+            if char == '<' and word in {None, '0'}:
                 return None
             if word is not None and not skip_target and not word.isdigit():
                 words.append(word)
@@ -367,38 +367,36 @@ def _program_is_stdin(interpreter: str, words: list[str]) -> bool:
     shell = interpreter.endswith('sh')
     options = _INTERPRETER_OPTIONS['sh' if shell else interpreter.rstrip('0123456789.')]
     rest = iter(words)
+    named = False
     for word in rest:
-        if word in _STDIN_NAMES:
+        # A shell takes - as --, the end of its options.
+        if word in _STDIN_NAMES and not (shell and word == '-'):
             return True
-        if word == '--':
-            return next(rest, '-') in _STDIN_NAMES
+        if word in {'-', '--'}:
+            return named or next(rest, '-') in _STDIN_NAMES
         if word.startswith('--'):
             name, has_value, _ = word.partition('=')
-            if name == '--eval' or (name == '--print' and has_value):
+            if name in {'--eval', '--check'} or (name == '--print' and has_value):
                 return False
-            if name == '--print':
-                return next(rest, None) is None
             if name in _LONG_OPTIONS_WITH_VALUE and not has_value:
                 next(rest, None)
         elif word[:1] == '-' or (shell and word[:1] == '+'):
             for index, letter in enumerate(word[1:], 2):
-                if letter in options.program:
-                    # node -p alone prints what stdin evaluates to.
-                    return (
-                        letter == 'p'
-                        and index == len(word)
-                        and next(rest, None) is None
-                    )
-                if letter in options.value and index == len(word):
-                    next(rest, None)
-                if letter in options.value + options.attached:
+                # node -p alone prints what stdin evaluates to.
+                alone = letter == 'p' and index == len(word)
+                if letter in options.program and word[0] == '-' and not alone:
+                    return False
+                if letter in options.value:
+                    value = word[index:] or next(rest, '')
+                    if shell and value == 'noexec' and word[0] == '-':
+                        return False
                     break
-            else:
+                if letter in options.attached:
+                    break
                 # With a shell's -s, any other word is an argument.
-                if shell and 's' in word:
-                    return True
+                named = named or (shell and letter == 's')
         else:
-            return False
+            return named
     return True
 
 
