@@ -303,6 +303,66 @@ def test_the_connection_test_uses_the_file_just_saved(
     )
 
 
+ADDRESS_VARIABLE = 'ALPACON_MCP_AP1_PRODUCTION_URL'
+
+
+@pytest.mark.parametrize(
+    ('content', 'shown'),
+    [
+        ('{}', ['https://env.example.com']),
+        (PINNED, ['https://env.example.com', 'https://pinned.example.com']),
+    ],
+    ids=['new', 'pinned'],
+)
+def test_an_address_from_the_environment_is_confirmed_too(
+    home_token_file, capsys, monkeypatch, content, shown
+):
+    monkeypatch.setenv(ADDRESS_VARIABLE, 'https://env.example.com')
+    home_token_file.write_text(content)
+
+    _run(run_setup_wizard, ['ap1', 'production', *('y' for _ in shown)])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if 'pinned to' in line] == [
+        f'⚠️  This workspace is pinned to "{address}"' for address in shown
+    ]
+
+
+def test_an_unconfirmed_environment_address_stops_the_command(
+    home_token_file, monkeypatch
+):
+    monkeypatch.setenv(ADDRESS_VARIABLE, 'https://env.example.com')
+    home_token_file.write_text('{}')
+
+    with pytest.raises(SystemExit) as exited:
+        _run(run_setup_wizard, ['ap1', 'production', 'n'])
+
+    assert exited.value.code == 1
+    assert home_token_file.read_text() == '{}'
+
+
+@pytest.mark.parametrize('before', ['{}', PINNED], ids=['none', 'pinned'])
+def test_the_connection_test_sends_nothing_to_another_address(
+    home_token_file, monkeypatch, before
+):
+    monkeypatch.setattr(token_manager, 'get_token_manager', REAL_GET_TOKEN_MANAGER)
+    home_token_file.write_text(before)
+    request = AsyncMock(return_value={'results': []})
+
+    def save_then_edit(config, path):
+        path.write_text(PINNED.replace('pinned', 'other'))
+
+    with (
+        patch('builtins.input', side_effect=['ap1', 'production', 'y']),
+        patch('utils.setup_wizard.getpass', return_value='new'),
+        patch('utils.setup_wizard.save_config', save_then_edit),
+        patch('utils.setup_wizard.AlpaconHTTPClient.request', request),
+    ):
+        run_setup_wizard()
+
+    request.assert_not_called()
+
+
 def test_list_skips_a_value_that_is_not_a_region(home_token_file, tmp_path, capsys):
     home_token_file.write_text('{"ap1": {"production": "t"}, "_comment": "mine"}')
     (tmp_path / 'config').mkdir()

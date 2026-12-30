@@ -328,7 +328,8 @@ echo '{
 ```
 
 `alpacon-mcp setup` and `add` keep the pinned URL when they replace the token. They
-show it and ask you to confirm it first, so a script without input stops there.
+show it, or the one in the variable below, and ask you to confirm it first, so a
+script without input stops there.
 
 Or via environment variable (wins over the config file):
 ```bash

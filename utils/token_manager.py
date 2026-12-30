@@ -1,5 +1,6 @@
 """Token management utilities for Alpacon MCP server."""
 
+import ctypes
 import errno
 import json
 import os
@@ -46,6 +47,11 @@ def read_token_file(path: Path) -> dict[str, JsonValue]:
             return {}
         tokens: JsonValue = json.loads(text)
     except FileNotFoundError:
+        # A save resolves the path by name and could reach a file this read did not
+        if os.path.exists(os.path.realpath(path)):
+            raise TokenFileError(
+                f'{path} is a broken link or goes through a missing directory'
+            ) from None
         return {}
     except json.JSONDecodeError as e:
         raise TokenFileError(f'JSON decode error in {path}: {e}') from e
@@ -81,17 +87,51 @@ def token_file_locked(path: Path) -> Generator[None]:
 _CANNOT_REPLACE = {errno.EACCES, errno.EPERM, errno.EROFS, errno.EBUSY, errno.EXDEV}
 
 
-def _replace_file(data: str, target: str) -> None:
+def _may_have_acl(path: str) -> bool:
+    """Whether the file has an access control list, or this platform cannot tell."""
+    if sys.platform == 'linux':
+        try:
+            os.getxattr(path, 'system.posix_acl_access')
+        except OSError as e:
+            return e.errno not in (errno.ENODATA, errno.ENOTSUP)
+        return True
+    elif sys.platform == 'darwin':
+        libc = ctypes.CDLL(None)
+        libc.acl_get_file.restype = ctypes.c_void_p
+        acl = libc.acl_get_file(os.fsencode(path), 0x100)  # ACL_TYPE_EXTENDED
+        if acl is None:
+            return False
+        libc.acl_free(ctypes.c_void_p(acl))
+        return True
+    else:
+        return True
+
+
+def _sync(fd: int) -> None:
+    """Report a delayed write error now; a file system without fsync is no error."""
+    try:
+        os.fsync(fd)
+    except OSError as e:
+        if e.errno not in (errno.EINVAL, errno.ENOTSUP, errno.ENOSYS):
+            raise
+
+
+def _replace_file(data: bytes, target: str) -> None:
     """Swap in a complete new file, so a failed write leaves the old one as it was. An
-    existing file's mode, owner and extended attributes carry over."""
+    existing file's mode, owner and extended attributes carry over; if either file has
+    an ACL, this raises EPERM, because the new file could be open to other users."""
     fd, temporary = tempfile.mkstemp(
         prefix=f'.{os.path.basename(target)}.', dir=os.path.dirname(target)
     )  # mode 0600
     try:
-        with open(fd, 'w') as f:
+        with open(fd, 'wb') as f:
+            if os.path.exists(target) and (
+                _may_have_acl(target) or _may_have_acl(temporary)
+            ):
+                raise PermissionError(errno.EPERM, 'the file has an ACL', target)
             f.write(data)
             f.flush()
-            os.fsync(f.fileno())
+            _sync(f.fileno())
         if os.path.exists(target):
             old, new = os.stat(target), os.stat(temporary)
             if (old.st_uid, old.st_gid) != (new.st_uid, new.st_gid):
@@ -102,6 +142,27 @@ def _replace_file(data: str, target: str) -> None:
     finally:
         with suppress(FileNotFoundError):  # gone once it replaced the target
             os.unlink(temporary)
+
+
+def _overwrite(fd: int, data: bytes) -> None:
+    os.lseek(fd, 0, os.SEEK_SET)
+    rest = data
+    while rest:
+        rest = rest[os.write(fd, rest) :]
+    os.ftruncate(fd, len(data))
+    _sync(fd)
+
+
+def _write_in_place(data: bytes, target: str) -> None:
+    """Write over an existing file, and put the old content back if that fails. Not
+    atomic: a crash part way, or a restore that fails too, still loses content."""
+    with open(target, 'r+b', buffering=0) as f:
+        old = f.read()
+        try:
+            _overwrite(f.fileno(), data)
+        except BaseException:
+            _overwrite(f.fileno(), old)
+            raise
 
 
 def _must_write_in_place(target: str) -> bool:
@@ -122,20 +183,17 @@ def _must_write_in_place(target: str) -> bool:
 def write_token_file(tokens: Mapping[str, JsonValue], path: Path) -> None:
     """Write the tokens; a new file is owner-only from the start and an existing one
     keeps its mode. Windows ignores the mode, and the folder's ACL applies there."""
-    data = json.dumps(tokens, indent=2)
+    data = json.dumps(tokens, indent=2).encode()  # ASCII only
     target = os.path.realpath(path)  # a symlink stays, and its target is written
     if not _must_write_in_place(target):
         try:
             _replace_file(data, target)
             return
         except OSError as e:
-            if e.errno not in _CANNOT_REPLACE:
+            if e.errno not in _CANNOT_REPLACE or not os.path.exists(target):
                 raise
             logger.debug('Writing %s in place: %s', target, e)
-
-    # Not atomic: a write that fails here, as on a full disk, can lose the old content.
-    with open(target, 'w', opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
-        f.write(data)
+    _write_in_place(data, target)
 
 
 def entry_with_token(entry: JsonValue, token: str) -> JsonValue:
@@ -144,10 +202,24 @@ def entry_with_token(entry: JsonValue, token: str) -> JsonValue:
     return {**entry, 'token': token} if isinstance(entry, dict) else token
 
 
-def pinned_url(entry: JsonValue) -> str | None:
-    """The entry's ``url`` as it is written, or None if it pins none."""
-    url = entry.get('url') if isinstance(entry, dict) else None
-    return url if isinstance(url, str) and url.strip() else None
+def _normalize_base_url(url: str) -> str:
+    """Add https:// to a scheme-less base URL and drop the trailing '/'."""
+    url = url.strip().rstrip('/')
+    if url and '://' not in url:
+        url = 'https://' + url
+    return url
+
+
+def pinned_urls(region: str, workspace: str, entry: JsonValue) -> list[str]:
+    """The base URLs set for the workspace, the one in use first: the variable
+    ALPACON_MCP_<REGION>_<WORKSPACE>_URL, then the entry's ``url``."""
+    urls = [
+        os.getenv(f'ALPACON_MCP_{region.upper()}_{workspace.upper()}_URL'),
+        entry.get('url') if isinstance(entry, dict) else None,
+    ]
+    return [
+        _normalize_base_url(url) for url in urls if isinstance(url, str) and url.strip()
+    ]
 
 
 class TokenManager:
@@ -286,29 +358,12 @@ class TokenManager:
         logger.warning('No token found for %s.%s', workspace, region)
         return None
 
-    @staticmethod
-    def _normalize_base_url(url: str) -> str:
-        """Add https:// to a scheme-less base URL and drop the trailing '/'."""
-        url = url.strip().rstrip('/')
-        if url and '://' not in url:
-            url = 'https://' + url
-        return url
-
     def get_base_url_override(self, region: str, workspace: str) -> str | None:
         """Return the pinned API base URL, or None so the caller derives it (ADR 0027).
         Checks ALPACON_MCP_<REGION>_<WORKSPACE>_URL, then the entry's ``url``."""
-        env_var_name = f'ALPACON_MCP_{region.upper()}_{workspace.upper()}_URL'
-        env_url = os.getenv(env_var_name)
-        if env_url and env_url.strip():
-            return self._normalize_base_url(env_url)
-
         workspaces = self.tokens.get(region)
-        if isinstance(workspaces, dict) and workspace in workspaces:
-            url = pinned_url(workspaces[workspace])
-            if url:
-                return self._normalize_base_url(url)
-
-        return None
+        entry = workspaces.get(workspace) if isinstance(workspaces, dict) else None
+        return next(iter(pinned_urls(region, workspace, entry)), None)
 
     def get_all_tokens(self) -> dict[str, dict[str, JsonValue]]:
         """Get the stored tokens by region, without top-level non-object values."""
@@ -401,10 +456,11 @@ class TokenManager:
 _global_token_manager = None
 
 
-def use_token_file(path: Path) -> None:
+def use_token_file(path: Path) -> TokenManager:
     """Make the process-wide TokenManager read this file, loading it again."""
     global _global_token_manager
     _global_token_manager = TokenManager(config_file=str(path))
+    return _global_token_manager
 
 
 def get_token_manager() -> TokenManager:

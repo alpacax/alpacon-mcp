@@ -13,7 +13,7 @@ from .token_manager import (
     TokenFileError,
     TokenManager,
     entry_with_token,
-    pinned_url,
+    pinned_urls,
     read_token_file,
     token_file_locked,
     use_token_file,
@@ -86,23 +86,26 @@ def _workspaces(
     return workspaces
 
 
-def _confirm_pinned_url(entry: JsonValue) -> None:
-    """Show the pinned url the new token will be sent to. Exits unless the answer is
-    yes; no input to read, as in a script, counts as no."""
-    url = pinned_url(entry)
-    if url is None:
-        return
-    # json.dumps escapes control characters and look-alike letters
-    print(f'\n⚠️  This workspace is pinned to {json.dumps(url)}')
-    try:
-        answer = input('Send the new token to this address? (y/N): ')
-    except EOFError:
-        answer = ''
-    if answer.strip().lower() != 'y':
-        _stop_unsaved(
-            'the pinned address was not confirmed',
-            "Correct or remove the entry's url, then run the command again.",
-        )
+def _confirm_address(region: str, workspace: str, entry: JsonValue) -> str | None:
+    """Show each address set for the workspace, and return the one in use, None for the
+    default. Exits unless every answer is yes; no input to read, as in a script, counts
+    as no."""
+    urls = pinned_urls(region, workspace, entry)
+    for url in dict.fromkeys(urls):
+        # json.dumps escapes control characters and look-alike letters
+        print(f'\n⚠️  This workspace is pinned to {json.dumps(url)}')
+        try:
+            answer = input('Send the new token to this address? (y/N): ')
+        except EOFError:
+            answer = ''
+        if answer.strip().lower() != 'y':
+            _stop_unsaved(
+                'the pinned address was not confirmed',
+                "Correct or remove the entry's url or the "
+                f'ALPACON_MCP_{region.upper()}_{workspace.upper()}_URL variable, '
+                'then run the command again.',
+            )
+    return urls[0] if urls else None
 
 
 def _save_token(
@@ -142,13 +145,23 @@ def save_config(config: dict[str, JsonValue], config_path: Path) -> None:
 
 
 def test_connection(
-    region: str, workspace: str, token: str, config_path: Path | None = None
+    region: str,
+    workspace: str,
+    token: str,
+    config_path: Path | None = None,
+    address: str | None = None,
 ) -> bool:
     """True if a server-list request succeeds with these credentials; any failure is
-    False. The API host comes from config_path when given, else from the default file."""
+    False. With config_path, the API host comes from that file, and nothing is sent
+    unless it is still address, the one the user confirmed (None for the default)."""
     try:
         if config_path is not None:
-            use_token_file(config_path)
+            manager = use_token_file(config_path)
+            if manager.get_base_url_override(region, workspace) != address:
+                print(
+                    '⚠️  The address changed after you confirmed it. Nothing was sent.'
+                )
+                return False
 
         async def _test() -> bool:
             client = AlpaconHTTPClient()
@@ -221,7 +234,7 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
         sys.exit(1)
 
     entry = _workspaces(config, region, config_path).get(workspace)
-    _confirm_pinned_url(entry)
+    address = _confirm_address(region, workspace, entry)
 
     # Get API token
     token = getpass('Enter API token (hidden): ').strip()
@@ -240,7 +253,7 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
 
     # Test connection
     print('\n🔍 Testing connection...')
-    if test_connection(region, workspace, token, config_path):
+    if test_connection(region, workspace, token, config_path, address):
         print('✅ Connection test successful!')
     else:
         print('⚠️  Connection test failed. Please verify your credentials.')
@@ -325,7 +338,7 @@ def add_workspace() -> None:
             print('❌ Cancelled')
             return
     entry = workspaces.get(workspace)
-    _confirm_pinned_url(entry)
+    address = _confirm_address(region, workspace, entry)
 
     token = getpass('Enter API token (hidden): ').strip()
     if not token:
@@ -339,7 +352,7 @@ def add_workspace() -> None:
 
         # Test connection
         print('\n🔍 Testing connection...')
-        if test_connection(region, workspace, token, config_path):
+        if test_connection(region, workspace, token, config_path, address):
             print('✅ Connection test successful!')
         else:
             print('⚠️  Connection test failed. Please verify your credentials.')

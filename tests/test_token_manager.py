@@ -6,6 +6,7 @@ import errno
 import json
 import logging
 import os
+import struct
 import subprocess
 import sys
 import threading
@@ -156,9 +157,27 @@ FAILING_SAVE = """
 import resource, sys
 from utils.token_manager import TokenManager
 manager = TokenManager(config_file=sys.argv[1])
-resource.setrlimit(resource.RLIMIT_FSIZE, (20, resource.RLIM_INFINITY))
+resource.setrlimit(resource.RLIMIT_FSIZE, (int(sys.argv[2]), resource.RLIM_INFINITY))
 manager.set_token('ap1', 'production', 'new')
 """
+
+
+def _let_new_files_inherit_an_acl(directory):
+    if sys.platform == 'darwin':
+        entry = 'everyone allow read,file_inherit'
+        subprocess.run(['/bin/chmod', '+a', entry, str(directory)], check=True)  # noqa: S603  # fixed argv, no shell
+    elif sys.platform == 'linux':
+        # Version 2, then (tag, permissions, id): owner rw, user 12345 r, group r, mask r
+        entries = [(1, 6, -1), (2, 4, 12345), (4, 4, -1), (16, 4, -1), (32, 0, -1)]
+        acl = struct.pack('<I', 2) + b''.join(
+            struct.pack('<HHi', *entry) for entry in entries
+        )
+        try:
+            os.setxattr(directory, 'system.posix_acl_default', acl)
+        except OSError as e:
+            if e.errno != errno.ENOTSUP:
+                raise
+            pytest.skip('no ACL support in the temporary directory')
 
 
 class TestSavingReplacesTheFile:
@@ -178,11 +197,14 @@ class TestSavingReplacesTheFile:
         TokenManager(config_file=str(path)).set_token('ap1', 'production', 'new')
 
     @pytest.mark.skipif(sys.platform == 'win32', reason='needs RLIMIT_FSIZE')
-    def test_a_failed_write_leaves_the_file_unchanged(self, path):
+    @pytest.mark.parametrize('in_place', [False, True])
+    def test_a_failed_write_leaves_the_file_unchanged(self, path, tmp_path, in_place):
         path.chmod(0o640)
+        if in_place:
+            os.link(path, tmp_path / 'other-name.json')
 
         result = subprocess.run(  # noqa: S603  # fixed argv, no shell
-            [sys.executable, '-c', FAILING_SAVE, str(path)],
+            [sys.executable, '-c', FAILING_SAVE, str(path), str(len(self.BEFORE))],
             cwd=Path(__file__).parent.parent,
             capture_output=True,
             text=True,
@@ -192,6 +214,40 @@ class TestSavingReplacesTheFile:
         assert path.read_text() == self.BEFORE
         assert path.stat().st_mode & 0o777 == 0o640
         assert {p.name for p in path.parent.iterdir()} <= {path.name, LOCK_NAME}
+
+    @pytest.mark.skipif(sys.platform not in ('linux', 'darwin'), reason='sets an ACL')
+    def test_a_directory_acl_does_not_reach_an_existing_file(self, path):
+        path.chmod(0o640)
+        _let_new_files_inherit_an_acl(path.parent)
+        inode = path.stat().st_ino
+
+        self._save(path)
+
+        assert json.loads(path.read_text()) == self.AFTER
+        assert path.stat().st_ino == inode  # a new file would carry the ACL
+        assert path.stat().st_mode & 0o777 == 0o640
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX symlinks')
+    def test_a_link_through_a_missing_directory_is_refused(self, path):
+        link = path.parent / 'link.json'
+        link.symlink_to('missing/../token.json')
+
+        result = TokenManager(config_file=str(link)).set_token('ap1', 'dev', 't')
+
+        assert result['status'] == 'error'
+        assert 'broken link' in result['message']
+        assert path.read_text() == self.BEFORE
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX symlinks')
+    def test_a_link_to_a_file_not_created_yet_creates_it(self, tmp_path):
+        link = tmp_path / 'link.json'
+        link.symlink_to('real.json')
+
+        self._save(link)
+
+        assert link.is_symlink()
+        saved = json.loads((tmp_path / 'real.json').read_text())
+        assert saved == {'ap1': {'production': 'new'}}
 
     @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX symlinks and modes')
     def test_a_symlink_and_the_target_mode_are_kept(self, path, tmp_path):
