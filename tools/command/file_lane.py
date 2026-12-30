@@ -173,7 +173,7 @@ _SHEBANG_RE = re.compile(r'#!\s*/\S')
 #: A shell's -n or -o noexec, which reads a script without running it.
 _SYNTAX_CHECK_RE = re.compile(
     r'(?:^|[\s;&|(/\'"])(?:ba|z|da|k)?sh\s+(?:-\w*o\s+\w+\s+|-\w+\s+)*'
-    r'(?:-\w*n\w*(?:\s|$)|-\w*o\s+noexec\b)'
+    r'(?:-\w*n\w*(?:[\s|;&<>()\'"`]|$)|-\w*o\s*noexec\b)'
 )
 _INTERPRETER_NAME_RE = re.compile(_SCRIPT_INTERPRETERS)
 #: Characters that make a command line more than plain words.

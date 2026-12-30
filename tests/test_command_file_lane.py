@@ -822,6 +822,7 @@ class TestFinishedScriptPointsAtExecuteFile:
             'echo ZGYgLWg= | base64 -d | gunzip > /tmp/x.sh',
             'echo ZGYgLWg= | base64 -d | sudo /usr/bin/tee /tmp/x.sh',
             "base64 -d <<'EOF' | bash\nZGYgLWg=\nEOF",
+            "base64 -d <<'EOF' | bash -e>/tmp/check.log 2>&1\nZGYgLWg=\nEOF",
             'echo ZGYgLWg= | base64 --decode > /var/tmp/x.sh && bash /var/tmp/x.sh',
         ],
     )
@@ -903,6 +904,10 @@ class TestFinishedScriptPointsAtExecuteFile:
             'echo ZGYgLWg= | base64 -d | python3 /opt/load.py',
             'echo ZGYgLWg= | base64 -d | bash -eo pipefail -- staging',
             'echo ZGYgLWg= | base64 -d | bash -n>/tmp/check.log 2>&1',
+            "base64 -d <<'EOF' | bash -n>/tmp/check.log 2>&1\nZGYgLWg=\nEOF",
+            "bash -n>/tmp/check.log <<'EOF'\ndf -h\nEOF",
+            "ssh web 'bash -n' <<'EOF'\ndf -h\nEOF",
+            'bash -n</opt/report.sh',
             'echo ZGYgLWg= | base64 -d | bash - load',
             'echo ZGYgLWg= | base64 -d | perl -c',
             'echo ZGYgLWg= | base64 -d | python3 2>/dev/null -m json.tool',
