@@ -10,7 +10,6 @@ import struct
 import subprocess
 import sys
 import threading
-from fnmatch import fnmatch
 from pathlib import Path
 from typing import ClassVar
 from unittest.mock import MagicMock
@@ -184,8 +183,8 @@ def _let_new_files_inherit_an_acl(directory):
             pytest.skip('no ACL support in the temporary directory')
 
 
-class TestSavingReplacesTheFile:
-    """A save either completes or leaves the file as it was."""
+class TestSaving:
+    """A failed save leaves the file as it was, or no file."""
 
     BEFORE = '{"ap1": {"production": "old", "staging": "s"}}'
     AFTER: ClassVar[dict[str, JsonValue]] = {
@@ -202,84 +201,73 @@ class TestSavingReplacesTheFile:
     def _save(self, path):
         TokenManager(config_file=str(path)).set_token('ap1', 'production', 'new')
 
-    @pytest.mark.skipif(sys.platform == 'win32', reason='needs RLIMIT_FSIZE')
-    @pytest.mark.parametrize('in_place', [False, True])
-    def test_a_failed_write_leaves_the_file_unchanged(self, path, tmp_path, in_place):
-        path.chmod(0o640)
-        if in_place:
-            os.link(path, tmp_path / 'other-name.json')
-
-        result = subprocess.run(  # noqa: S603  # fixed argv, no shell
-            [sys.executable, '-c', FAILING_SAVE, str(path), str(len(self.BEFORE))],
+    def _failing_save(self, path, limit):
+        return subprocess.run(  # noqa: S603  # fixed argv, no shell
+            [sys.executable, '-c', FAILING_SAVE, str(path), str(limit)],
             cwd=Path(__file__).parent.parent,
-            capture_output=True,
-            text=True,
-        )
-
-        assert 'File too large' in result.stderr
-        assert path.read_text() == self.BEFORE
-        assert path.stat().st_mode & 0o777 == 0o640
-        assert {p.name for p in path.parent.iterdir()} <= {path.name, LOCK_NAME}
-
-    @pytest.mark.skipif(sys.platform not in ('linux', 'darwin'), reason='sets an ACL')
-    def test_a_directory_acl_does_not_reach_an_existing_file(self, path):
-        path.chmod(0o640)
-        _let_new_files_inherit_an_acl(path.parent)
-        inode = path.stat().st_ino
-
-        self._save(path)
-
-        assert json.loads(path.read_text()) == self.AFTER
-        assert path.stat().st_ino == inode  # a new file would carry the ACL
-        assert path.stat().st_mode & 0o777 == 0o640
-
-    @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX symlinks')
-    @pytest.mark.skipif(sys.platform != 'darwin', reason='mode 0600 masks it on Linux')
-    def test_a_directory_acl_does_not_reach_a_new_file(self, tmp_path):
-        _let_new_files_inherit_an_acl(tmp_path)
-
-        save_config(self.AFTER, tmp_path / 'token.json')
-
-        listing = subprocess.run(  # noqa: S603  # fixed argv, no shell
-            ['/bin/ls', '-le', str(tmp_path / 'token.json')],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-        assert 'everyone' not in listing
-
-    @pytest.mark.skipif(sys.platform != 'darwin', reason='copystat does it on Linux')
-    def test_extended_attributes_are_kept(self, path):
-        xattr = '/usr/bin/xattr'
-        subprocess.run([xattr, '-w', 'user.note', 'kept', str(path)], check=True)  # noqa: S603  # fixed argv, no shell
-
-        save_config(self.AFTER, path)
-
-        note = subprocess.run(  # noqa: S603  # fixed argv, no shell
-            [xattr, '-p', 'user.note', str(path)],
             capture_output=True,
             text=True,
             check=False,
         )
-        assert note.stdout.strip() == 'kept'
 
-    def test_a_leftover_temporary_file_matches_the_ignore_rules(
-        self, tmp_path, monkeypatch
-    ):
-        """A killed save cannot clean up, whatever the token file is called."""
-        replace = MagicMock(wraps=os.replace)
-        monkeypatch.setattr(os, 'replace', replace)
+    @pytest.mark.skipif(sys.platform == 'win32', reason='needs RLIMIT_FSIZE')
+    def test_a_failed_write_leaves_the_file_unchanged(self, path):
+        path.chmod(0o640)
 
-        save_config(self.AFTER, tmp_path / 'custom.json')
+        result = self._failing_save(path, len(self.BEFORE))
 
-        name = os.path.basename(replace.call_args.args[0])
-        root = Path(__file__).parent.parent
-        for ignore, prefix in (('.gitignore', ''), ('.dockerignore', '**/')):
-            rules = (root / ignore).read_text().splitlines()
-            rule = f'{prefix}.alpacon-mcp-token.*'
-            assert rule in rules
-            assert fnmatch(name, rule.removeprefix(prefix))
+        assert 'File too large' in result.stderr
+        assert path.read_text() == self.BEFORE
+        assert path.stat().st_mode & 0o777 == 0o640
 
+    @pytest.mark.skipif(sys.platform == 'win32', reason='needs RLIMIT_FSIZE')
+    def test_a_failed_write_leaves_no_new_file(self, tmp_path):
+        result = self._failing_save(tmp_path / 'token.json', 5)
+
+        assert 'File too large' in result.stderr
+        assert {p.name for p in tmp_path.iterdir()} <= {LOCK_NAME}
+
+    def test_an_existing_file_is_written_in_place(self, path):
+        """So its owner, ACL, attributes and links stay, and no copy is made."""
+        other = path.parent / 'other-name.json'
+        os.link(path, other)
+
+        self._save(path)
+
+        assert json.loads(other.read_text()) == self.AFTER
+        assert {p.name for p in path.parent.iterdir()} <= {
+            path.name,
+            other.name,
+            LOCK_NAME,
+        }
+
+    def test_a_file_created_during_the_save_is_kept(self, path, monkeypatch):
+        monkeypatch.setattr(os.path, 'exists', lambda name: False)
+
+        with pytest.raises(FileExistsError):
+            save_config(self.AFTER, path)
+
+        assert path.read_text() == self.BEFORE
+
+    @pytest.mark.skipif(sys.platform not in ('linux', 'darwin'), reason='sets an ACL')
+    def test_a_directory_acl_does_not_open_a_new_file(self, tmp_path):
+        _let_new_files_inherit_an_acl(tmp_path)
+        path = tmp_path / 'token.json'
+
+        save_config(self.AFTER, path)
+
+        # On Linux the group bits are the mask that limits every named entry
+        assert path.stat().st_mode & 0o777 == 0o600
+        if sys.platform == 'darwin':
+            listing = subprocess.run(  # noqa: S603  # fixed argv, no shell
+                ['/bin/ls', '-le', str(path)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            assert 'everyone' not in listing.stdout
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX symlinks')
     @pytest.mark.parametrize('name', ['token.json', 'new.json'])
     def test_a_link_through_a_missing_directory_is_refused(self, path, name):
         link = path.parent / 'link.json'
@@ -314,20 +302,6 @@ class TestSavingReplacesTheFile:
         assert link.is_symlink()
         assert json.loads(path.read_text()) == self.AFTER
         assert path.stat().st_mode & 0o777 == 0o640
-
-    @pytest.mark.parametrize('code', [errno.EBUSY, errno.EXDEV])
-    def test_a_file_that_cannot_be_renamed_is_written_in_place(
-        self, path, monkeypatch, code
-    ):
-        """Such as a single file mounted into a container."""
-        monkeypatch.setattr(os, 'replace', MagicMock(side_effect=OSError(code, 'no')))
-        inode = path.stat().st_ino
-
-        self._save(path)
-
-        assert json.loads(path.read_text()) == self.AFTER
-        assert path.stat().st_ino == inode
-        assert {p.name for p in path.parent.iterdir()} <= {path.name, LOCK_NAME}
 
     @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX file modes')
     def test_a_read_only_directory_still_saves(self, path):

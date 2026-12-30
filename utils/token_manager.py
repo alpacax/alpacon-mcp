@@ -4,12 +4,9 @@ import ctypes
 import errno
 import json
 import os
-import shutil
-import stat
 import sys
-import tempfile
 from collections.abc import Generator, Mapping
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TypedDict
 
@@ -85,53 +82,6 @@ def token_file_locked(path: Path) -> Generator[None]:
         yield
 
 
-# The directory takes no new file, or the file is a mount point or has another owner.
-_CANNOT_REPLACE = {errno.EACCES, errno.EPERM, errno.EROFS, errno.EBUSY, errno.EXDEV}
-
-
-def _may_have_acl(path: str) -> bool:
-    """Whether the file has an access control list, or this platform cannot tell."""
-    if sys.platform == 'linux':
-        try:
-            os.getxattr(path, 'system.posix_acl_access')
-        except OSError as e:
-            return e.errno not in (errno.ENODATA, errno.ENOTSUP)
-        return True
-    elif sys.platform == 'darwin':
-        libc = ctypes.CDLL(None)
-        libc.acl_get_file.restype = ctypes.c_void_p
-        acl = libc.acl_get_file(os.fsencode(path), 0x100)  # ACL_TYPE_EXTENDED
-        if acl is None:
-            return False
-        libc.acl_free(ctypes.c_void_p(acl))
-        return True
-    else:
-        return True
-
-
-def _remove_acl(fd: int) -> None:
-    """Drop the ACL a new file inherits from its directory on macOS, where it applies
-    whatever the mode. On Linux mode 0600 masks an inherited one."""
-    if sys.platform == 'darwin':
-        libc = ctypes.CDLL(None, use_errno=True)
-        libc.acl_init.restype = ctypes.c_void_p
-        empty = ctypes.c_void_p(libc.acl_init(0))
-        try:
-            if libc.acl_set_fd(fd, empty) != 0:
-                raise PermissionError(errno.EPERM, 'cannot remove the inherited ACL')
-        finally:
-            libc.acl_free(empty)
-
-
-def _copy_extended_attributes(source: str, target: str) -> None:
-    """Do on macOS what shutil.copystat does only on Linux."""
-    if sys.platform == 'darwin':
-        libc = ctypes.CDLL(None, use_errno=True)
-        paths = os.fsencode(source), os.fsencode(target)
-        if libc.copyfile(*paths, None, 1 << 2) != 0:  # COPYFILE_XATTR
-            raise PermissionError(errno.EPERM, 'cannot copy extended attributes')
-
-
 def _sync(fd: int) -> None:
     """Report a delayed write error now; a file system without fsync is no error."""
     try:
@@ -139,37 +89,6 @@ def _sync(fd: int) -> None:
     except OSError as e:
         if e.errno not in (errno.EINVAL, errno.ENOTSUP, errno.ENOSYS):
             raise
-
-
-def _replace_file(data: bytes, target: str) -> None:
-    """Swap in a complete new file, so a failed write leaves the old one as it was. An
-    existing file's mode, owner and extended attributes carry over; if they cannot, or
-    an ACL could open the new file to other users, this raises EPERM."""
-    # Mode 0600. A killed save leaves this file behind, so the ignore files name it.
-    fd, temporary = tempfile.mkstemp(
-        prefix='.alpacon-mcp-token.', dir=os.path.dirname(target)
-    )
-    try:
-        with open(fd, 'wb') as f:
-            if os.path.exists(target):
-                if _may_have_acl(target) or _may_have_acl(temporary):
-                    raise PermissionError(errno.EPERM, 'the file has an ACL', target)
-            elif _may_have_acl(temporary):
-                _remove_acl(fd)
-            f.write(data)
-            f.flush()
-            _sync(f.fileno())
-        if os.path.exists(target):
-            old, new = os.stat(target), os.stat(temporary)
-            if (old.st_uid, old.st_gid) != (new.st_uid, new.st_gid):
-                os.chown(temporary, old.st_uid, old.st_gid)
-            shutil.copystat(target, temporary)
-            _copy_extended_attributes(target, temporary)
-            os.utime(temporary)
-        os.replace(temporary, target)
-    finally:
-        with suppress(FileNotFoundError):  # gone once it replaced the target
-            os.unlink(temporary)
 
 
 def _overwrite(fd: int, data: bytes) -> None:
@@ -193,35 +112,51 @@ def _write_in_place(data: bytes, target: str) -> None:
             raise
 
 
-def _must_write_in_place(target: str) -> bool:
-    """Whether replacing an existing file would lose something: its Windows ACL, another
-    hard link, or the protection of a file this user may not write."""
-    try:
-        status = os.stat(target)
-    except FileNotFoundError:
-        return False
-    return (
-        sys.platform == 'win32'
-        or not stat.S_ISREG(status.st_mode)
-        or status.st_nlink > 1
-        or not os.access(target, os.W_OK)
+def _remove_inherited_acl(fd: int) -> None:
+    """Drop the ACL a new file inherits from its directory on macOS, where it applies
+    whatever the mode. On Linux mode 0600 masks an inherited one."""
+    if sys.platform == 'darwin':
+        libc = ctypes.CDLL(None)
+        libc.acl_get_fd.restype = libc.acl_init.restype = ctypes.c_void_p
+        inherited = libc.acl_get_fd(fd)
+        if inherited is None:
+            return
+        libc.acl_free(ctypes.c_void_p(inherited))
+        empty = ctypes.c_void_p(libc.acl_init(0))
+        try:
+            if libc.acl_set_fd(fd, empty) != 0:
+                raise PermissionError(errno.EPERM, 'cannot remove the inherited ACL')
+        finally:
+            libc.acl_free(empty)
+
+
+def _create(data: bytes, target: str) -> None:
+    """Write a new owner-only file, and remove it if that fails. Raises FileExistsError
+    if another program created the file first."""
+    fd = os.open(
+        target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600
     )
+    try:
+        try:
+            _remove_inherited_acl(fd)
+            _overwrite(fd, data)
+        finally:
+            os.close(fd)
+    except BaseException:
+        os.unlink(target)
+        raise
 
 
 def write_token_file(tokens: Mapping[str, JsonValue], path: Path) -> None:
-    """Write the tokens; a new file is owner-only from the start and an existing one
-    keeps its mode. Windows ignores the mode, and the folder's ACL applies there."""
+    """Write the tokens; a new file is owner-only from the start and an existing one is
+    written in place, so it keeps its mode, owner and links. Windows ignores the mode,
+    and the folder's ACL applies there."""
     data = json.dumps(tokens, indent=2).encode()  # ASCII only
     target = os.path.realpath(path)  # a symlink stays, and its target is written
-    if not _must_write_in_place(target):
-        try:
-            _replace_file(data, target)
-            return
-        except OSError as e:
-            if e.errno not in _CANNOT_REPLACE or not os.path.exists(target):
-                raise
-            logger.debug('Writing %s in place: %s', target, e)
-    _write_in_place(data, target)
+    if os.path.exists(target):
+        _write_in_place(data, target)
+    else:
+        _create(data, target)
 
 
 def entry_with_token(entry: JsonValue, token: str) -> JsonValue:

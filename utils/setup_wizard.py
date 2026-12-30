@@ -125,7 +125,13 @@ def _save_token(
                 'Run the command again to replace it.',
             )
         workspaces[workspace] = entry_with_token(replaced, token)
-        save_config(config, config_path)
+        try:
+            save_config(config, config_path)
+        except FileExistsError:
+            _stop_unsaved(
+                f'{config_path} was created while this command was saving',
+                'Run the command again to add to it.',
+            )
 
 
 def _load_config_to_list(config_path: Path) -> dict[str, dict[str, JsonValue]]:

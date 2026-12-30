@@ -50,7 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Replacing a workspace's token with `alpacon-mcp setup` or `add` keeps the entry's pinned `url` and any other field. It used to reduce the entry to the token alone. Both commands show a pinned `url`, or the address in `ALPACON_MCP_<REGION>_<WORKSPACE>_URL`, and ask before they save the new token; without a yes, or without input to read, they exit with status 1 and leave the file unchanged.
 - `alpacon-mcp setup` and `add` stop if the workspace's entry changed while they were asking, and their connection test uses the file they just saved. `list` skips a top-level value that is not a region instead of failing.
 - `alpacon-mcp setup` and `add` create a new token file readable by its owner only on macOS and Linux. An existing file keeps its mode; `docs/installation.md` has the `chmod` commands for it.
-- Saving `token.json` swaps in a complete new file on macOS and Linux, so a failed write leaves the old one as it was, and commands that save at the same time wait for each other through a `token.json.lock` file beside it. A file that cannot be swapped, such as a single file mounted into a container or a file with an ACL, is written in place, as every existing file is on Windows; if that write fails, the old content is put back when possible. A path or link through a missing directory is refused.
+- `alpacon-mcp setup` and `add` put the old content of `token.json` back if writing it fails, leave no partial file if creating it fails, and do not overwrite a file created while they were saving. Commands that save at the same time wait for each other through a `token.json.lock` file beside it. A path or link through a missing directory is refused.
 
 ## [1.30.2] - 2026-12-08
 

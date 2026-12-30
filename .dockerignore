@@ -17,7 +17,6 @@ logs
 .ruff_cache
 config/token.json
 config/token.json.lock
-**/.alpacon-mcp-token.*
 .env
 .mcp.json
 .claude-plugin

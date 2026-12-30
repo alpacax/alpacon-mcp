@@ -132,9 +132,7 @@ def test_the_server_stops_on_a_token_file_that_is_not_text(
 
 
 @pytest.mark.parametrize('bad', ['default', 'named'])
-def test_only_the_file_named_on_the_command_line_is_checked(
-    unconfigured, monkeypatch, bad
-):
+def test_the_file_the_server_reads_is_the_one_checked(unconfigured, monkeypatch, bad):
     files = {name: unconfigured / f'{name}.json' for name in ('default', 'named')}
     for name, path in files.items():
         path.write_bytes(b'{"ap1": "\xff"}' if name == bad else b'{}')
@@ -147,7 +145,7 @@ def test_only_the_file_named_on_the_command_line_is_checked(
     started: list[str] = []
     monkeypatch.setattr(main, 'run', lambda *a, **k: started.append('server'))
 
-    if bad == 'default':
+    if bad == 'named':  # the server does not read it
         main.main()
         assert started == ['server']
         return
