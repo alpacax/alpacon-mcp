@@ -2,6 +2,8 @@
 
 import json
 import os
+import shutil
+import tempfile
 from pathlib import Path
 from typing import TypedDict
 
@@ -45,12 +47,26 @@ def read_token_file(path: Path) -> dict[str, JsonValue]:
 
 
 def write_token_file(tokens: dict[str, JsonValue], path: Path) -> None:
-    """Write the tokens; a new file is readable by its owner only."""
-    content = json.dumps(tokens, indent=2)  # before opening, which truncates the file
+    """Replace the file whole, so a failed write leaves it as it was. A new file is
+    readable by its owner only; an existing one keeps its mode and owner."""
+    content = json.dumps(tokens, indent=2)
     path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with open(descriptor, 'w', encoding='utf-8') as f:
-        f.write(content)
+    target = path.resolve()  # replace the file a symlink names, not the link
+    descriptor, temporary = tempfile.mkstemp(
+        dir=target.parent, prefix=f'{target.name}.'
+    )  # mode 0600
+    try:
+        with open(descriptor, 'w', encoding='utf-8') as f:
+            f.write(content)
+        if target.exists():
+            current, new = target.stat(), os.stat(temporary)
+            if (current.st_uid, current.st_gid) != (new.st_uid, new.st_gid):
+                os.chown(temporary, current.st_uid, current.st_gid)
+            shutil.copymode(target, temporary)
+        os.replace(temporary, target)
+    except BaseException:
+        os.unlink(temporary)
+        raise
 
 
 def store_token(
@@ -67,6 +83,34 @@ def store_token(
     )
 
 
+def _normalize_base_url(url: str) -> str:
+    """Add https:// to a scheme-less base URL and drop the trailing '/'."""
+    url = url.strip().rstrip('/')
+    if url and '://' not in url:
+        url = 'https://' + url
+    return url
+
+
+def base_url_override(
+    tokens: dict[str, JsonValue], region: str, workspace: str
+) -> str | None:
+    """Return the pinned API base URL, or None so the caller derives it (ADR 0027).
+    Checks ALPACON_MCP_<REGION>_<WORKSPACE>_URL, then the entry's ``url``."""
+    env_url = os.getenv(f'ALPACON_MCP_{region.upper()}_{workspace.upper()}_URL')
+    if env_url and env_url.strip():
+        return _normalize_base_url(env_url)
+
+    workspaces = tokens.get(region)
+    if isinstance(workspaces, dict) and workspace in workspaces:
+        entry = workspaces[workspace]
+        if isinstance(entry, dict):
+            url = entry.get('url')
+            if isinstance(url, str) and url.strip():
+                return _normalize_base_url(url)
+
+    return None
+
+
 class TokenManager:
     """Reads and writes the region -> workspace -> token store in the config file."""
 
@@ -80,6 +124,7 @@ class TokenManager:
         self.config_dir.mkdir(parents=True, exist_ok=True)
         logger.debug('Config directory created/verified: %s', self.config_dir)
 
+        self._load_error: Exception | None = None
         self.tokens = self._load_tokens()
 
     @staticmethod
@@ -89,7 +134,7 @@ class TokenManager:
             logger.info('Using specified config file: %s', path)
             return path
 
-        if env_config_file := os.getenv('ALPACON_MCP_CONFIG_FILE'):
+        if env_config_file := os.getenv('ALPACON_MCP_CONFIG_FILE', '').strip():
             path = Path(os.path.expanduser(env_config_file))
             logger.info('Using config file from environment: %s', path)
             return path
@@ -119,9 +164,11 @@ class TokenManager:
             tokens = read_token_file(self.token_file)
         except TokenFileError as e:
             logger.error('%s', e)
+            self._load_error = e
             return {}
         except OSError as e:
             logger.error('IO error reading %s: %s', self.token_file, e)
+            self._load_error = e
             return {}
 
         logger.info('Loaded tokens from %s: %s regions', self.token_file, len(tokens))
@@ -132,7 +179,10 @@ class TokenManager:
         write_token_file(self.tokens, self.token_file)
 
     def set_token(self, region: str, workspace: str, token: str) -> dict[str, str]:
-        """Store the token under region and workspace, persisting to the config file."""
+        """Store the token under region and workspace, persisting to the config file.
+        Raises the load error of a file that could not be read, leaving it as it is."""
+        if self._load_error is not None:
+            raise self._load_error
         store_token(self.tokens, region, workspace, token)
         self._save_tokens()
 
@@ -181,31 +231,9 @@ class TokenManager:
         logger.warning('No token found for %s.%s', workspace, region)
         return None
 
-    @staticmethod
-    def _normalize_base_url(url: str) -> str:
-        """Add https:// to a scheme-less base URL and drop the trailing '/'."""
-        url = url.strip().rstrip('/')
-        if url and '://' not in url:
-            url = 'https://' + url
-        return url
-
     def get_base_url_override(self, region: str, workspace: str) -> str | None:
-        """Return the pinned API base URL, or None so the caller derives it (ADR 0027).
-        Checks ALPACON_MCP_<REGION>_<WORKSPACE>_URL, then the entry's ``url``."""
-        env_var_name = f'ALPACON_MCP_{region.upper()}_{workspace.upper()}_URL'
-        env_url = os.getenv(env_var_name)
-        if env_url and env_url.strip():
-            return self._normalize_base_url(env_url)
-
-        workspaces = self.tokens.get(region)
-        if isinstance(workspaces, dict) and workspace in workspaces:
-            entry = workspaces[workspace]
-            if isinstance(entry, dict):
-                url = entry.get('url')
-                if isinstance(url, str) and url.strip():
-                    return self._normalize_base_url(url)
-
-        return None
+        """Return the pinned API base URL, or None so the caller derives it."""
+        return base_url_override(self.tokens, region, workspace)
 
     def get_all_tokens(self) -> dict[str, dict[str, JsonValue]]:
         """Get the stored tokens by region, without top-level non-object values."""

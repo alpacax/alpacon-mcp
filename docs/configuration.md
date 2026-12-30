@@ -503,7 +503,7 @@ cp config/token.json "config/token.json.backup.$(date +%Y%m%d_%H%M%S)"
 cp config/token.json.backup config/token.json
 
 # Verify configuration
-python -c "from utils.token_manager import TokenManager; tm = TokenManager(); print('Config OK')"
+python -c "from pathlib import Path; from utils.token_manager import read_token_file; read_token_file(Path('config/token.json')); print('Config OK')" || exit 1
 
 # Restart service
 python main.py

@@ -12,6 +12,7 @@ from .http_client import AlpaconHTTPClient, derived_base_url
 from .token_manager import (
     TokenFileError,
     TokenManager,
+    base_url_override,
     read_token_file,
     store_token,
     write_token_file,
@@ -48,10 +49,10 @@ def get_local_config_path() -> Path:
 def load_existing_config(config_path: Path) -> dict[str, JsonValue] | None:
     """Load a token.json; an absent file reads as empty. None, after printing why, for
     a file that cannot be read: saving over it would drop the tokens it holds."""
-    if not config_path.exists():
-        return {}
     try:
         return read_token_file(config_path)
+    except FileNotFoundError:
+        return {}
     except (TokenFileError, OSError) as e:
         print(f'❌ Error: Could not read the existing configuration: {e}')
         print(f'   Fix or move {config_path}, then try again.')
@@ -62,13 +63,22 @@ def save_config(config: dict[str, JsonValue], config_path: Path) -> None:
     write_token_file(config, config_path)
 
 
+def _unchanged(config: dict[str, JsonValue], config_path: Path) -> bool:
+    """False, after printing why, when the file no longer holds what was loaded."""
+    if load_existing_config(config_path) == config:
+        return True
+    print(f'❌ Error: {config_path} changed while you were answering.')
+    print('   Nothing was saved. Run the command again.')
+    return False
+
+
 def _has_workspace(config: dict[str, JsonValue], region: str, workspace: str) -> bool:
     workspaces = config.get(region)
     return isinstance(workspaces, dict) and workspace in workspaces
 
 
-def _api_host(manager: TokenManager, region: str, workspace: str) -> str:
-    return manager.get_base_url_override(region, workspace) or derived_base_url(
+def _api_host(tokens: dict[str, JsonValue], region: str, workspace: str) -> str:
+    return base_url_override(tokens, region, workspace) or derived_base_url(
         region, workspace
     )
 
@@ -77,19 +87,14 @@ def _announce_host(
     config: dict[str, JsonValue], region: str, workspace: str, config_path: Path
 ) -> str | None:
     """Print and return the API host the new token goes to. None, after printing why,
-    when the file cannot be saved or saving would drop a non-object region value."""
-    if not isinstance(config.get(region) or {}, dict):
+    when saving would drop a region value that is not an object."""
+    if region in config and not isinstance(config[region], dict):
         print(
             f"❌ Error: '{region}' in {config_path} must hold an object of workspaces"
         )
         print(f'   Fix or move {config_path}, then try again.')
         return None
-    try:
-        manager = TokenManager(config_file=str(config_path))
-    except OSError as e:  # it creates the file's directory
-        print(f'❌ Error: Could not create the configuration directory: {e}')
-        return None
-    host = _api_host(manager, region, workspace)
+    host = _api_host(config, region, workspace)
     print(f'🌐 The token will be sent to {host!r}')  # repr escapes control codes
     return host
 
@@ -100,9 +105,10 @@ def test_connection(host: str, token: str) -> bool:
     try:
 
         async def _test() -> bool:
-            result = await AlpaconHTTPClient().request(
-                'GET', urljoin(host, '/api/servers/servers/'), token=token
-            )
+            async with AlpaconHTTPClient() as client:
+                result = await client.request(
+                    'GET', urljoin(host, '/api/servers/servers/'), token=token
+                )
             # Check if result contains error
             return result is not None and not (
                 isinstance(result, dict) and 'error' in result
@@ -113,7 +119,12 @@ def test_connection(host: str, token: str) -> bool:
         return False
 
 
-def print_mcp_config() -> None:
+def print_mcp_config(config_path: Path | None = None) -> None:
+    """Print the client configuration, naming config_path when discovery could pick
+    another file."""
+    server: dict[str, JsonValue] = {'command': 'uvx', 'args': ['alpacon-mcp']}
+    if config_path is not None:
+        server['env'] = {'ALPACON_MCP_CONFIG_FILE': str(config_path.absolute())}
     print('\n' + '=' * 60)
     print('📋 MCP Server Configuration')
     print('=' * 60)
@@ -122,7 +133,7 @@ def print_mcp_config() -> None:
     print('\n```json')
     print(
         json.dumps(
-            {'mcpServers': {'alpacon': {'command': 'uvx', 'args': ['alpacon-mcp']}}},
+            {'mcpServers': {'alpacon': server}},
             indent=2,
         )
     )
@@ -177,6 +188,9 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
         print('❌ Error: API token is required')
         sys.exit(1)
 
+    if not _unchanged(config, config_path):
+        sys.exit(1)
+
     # Update config
     store_token(config, region, workspace, token)
 
@@ -198,7 +212,7 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
         print('   You can test later with: uvx alpacon-mcp test')
 
     # Print MCP config
-    print_mcp_config()
+    print_mcp_config(config_path if custom_path or force_local else None)
 
     print('\n✨ Setup complete!')
     print(f'   📁 Tokens stored in: {config_path}')
@@ -285,6 +299,9 @@ def add_workspace() -> None:
         print('❌ Error: API token is required')
         return
 
+    if not _unchanged(config, config_path):
+        return
+
     # Update and save
     store_token(config, region, workspace, token)
 
@@ -330,7 +347,7 @@ def test_credentials() -> None:
     print('\n✅ Token found')
     print('🔍 Testing API connection...')
 
-    if test_connection(_api_host(tm, region, workspace), token):
+    if test_connection(_api_host(tm.tokens, region, workspace), token):
         print('✅ Connection successful!')
     else:
         print('❌ Connection failed. Please verify your credentials.')

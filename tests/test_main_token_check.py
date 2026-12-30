@@ -109,3 +109,8 @@ def test_terminal_launch_without_tokens_runs_the_wizard(unconfigured, monkeypatc
 def test_client_launch_with_env_token_starts_the_server(unconfigured, monkeypatch):
     monkeypatch.setenv('ALPACON_MCP_AP1_PRODUCTION_TOKEN', 'alpat-x')
     assert _run_main(monkeypatch, tty=False) == ['server']
+
+
+def test_a_blank_config_file_variable_does_not_count(unconfigured, monkeypatch):
+    monkeypatch.setenv('ALPACON_MCP_CONFIG_FILE', '  ')
+    assert main.check_token_exists() is False

@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from utils.token_manager import TokenManager
+from utils.token_manager import TokenFileError, TokenManager, write_token_file
 
 
 @pytest.fixture
@@ -196,3 +196,55 @@ class TestTokenFileOnDisk:
 
         assert tm.get_token('ap1', 'production') == 'new'
         assert tm.get_base_url_override('ap1', 'production') == 'https://x'
+
+    @pytest.mark.parametrize('content', [b'\xff\xfe{', b'{oops', b'["ap1"]'])
+    def test_setting_a_token_leaves_an_unreadable_file_untouched(
+        self, tmp_path, content
+    ):
+        path = tmp_path / 'token.json'
+        path.write_bytes(content)
+        tm = TokenManager(config_file=str(path))
+
+        with pytest.raises(TokenFileError):
+            tm.set_token('ap1', 'production', 't')
+
+        assert path.read_bytes() == content
+
+    def test_a_failed_write_keeps_the_existing_file(self, tmp_path, monkeypatch):
+        path = tmp_path / 'token.json'
+        path.write_text('{"ap1": {"kept": "tok"}}')
+
+        def _disk_full(*_args):
+            raise OSError('No space left on device')
+
+        monkeypatch.setattr('utils.token_manager.os.replace', _disk_full)
+
+        with pytest.raises(OSError, match='No space left'):
+            write_token_file({'ap1': {'new': 't'}}, path)
+
+        assert path.read_text() == '{"ap1": {"kept": "tok"}}'
+        assert list(tmp_path.iterdir()) == [path]
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX file modes and symlinks')
+    def test_saving_keeps_the_mode_and_a_symlink(self, tmp_path):
+        path = tmp_path / 'real.json'
+        path.write_text('{}')
+        path.chmod(0o640)
+        link = tmp_path / 'token.json'
+        link.symlink_to(path)
+
+        write_token_file({'ap1': {'new': 't'}}, link)
+
+        assert link.is_symlink()
+        assert json.loads(path.read_text()) == {'ap1': {'new': 't'}}
+        assert stat.S_IMODE(path.stat().st_mode) == 0o640
+
+    def test_a_blank_environment_variable_does_not_hide_the_global_file(
+        self, tmp_path, monkeypatch
+    ):
+        path = tmp_path / '.alpacon-mcp' / 'token.json'
+        write_token_file({'ap1': {'production': 't'}}, path)
+        monkeypatch.setattr('utils.token_manager.Path.home', lambda: tmp_path)
+        monkeypatch.setenv('ALPACON_MCP_CONFIG_FILE', '  ')
+
+        assert TokenManager().get_token('ap1', 'production') == 't'

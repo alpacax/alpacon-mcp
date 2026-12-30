@@ -167,12 +167,14 @@ class TestWizardKeepsStoredTokens:
         assert path.read_text() == '{"ap1": {"kept": "tok"}}'
         assert 'denied' in capsys.readouterr().out
 
+    @pytest.mark.parametrize('value', ['"handtoken"', '[]', 'null', 'false', '0', '""'])
     @pytest.mark.parametrize('command', ['setup', 'add'])
     def test_a_region_value_that_is_not_an_object_is_not_dropped(
-        self, tmp_path, answers, monkeypatch, capsys, command
+        self, tmp_path, answers, monkeypatch, capsys, command, value
     ):
         path = tmp_path / 'token.json'
-        path.write_text('{"ap1": "handtoken"}')
+        content = f'{{"ap1": {value}}}'
+        path.write_text(content)
         monkeypatch.setattr('utils.setup_wizard.get_global_config_path', lambda: path)
 
         if command == 'setup':
@@ -184,10 +186,51 @@ class TestWizardKeepsStoredTokens:
             answers('1', 'ap1', 'myws')
             add_workspace()
 
-        assert path.read_text() == '{"ap1": "handtoken"}'
+        assert path.read_text() == content
         output = capsys.readouterr().out
         assert 'must hold an object of workspaces' in output
         assert 'handtoken' not in output
+
+    @pytest.mark.parametrize('command', ['setup', 'add'])
+    def test_a_file_changed_during_the_prompts_is_not_overwritten(
+        self, tmp_path, answers, monkeypatch, capsys, command
+    ):
+        path = tmp_path / 'token.json'
+        path.write_text('{"ap1": {"other": "tok"}}')
+        changed = '{"ap1": {"other": "tok", "added": "elsewhere"}}'
+        monkeypatch.setattr('utils.setup_wizard.get_global_config_path', lambda: path)
+        answers(*(['1'] if command == 'add' else []), 'ap1', 'myws')
+
+        def _change_the_file(_prompt=''):
+            path.write_text(changed)
+            return 'new-token'
+
+        monkeypatch.setattr('utils.setup_wizard.getpass', _change_the_file)
+
+        if command == 'setup':
+            with pytest.raises(SystemExit) as exit_info:
+                run_setup_wizard()
+            assert exit_info.value.code == 1
+        else:
+            add_workspace()
+
+        assert path.read_text() == changed
+        assert 'changed while you were answering' in capsys.readouterr().out
+
+    @pytest.mark.parametrize('selected', ['default', 'custom'])
+    def test_the_client_config_names_a_file_discovery_could_miss(
+        self, tmp_path, answers, monkeypatch, capsys, selected
+    ):
+        path = tmp_path / 'token.json'
+        monkeypatch.setattr('utils.setup_wizard.get_global_config_path', lambda: path)
+        answers('ap1', 'myws')
+
+        run_setup_wizard(custom_path=str(path) if selected == 'custom' else None)
+
+        printed = capsys.readouterr().out.split('```json')[1].split('```')[0]
+        server = json.loads(printed)['mcpServers']['alpacon']
+        expected = {'ALPACON_MCP_CONFIG_FILE': str(path)}
+        assert server.get('env') == (expected if selected == 'custom' else None)
 
     def test_a_new_token_keeps_the_pinned_url_and_other_workspaces(
         self, tmp_path, answers
@@ -225,7 +268,7 @@ class TestWizardKeepsStoredTokens:
             run_setup_wizard(custom_path=str(tmp_path / 'file' / 'new' / 'token.json'))
 
         assert exit_info.value.code == 1
-        assert 'Could not create' in capsys.readouterr().out
+        assert 'Could not read' in capsys.readouterr().out
 
     def test_a_missing_custom_directory_is_created(self, tmp_path, answers):
         path = tmp_path / 'new' / 'token.json'
@@ -234,6 +277,24 @@ class TestWizardKeepsStoredTokens:
         run_setup_wizard(custom_path=str(path))
 
         assert json.loads(path.read_text()) == {'ap1': {'myws': 'new-token'}}
+
+    def test_list_tells_an_unreadable_file_from_a_missing_one(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        (tmp_path / 'file').touch()
+        blocked = tmp_path / 'file' / 'token.json'  # its parent is not a directory
+        monkeypatch.setattr(
+            'utils.setup_wizard.get_global_config_path', lambda: blocked
+        )
+        monkeypatch.setattr(
+            'utils.setup_wizard.get_local_config_path', lambda: tmp_path / 'absent.json'
+        )
+
+        list_workspaces()
+
+        output = capsys.readouterr().out
+        assert 'Global: (unreadable)' in output
+        assert 'Local: (none)' in output
 
     def test_list_skips_a_value_that_is_not_a_region(
         self, tmp_path, monkeypatch, capsys
