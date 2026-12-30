@@ -228,15 +228,17 @@ class TestSavingReplacesTheFile:
         assert path.stat().st_mode & 0o777 == 0o640
 
     @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX symlinks')
-    def test_a_link_through_a_missing_directory_is_refused(self, path):
+    @pytest.mark.parametrize('name', ['token.json', 'new.json'])
+    def test_a_link_through_a_missing_directory_is_refused(self, path, name):
         link = path.parent / 'link.json'
-        link.symlink_to('missing/../token.json')
+        link.symlink_to(f'missing/../{name}')
 
         result = TokenManager(config_file=str(link)).set_token('ap1', 'dev', 't')
 
         assert result['status'] == 'error'
-        assert 'broken link' in result['message']
+        assert 'missing directory' in result['message']
         assert path.read_text() == self.BEFORE
+        assert not (path.parent / 'new.json').exists()
 
     @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX symlinks')
     def test_a_link_to_a_file_not_created_yet_creates_it(self, tmp_path):

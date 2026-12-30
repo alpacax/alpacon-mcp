@@ -47,11 +47,13 @@ def read_token_file(path: Path) -> dict[str, JsonValue]:
             return {}
         tokens: JsonValue = json.loads(text)
     except FileNotFoundError:
-        # A save resolves the path by name and could reach a file this read did not
-        if os.path.exists(os.path.realpath(path)):
-            raise TokenFileError(
-                f'{path} is a broken link or goes through a missing directory'
-            ) from None
+        # Follow links as the system does: realpath, which a save uses, drops a missing
+        # directory before '..' and so could reach a file that this path does not
+        target = os.fspath(path)
+        while os.path.islink(target):
+            target = os.path.join(os.path.dirname(target), os.readlink(target))
+        if not os.path.isdir(os.path.dirname(target) or '.'):
+            raise TokenFileError(f'{path} goes through a missing directory') from None
         return {}
     except json.JSONDecodeError as e:
         raise TokenFileError(f'JSON decode error in {path}: {e}') from e
