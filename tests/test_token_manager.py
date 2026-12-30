@@ -2,6 +2,7 @@
 {"token", "url"} (pins an API host across a slug change, ADR 0027), and env overrides.
 """
 
+import errno
 import json
 import logging
 import os
@@ -241,7 +242,7 @@ class TestTokenFileOnDisk:
         link = tmp_path / 'token.json'
         link.symlink_to(path)
 
-        write_token_file({'ap1': {'new': 't'}}, link)
+        TokenManager(config_file=str(link)).set_token('ap1', 'new', 't')
 
         assert link.is_symlink()
         assert json.loads(path.read_text()) == {'ap1': {'new': 't'}}
@@ -251,7 +252,7 @@ class TestTokenFileOnDisk:
         self, tmp_path, monkeypatch
     ):
         path = tmp_path / '.alpacon-mcp' / 'token.json'
-        write_token_file({'ap1': {'production': 't'}}, path)
+        TokenManager(config_file=str(path)).set_token('ap1', 'production', 't')
         monkeypatch.setattr('utils.token_manager.Path.home', lambda: tmp_path)
         monkeypatch.setenv('ALPACON_MCP_CONFIG_FILE', '  ')
 
@@ -273,8 +274,9 @@ class TestTokenFileOnDisk:
         assert saved == {'ap1': {f'ws{number}': 't' for number in range(8)}}
 
     @pytest.mark.skipif(sys.platform == 'win32', reason='symlinks')
-    def test_a_link_moved_during_the_lock_wait_does_not_redirect_the_save(
-        self, tmp_path, monkeypatch
+    @pytest.mark.parametrize('replaced', ['token.json', 'first.json'])
+    def test_a_file_swapped_for_a_link_during_the_lock_wait_stops_the_save(
+        self, tmp_path, monkeypatch, replaced
     ):
         first, second = tmp_path / 'first.json', tmp_path / 'second.json'
         first.write_text('{"ap1": {"one": "t"}}')
@@ -282,18 +284,23 @@ class TestTokenFileOnDisk:
         link = tmp_path / 'token.json'
         link.symlink_to(first)
         tm = TokenManager(config_file=str(link))
+        original = first.rename(tmp_path / 'original.json')
+        first.hardlink_to(original)
 
         @contextmanager
-        def _move_the_link(_descriptor):
-            link.unlink()
-            link.symlink_to(second)
+        def _swap(_descriptor):
+            (tmp_path / replaced).unlink()
+            (tmp_path / replaced).symlink_to(second)
             yield
 
-        monkeypatch.setattr('utils.token_manager.file_locked', _move_the_link)
+        monkeypatch.setattr('utils.token_manager.file_locked', _swap)
 
-        tm.set_token('ap1', 'new', 't')
+        with pytest.raises(OSError, match='changed to another file'):
+            tm.set_token('ap1', 'new', 't')
 
-        assert json.loads(first.read_text()) == {'ap1': {'one': 't', 'new': 't'}}
+        assert json.loads(original.read_text()) == {'ap1': {'one': 't'}}
+        if replaced == 'token.json':
+            assert first.samefile(original)
         assert json.loads(second.read_text()) == {'ap1': {'two': 't'}}
 
     def test_the_lock_is_taken_on_a_writable_descriptor(self, tmp_path, monkeypatch):
@@ -324,3 +331,35 @@ class TestTokenFileOnDisk:
         TokenManager(config_file=str(path)).set_token('ap1', 'production', 't')
 
         assert json.loads(path.read_text()) == {'ap1': {'production': 't'}}
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='symlinks')
+    def test_a_target_swapped_for_a_link_under_the_lock_leaves_the_other_file(
+        self, tmp_path
+    ):
+        path, other = tmp_path / 'token.json', tmp_path / 'other.json'
+        path.write_text('{}')
+        other.write_text('{"ap1": {"two": "t"}}')
+
+        with lock_token_file(path) as target:
+            path.unlink()
+            path.symlink_to(other)
+            write_token_file({'ap1': {'new': 't'}}, target)
+
+        assert json.loads(other.read_text()) == {'ap1': {'two': 't'}}
+        assert json.loads(path.read_text()) == {'ap1': {'new': 't'}}
+
+    def test_a_lock_refused_on_a_read_only_descriptor_names_the_lock_file(
+        self, tmp_path, monkeypatch
+    ):
+        def _refuse(_descriptor):
+            raise OSError(errno.EBADF, 'Bad file descriptor')
+
+        monkeypatch.setattr('utils.logger._lock_file', _refuse)
+        path = tmp_path / 'token.json'
+
+        with pytest.raises(
+            PermissionError, match=r'token\.json\.lock must be writable'
+        ):
+            TokenManager(config_file=str(path)).set_token('ap1', 'production', 't')
+
+        assert not path.exists()

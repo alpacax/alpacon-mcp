@@ -1,6 +1,7 @@
 """Tests for the setup wizard: region validation and what it does to token.json."""
 
 import json
+import sys
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, patch
 
@@ -318,6 +319,40 @@ class TestWizardKeepsStoredTokens:
         assert exit_info.value.code == 1
         assert json.loads(path.read_text()) == {'ap1': {'other': 'tok'}}
         assert 'changed while you were answering' in capsys.readouterr().out
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='symlinks')
+    @pytest.mark.parametrize('command', ['setup', 'add'])
+    def test_a_link_moved_during_the_lock_wait_saves_nothing(
+        self, tmp_path, answers, monkeypatch, capsys, command
+    ):
+        first, second = tmp_path / 'first.json', tmp_path / 'second.json'
+        first.write_text('{}')
+        second.write_text('{}')
+        link = tmp_path / 'token.json'
+        link.symlink_to(first)
+        monkeypatch.setattr('utils.setup_wizard.get_global_config_path', lambda: link)
+
+        @contextmanager
+        def _move_the_link(_descriptor):
+            link.unlink()
+            link.symlink_to(second)
+            yield
+
+        monkeypatch.setattr('utils.token_manager.file_locked', _move_the_link)
+
+        if command == 'setup':
+            answers('ap1', 'myws')
+            with pytest.raises(SystemExit) as exit_info:
+                run_setup_wizard()
+            assert exit_info.value.code == 1
+        else:
+            answers('1', 'ap1', 'myws')
+            add_workspace()
+
+        output = capsys.readouterr().out
+        assert (first.read_text(), second.read_text()) == ('{}', '{}')
+        assert 'Error saving configuration' in output
+        assert '✅' not in output
 
     def test_the_client_config_carries_the_url_variable_in_use(
         self, tmp_path, answers, monkeypatch, capsys

@@ -1,5 +1,6 @@
 """Token management utilities for Alpacon MCP server."""
 
+import errno
 import json
 import os
 import shutil
@@ -51,7 +52,7 @@ def read_token_file(path: Path) -> dict[str, JsonValue]:
 @contextmanager
 def lock_token_file(path: Path) -> Generator[Path]:
     """Hold the lock that every writer of this token file takes, creating its directory.
-    Yields the file locked, symlinks resolved: read and write that path, not ``path``."""
+    Yields that file, symlinks resolved; OSError if ``path`` led elsewhere by then."""
     target = path.resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     lock_path = f'{target}.lock'
@@ -61,17 +62,21 @@ def lock_token_file(path: Path) -> Generator[Path]:
         descriptor = os.open(lock_path, os.O_RDONLY)
     try:
         with file_locked(descriptor):
+            if path.resolve() != target:  # the lock held is another file's
+                raise OSError(f'{path} changed to another file before it was locked')
             yield target
+    except OSError as e:
+        if e.errno == errno.EBADF:  # opened read-only, on NFS
+            raise PermissionError(f'{lock_path} must be writable to lock it') from e
+        raise
     finally:
         os.close(descriptor)
 
 
-def write_token_file(tokens: dict[str, JsonValue], path: Path) -> None:
-    """Replace the file whole, so a failed write leaves it as it was. A new file is
-    readable by its owner only; an existing one keeps its mode and owner."""
+def write_token_file(tokens: dict[str, JsonValue], target: Path) -> None:
+    """Replace ``target``, the path lock_token_file yields, whole or not at all. A new
+    file is readable by its owner only; an existing one keeps its mode and owner."""
     content = json.dumps(tokens, indent=2)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    target = path.resolve()  # replace the file a symlink names, not the link
     descriptor, temporary = tempfile.mkstemp(
         dir=target.parent, prefix=f'{target.name}.'
     )  # mode 0600
