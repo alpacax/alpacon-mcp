@@ -305,8 +305,8 @@ class TestWizardKeepsStoredTokens:
         @contextmanager
         def _another_process_saves_first(locked):
             TokenManager(config_file=str(path)).set_token('ap1', 'other', 'tok')
-            with lock_token_file(locked):
-                yield
+            with lock_token_file(locked) as target:
+                yield target
 
         monkeypatch.setattr(
             'utils.setup_wizard.lock_token_file', _another_process_saves_first

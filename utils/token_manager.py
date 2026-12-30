@@ -49,16 +49,19 @@ def read_token_file(path: Path) -> dict[str, JsonValue]:
 
 
 @contextmanager
-def lock_token_file(path: Path) -> Generator[None]:
-    """Hold the lock that every writer of this token file takes, from the read its
-    change is based on until the write. Creates the file's directory."""
+def lock_token_file(path: Path) -> Generator[Path]:
+    """Hold the lock that every writer of this token file takes, creating its directory.
+    Yields the file locked, symlinks resolved: read and write that path, not ``path``."""
     target = path.resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
-    # Read-only and world-readable: another user who may write the file can lock it.
-    descriptor = os.open(f'{target}.lock', os.O_RDONLY | os.O_CREAT, 0o644)
+    lock_path = f'{target}.lock'
+    try:  # NFS grants an exclusive lock only on a writable descriptor
+        descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o666)
+    except PermissionError:  # another user created it
+        descriptor = os.open(lock_path, os.O_RDONLY)
     try:
         with file_locked(descriptor):
-            yield
+            yield target
     finally:
         os.close(descriptor)
 
@@ -192,25 +195,21 @@ class TokenManager:
         logger.info('Loaded tokens from %s: %s regions', self.token_file, len(tokens))
         return tokens
 
-    def _reload_tokens(self) -> None:
+    def _reload_tokens(self, path: Path) -> None:
         """Read the file again before a change, so that the save keeps what another
         process stored. Raises when the file cannot be read."""
         try:
-            self.tokens = read_token_file(self.token_file)
+            self.tokens = read_token_file(path)
         except FileNotFoundError:
             self.tokens = {}
-
-    def _save_tokens(self) -> None:
-        """Persist the tokens to the config file."""
-        write_token_file(self.tokens, self.token_file)
 
     def set_token(self, region: str, workspace: str, token: str) -> dict[str, str]:
         """Store the token under region and workspace, persisting to the config file.
         Raises when the existing file cannot be read, leaving it as it is."""
-        with lock_token_file(self.token_file):
-            self._reload_tokens()
+        with lock_token_file(self.token_file) as path:
+            self._reload_tokens(path)
             store_token(self.tokens, region, workspace, token)
-            self._save_tokens()
+            write_token_file(self.tokens, path)
 
         return {
             'status': 'success',
@@ -294,8 +293,8 @@ class TokenManager:
     def remove_token(self, region: str, workspace: str) -> dict[str, str]:
         """Delete the token, dropping an emptied region; an error dict if absent.
         Raises when the existing file cannot be read."""
-        with lock_token_file(self.token_file):
-            self._reload_tokens()
+        with lock_token_file(self.token_file) as path:
+            self._reload_tokens(path)
             workspaces = self.tokens.get(region)
             if not isinstance(workspaces, dict) or workspace not in workspaces:
                 return {
@@ -305,7 +304,7 @@ class TokenManager:
             del workspaces[workspace]
             if not workspaces:
                 del self.tokens[region]
-            self._save_tokens()
+            write_token_file(self.tokens, path)
 
         return {
             'status': 'success',

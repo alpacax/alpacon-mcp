@@ -4,13 +4,20 @@
 
 import json
 import logging
+import os
 import stat
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import pytest
 
-from utils.token_manager import TokenFileError, TokenManager, write_token_file
+from utils.token_manager import (
+    TokenFileError,
+    TokenManager,
+    lock_token_file,
+    write_token_file,
+)
 
 
 @pytest.fixture
@@ -264,3 +271,56 @@ class TestTokenFileOnDisk:
 
         saved = json.loads(path.read_text())
         assert saved == {'ap1': {f'ws{number}': 't' for number in range(8)}}
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='symlinks')
+    def test_a_link_moved_during_the_lock_wait_does_not_redirect_the_save(
+        self, tmp_path, monkeypatch
+    ):
+        first, second = tmp_path / 'first.json', tmp_path / 'second.json'
+        first.write_text('{"ap1": {"one": "t"}}')
+        second.write_text('{"ap1": {"two": "t"}}')
+        link = tmp_path / 'token.json'
+        link.symlink_to(first)
+        tm = TokenManager(config_file=str(link))
+
+        @contextmanager
+        def _move_the_link(_descriptor):
+            link.unlink()
+            link.symlink_to(second)
+            yield
+
+        monkeypatch.setattr('utils.token_manager.file_locked', _move_the_link)
+
+        tm.set_token('ap1', 'new', 't')
+
+        assert json.loads(first.read_text()) == {'ap1': {'one': 't', 'new': 't'}}
+        assert json.loads(second.read_text()) == {'ap1': {'two': 't'}}
+
+    def test_the_lock_is_taken_on_a_writable_descriptor(self, tmp_path, monkeypatch):
+        locked = []
+
+        @contextmanager
+        def _record(descriptor):
+            os.ftruncate(descriptor, 0)  # fails on a read-only descriptor
+            locked.append(descriptor)
+            yield
+
+        monkeypatch.setattr('utils.token_manager.file_locked', _record)
+
+        with lock_token_file(tmp_path / 'token.json'):
+            pass
+
+        assert len(locked) == 1
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX file modes')
+    @pytest.mark.skipif(
+        hasattr(os, 'geteuid') and os.geteuid() == 0, reason='root ignores modes'
+    )
+    def test_a_lock_file_that_is_read_only_here_still_locks(self, tmp_path):
+        path = tmp_path / 'token.json'
+        lock = tmp_path / 'token.json.lock'
+        lock.touch(mode=0o444)
+
+        TokenManager(config_file=str(path)).set_token('ap1', 'production', 't')
+
+        assert json.loads(path.read_text()) == {'ap1': {'production': 't'}}

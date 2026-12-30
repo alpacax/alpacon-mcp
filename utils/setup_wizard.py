@@ -79,11 +79,11 @@ def _save_token(
     """Add the token to the loaded configuration and save it. False, after printing
     why, when the file changed since it was loaded or cannot be written."""
     try:
-        with lock_token_file(config_path):
-            if not _unchanged(config, config_path):
+        with lock_token_file(config_path) as locked_path:
+            if not _unchanged(config, locked_path):
                 return False
             store_token(config, region, workspace, token)
-            save_config(config, config_path)
+            save_config(config, locked_path)
     except Exception as e:
         print(f'\n❌ Error saving configuration: {e}')
         return False
