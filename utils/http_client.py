@@ -107,6 +107,10 @@ async def _refuse_before_send(event: str, info: dict[str, object]) -> None:
         mfa_step_up.refuse_if_recorded()
 
 
+def derived_base_url(region: str, workspace: str) -> str:
+    return f'https://{workspace}.{region}.alpacon.io'
+
+
 class AlpaconHTTPClient:
     """Pooled async client for the Alpacon API. It never caches a response: reads are
     filtered by the token's permissions, so a hit could outlive a revoked grant."""
@@ -171,7 +175,7 @@ class AlpaconHTTPClient:
             logger.debug('Using configured base URL override: %s', override)
             return override
 
-        base_url = f'https://{workspace}.{region}.alpacon.io'
+        base_url = derived_base_url(region, workspace)
         logger.debug('Generated base URL: %s', base_url)
         return base_url
 

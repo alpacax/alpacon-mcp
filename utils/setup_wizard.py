@@ -5,10 +5,18 @@ import json
 import sys
 from getpass import getpass
 from pathlib import Path
+from urllib.parse import urljoin
 
 from .error_handler import SERVED_REGIONS, validate_region_format
-from .http_client import AlpaconHTTPClient
-from .token_manager import TokenManager
+from .http_client import AlpaconHTTPClient, derived_base_url
+from .token_manager import (
+    TokenFileError,
+    TokenManager,
+    read_token_file,
+    store_token,
+    write_token_file,
+)
+from .types import JsonValue
 
 
 def _region_accepted(region: str) -> bool:
@@ -37,35 +45,63 @@ def get_local_config_path() -> Path:
     return config_dir / 'token.json'
 
 
-def load_existing_config(config_path: Path) -> dict[str, dict[str, str]]:
-    """Load a token.json; an absent or unparseable file reads as empty."""
-    if config_path.exists():
-        try:
-            with open(config_path) as f:
-                config: dict[str, dict[str, str]] = json.load(f)
-            return config
-        except json.JSONDecodeError:
-            return {}
-    return {}
+def load_existing_config(config_path: Path) -> dict[str, JsonValue] | None:
+    """Load a token.json; an absent file reads as empty. None, after printing why, for
+    a file that cannot be read: saving over it would drop the tokens it holds."""
+    if not config_path.exists():
+        return {}
+    try:
+        return read_token_file(config_path)
+    except (TokenFileError, OSError) as e:
+        print(f'❌ Error: Could not read the existing configuration: {e}')
+        print(f'   Fix or move {config_path}, then try again.')
+        return None
 
 
-def save_config(config: dict[str, dict[str, str]], config_path: Path) -> None:
-    with open(config_path, 'w') as f:
-        json.dump(config, f, indent=2)
+def save_config(config: dict[str, JsonValue], config_path: Path) -> None:
+    write_token_file(config, config_path)
 
 
-def test_connection(region: str, workspace: str, token: str) -> bool:
-    """True if a server-list request succeeds with these credentials; any failure is
-    False."""
+def _has_workspace(config: dict[str, JsonValue], region: str, workspace: str) -> bool:
+    workspaces = config.get(region)
+    return isinstance(workspaces, dict) and workspace in workspaces
+
+
+def _api_host(manager: TokenManager, region: str, workspace: str) -> str:
+    return manager.get_base_url_override(region, workspace) or derived_base_url(
+        region, workspace
+    )
+
+
+def _announce_host(
+    config: dict[str, JsonValue], region: str, workspace: str, config_path: Path
+) -> str | None:
+    """Print and return the API host the new token goes to. None, after printing why,
+    when the file cannot be saved or saving would drop a non-object region value."""
+    if not isinstance(config.get(region) or {}, dict):
+        print(
+            f"❌ Error: '{region}' in {config_path} must hold an object of workspaces"
+        )
+        print(f'   Fix or move {config_path}, then try again.')
+        return None
+    try:
+        manager = TokenManager(config_file=str(config_path))
+    except OSError as e:  # it creates the file's directory
+        print(f'❌ Error: Could not create the configuration directory: {e}')
+        return None
+    host = _api_host(manager, region, workspace)
+    print(f'🌐 The token will be sent to {host!r}')  # repr escapes control codes
+    return host
+
+
+def test_connection(host: str, token: str) -> bool:
+    """True if a server-list request to this host succeeds with the token; any failure
+    is False."""
     try:
 
         async def _test() -> bool:
-            client = AlpaconHTTPClient()
-            result = await client.get(
-                region=region,
-                workspace=workspace,
-                endpoint='/api/servers/servers/',
-                token=token,
+            result = await AlpaconHTTPClient().request(
+                'GET', urljoin(host, '/api/servers/servers/'), token=token
             )
             # Check if result contains error
             return result is not None and not (
@@ -116,6 +152,8 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
 
     # Load existing config
     config = load_existing_config(config_path)
+    if config is None:
+        sys.exit(1)
 
     # Get region
     print('\n' + '-' * 60)
@@ -129,6 +167,10 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
         print('❌ Error: Workspace name is required')
         sys.exit(1)
 
+    host = _announce_host(config, region, workspace, config_path)
+    if host is None:
+        sys.exit(1)
+
     # Get API token
     token = getpass('Enter API token (hidden): ').strip()
     if not token:
@@ -136,9 +178,7 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
         sys.exit(1)
 
     # Update config
-    if region not in config:
-        config[region] = {}
-    config[region][workspace] = token
+    store_token(config, region, workspace, token)
 
     # Save config
     try:
@@ -151,7 +191,7 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
 
     # Test connection
     print('\n🔍 Testing connection...')
-    if test_connection(region, workspace, token):
+    if test_connection(host, token):
         print('✅ Connection test successful!')
     else:
         print('⚠️  Connection test failed. Please verify your credentials.')
@@ -167,35 +207,32 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
     print('   2. Restart or reconnect your MCP client')
 
 
+def _print_workspaces(heading: str, config: dict[str, JsonValue] | None) -> None:
+    if config is None:
+        print(f'\n{heading}: (unreadable)')
+        return
+    if not config:
+        print(f'\n{heading}: (none)')
+        return
+    print(f'\n{heading} Configuration:')
+    for region, workspaces in config.items():
+        if not isinstance(workspaces, dict):  # a hand-written note, not a region
+            continue
+        print(f'\n  Region: {region}')
+        for workspace in workspaces:
+            print(f'    - {workspace}')
+
+
 def list_workspaces() -> None:
-    global_config_path = get_global_config_path()
-    global_config = load_existing_config(global_config_path)
-    local_config_path = get_local_config_path()
-    local_config = (
-        load_existing_config(local_config_path) if local_config_path.exists() else {}
-    )
+    global_config = load_existing_config(get_global_config_path())
+    local_config = load_existing_config(get_local_config_path())
 
     print('\n' + '=' * 60)
     print('📋 Configured Workspaces')
     print('=' * 60)
 
-    if global_config:
-        print('\n🌍 Global Configuration:')
-        for region, workspaces in global_config.items():
-            print(f'\n  Region: {region}')
-            for workspace in workspaces.keys():
-                print(f'    - {workspace}')
-    else:
-        print('\n🌍 Global: (none)')
-
-    if local_config:
-        print('\n📁 Local Configuration:')
-        for region, workspaces in local_config.items():
-            print(f'\n  Region: {region}')
-            for workspace in workspaces.keys():
-                print(f'    - {workspace}')
-    else:
-        print('\n📁 Local: (none)')
+    _print_workspaces('🌍 Global', global_config)
+    _print_workspaces('📁 Local', local_config)
 
     print('\n' + '=' * 60)
 
@@ -216,6 +253,8 @@ def add_workspace() -> None:
 
     # Load and update config
     config = load_existing_config(config_path)
+    if config is None:
+        return
 
     region = input('\nEnter region (default: ap1): ').strip() or 'ap1'
     if not _region_accepted(region):
@@ -226,8 +265,12 @@ def add_workspace() -> None:
         print('❌ Error: Workspace name is required')
         return
 
+    host = _announce_host(config, region, workspace, config_path)
+    if host is None:
+        return
+
     # Check if workspace already exists
-    if region in config and workspace in config[region]:
+    if _has_workspace(config, region, workspace):
         overwrite = (
             input(f"⚠️  Workspace '{workspace}' already exists. Overwrite? (y/N): ")
             .strip()
@@ -243,9 +286,7 @@ def add_workspace() -> None:
         return
 
     # Update and save
-    if region not in config:
-        config[region] = {}
-    config[region][workspace] = token
+    store_token(config, region, workspace, token)
 
     try:
         save_config(config, config_path)
@@ -254,7 +295,7 @@ def add_workspace() -> None:
 
         # Test connection
         print('\n🔍 Testing connection...')
-        if test_connection(region, workspace, token):
+        if test_connection(host, token):
             print('✅ Connection test successful!')
         else:
             print('⚠️  Connection test failed. Please verify your credentials.')
@@ -289,7 +330,7 @@ def test_credentials() -> None:
     print('\n✅ Token found')
     print('🔍 Testing API connection...')
 
-    if test_connection(region, workspace, token):
+    if test_connection(_api_host(tm, region, workspace), token):
         print('✅ Connection successful!')
     else:
         print('❌ Connection failed. Please verify your credentials.')

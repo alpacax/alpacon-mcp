@@ -25,43 +25,55 @@ class AuthStatus(TypedDict):
     token_file: str
 
 
+class TokenFileError(ValueError):
+    """A token file that was read but does not hold a JSON object of regions."""
+
+
+def read_token_file(path: Path) -> dict[str, JsonValue]:
+    """Return the file's token object. Raises TokenFileError on unusable content and
+    OSError on a file that cannot be read."""
+    try:
+        content = path.read_text(encoding='utf-8-sig')
+        tokens = json.loads(content) if content.strip() else {}
+    except ValueError as e:  # not JSON, or not UTF-8
+        raise TokenFileError(f'JSON decode error in {path}: {e}') from e
+    if not isinstance(tokens, dict):  # an array or scalar parses too
+        raise TokenFileError(
+            f'{path} must hold a JSON object of regions, found {type(tokens).__name__}'
+        )
+    return tokens
+
+
+def write_token_file(tokens: dict[str, JsonValue], path: Path) -> None:
+    """Write the tokens; a new file is readable by its owner only."""
+    content = json.dumps(tokens, indent=2)  # before opening, which truncates the file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with open(descriptor, 'w', encoding='utf-8') as f:
+        f.write(content)
+
+
+def store_token(
+    tokens: dict[str, JsonValue], region: str, workspace: str, token: str
+) -> None:
+    """Set the workspace's token in place, keeping the other keys of an object entry,
+    such as a pinned ``url``."""
+    workspaces = tokens.get(region)
+    if not isinstance(workspaces, dict):  # absent, or not an object to add to
+        workspaces = tokens[region] = {}
+    entry = workspaces.get(workspace)
+    workspaces[workspace] = (
+        {**entry, 'token': token} if isinstance(entry, dict) else token
+    )
+
+
 class TokenManager:
     """Reads and writes the region -> workspace -> token store in the config file."""
 
     def __init__(self, config_file: str | None = None):
         """Config file: explicit path, else ALPACON_MCP_CONFIG_FILE, else the existing
         ~/.alpacon-mcp/token.json or ./config/token.json, else the global path."""
-        if config_file:
-            # Use specific config file path, expand ~ to home directory
-            expanded_path = os.path.expanduser(config_file)
-            self.token_file = Path(expanded_path)
-            logger.info('Using specified config file: %s', self.token_file)
-        else:
-            # Check environment variable first
-            env_config_file = os.getenv('ALPACON_MCP_CONFIG_FILE')
-            if env_config_file:
-                # Expand ~ to home directory
-                expanded_path = os.path.expanduser(env_config_file)
-                self.token_file = Path(expanded_path)
-                logger.info('Using config file from environment: %s', self.token_file)
-            else:
-                # Use global config by default, fall back to local
-                global_config = Path.home() / '.alpacon-mcp' / 'token.json'
-                local_config = Path('config/token.json')
-
-                if global_config.exists():
-                    self.token_file = global_config
-                    logger.info('Using global config file: %s', self.token_file)
-                elif local_config.exists():
-                    self.token_file = local_config
-                    logger.info('Using local config file: %s', self.token_file)
-                else:
-                    # Default to global config location
-                    self.token_file = global_config
-                    logger.info(
-                        'No config found, will use global location: %s', self.token_file
-                    )
-
+        self.token_file = self._find_token_file(config_file)
         self.config_dir = self.token_file.parent
 
         # Ensure config directory exists
@@ -69,6 +81,31 @@ class TokenManager:
         logger.debug('Config directory created/verified: %s', self.config_dir)
 
         self.tokens = self._load_tokens()
+
+    @staticmethod
+    def _find_token_file(config_file: str | None) -> Path:
+        if config_file:
+            path = Path(os.path.expanduser(config_file))
+            logger.info('Using specified config file: %s', path)
+            return path
+
+        if env_config_file := os.getenv('ALPACON_MCP_CONFIG_FILE'):
+            path = Path(os.path.expanduser(env_config_file))
+            logger.info('Using config file from environment: %s', path)
+            return path
+
+        global_config = Path.home() / '.alpacon-mcp' / 'token.json'
+        if global_config.exists():
+            logger.info('Using global config file: %s', global_config)
+            return global_config
+
+        local_config = Path('config/token.json')
+        if local_config.exists():
+            logger.info('Using local config file: %s', local_config)
+            return local_config
+
+        logger.info('No config found, will use global location: %s', global_config)
+        return global_config
 
     def _load_tokens(self) -> dict[str, JsonValue]:
         """Return the file's token object; {} if missing, unreadable or not one."""
@@ -79,48 +116,24 @@ class TokenManager:
             return {}
 
         try:
-            with open(self.token_file) as f:
-                tokens = json.load(f)
-        except json.JSONDecodeError as e:
-            logger.error('JSON decode error in %s: %s', self.token_file, e)
+            tokens = read_token_file(self.token_file)
+        except TokenFileError as e:
+            logger.error('%s', e)
             return {}
         except OSError as e:
             logger.error('IO error reading %s: %s', self.token_file, e)
             return {}
 
-        if not isinstance(tokens, dict):  # an array or scalar parses too
-            logger.error(
-                '%s must hold a JSON object of regions, found %s',
-                self.token_file,
-                type(tokens).__name__,
-            )
-            return {}
-
         logger.info('Loaded tokens from %s: %s regions', self.token_file, len(tokens))
         return tokens
 
-    def _save_tokens_to_file(
-        self, tokens: dict[str, JsonValue], file_path: Path
-    ) -> None:
-        """Write the tokens to file_path."""
-        # Ensure directory exists
-        file_path.parent.mkdir(exist_ok=True)
-        with open(file_path, 'w') as f:
-            json.dump(tokens, f, indent=2)
-
     def _save_tokens(self) -> None:
         """Persist the tokens to the config file."""
-        self._save_tokens_to_file(self.tokens, self.token_file)
+        write_token_file(self.tokens, self.token_file)
 
     def set_token(self, region: str, workspace: str, token: str) -> dict[str, str]:
         """Store the token under region and workspace, persisting to the config file."""
-        workspaces = self.tokens.get(region)
-        if not isinstance(workspaces, dict):  # absent, or not an object to add to
-            workspaces = self.tokens[region] = {}
-
-        # Simplified structure: region -> workspace -> token (string only)
-        workspaces[workspace] = token
-
+        store_token(self.tokens, region, workspace, token)
         self._save_tokens()
 
         return {

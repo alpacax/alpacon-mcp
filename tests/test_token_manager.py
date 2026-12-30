@@ -4,6 +4,8 @@
 
 import json
 import logging
+import stat
+import sys
 
 import pytest
 
@@ -164,3 +166,33 @@ class TestNonObjectRegionValue:
 
         saved = json.loads((tmp_path / 'token.json').read_text())
         assert saved == {'_comment': 'edited by hand', 'ap1': {'production': 't'}}
+
+
+class TestTokenFileOnDisk:
+    @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX file modes')
+    def test_a_new_file_is_readable_by_its_owner_only(self, tmp_path):
+        path = tmp_path / 'token.json'
+
+        TokenManager(config_file=str(path)).set_token('ap1', 'production', 't')
+
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+    def test_a_file_that_is_not_utf_8_loads_as_empty(self, tmp_path):
+        path = tmp_path / 'token.json'
+        path.write_bytes(b'\xff\xfe{')
+
+        assert TokenManager(config_file=str(path)).get_all_tokens() == {}
+
+    def test_a_byte_order_mark_is_accepted(self, tmp_path):
+        path = tmp_path / 'token.json'
+        path.write_bytes(b'\xef\xbb\xbf{"ap1": {"production": "t"}}')
+
+        assert TokenManager(config_file=str(path)).get_token('ap1', 'production') == 't'
+
+    def test_replacing_a_token_keeps_the_pinned_url(self, token_file):
+        tm = token_file({'ap1': {'production': {'token': 'old', 'url': 'https://x'}}})
+
+        tm.set_token('ap1', 'production', 'new')
+
+        assert tm.get_token('ap1', 'production') == 'new'
+        assert tm.get_base_url_override('ap1', 'production') == 'https://x'
