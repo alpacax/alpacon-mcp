@@ -137,6 +137,11 @@ _INTERPRETER_RE = re.compile(rf'(?:/\S*/)?({_SCRIPT_INTERPRETERS})', re.ASCII)
 _SCRIPT_FILE_RE = re.compile(rf'{_SCRIPT_SUFFIXES}\Z')
 #: Commands that pass the decoded bytes on, so a file they write holds them.
 _PASS_THROUGH = frozenset({'cat', 'tee', 'gunzip', 'gzip', 'zcat', 'xz'})
+#: Commands whose quoted arguments are text, not a command to run.
+_TEXT_COMMANDS = frozenset(
+    {'echo', 'printf', 'grep', 'egrep', 'fgrep', 'rg', 'sed', 'git', 'gh', 'logger'}
+)
+_MAX_DECODERS = 20
 #: Words that run the command after them, and their options that take a value.
 _COMMAND_PREFIXES = frozenset({'sudo', 'env', 'nohup', 'exec', 'time', 'command'})
 _PREFIX_OPTION_WITH_VALUE_RE = re.compile(
@@ -153,6 +158,14 @@ class _Stage:
     decodes: bool = False
     saves_script: bool = False
     stdin_replaced: bool = False
+    stdout_replaced: bool = False
+
+
+class _Source(NamedTuple):
+    """Where a decoder runs: the quote open there and the groups around it."""
+
+    outer: str
+    groups: str
 
 
 class _Options(NamedTuple):
@@ -319,47 +332,105 @@ def _spans_lines(command: str) -> bool:
     return False
 
 
-def _open_quotes(command: str, positions: set[int]) -> dict[int, str]:
-    """The quote open at each position, or an empty string."""
+def _comment_end(command: str, at: int, quotes: str) -> int:
+    """The index of the line break or closing quote that ends a comment."""
+    while at < len(command) and command[at] != '\n' and command[at] not in quotes:
+        at += 1
+    return at
+
+
+def _decoded_sources(command: str, decoders: set[int]) -> dict[int, _Source]:
+    """The places a shell runs a decoder from, without comments and quoted text.
+
+    Text such as an echo argument counts as its command, which may pass it on.
+    """
     # An apostrophe in a heredoc's body opens nothing.
     per_line = _HEREDOC_RE.search(command) is not None
-    quotes: dict[int, str] = {}
-    quote = ''
-    at = 0
+    sources: dict[int, _Source] = {}
+    # Each open quote, with the command and the number of groups it opened in.
+    quotes: list[tuple[str, int, int]] = []
+    groups = ''
+    start = at = 0
+    # The start of a command whose quoted arguments are only text.
+    text_command = -1
+    in_text = False
+    # The number of groups around a $(...) inside quoted text.
+    resume = -1
     while at < len(command):
-        if at in positions:
-            quotes[at] = quote
         char = command[at]
-        if char == '\\' and quote != "'":
+        opened = ''.join(quote[0] for quote in quotes)
+        if at in decoders:
+            outer = (opened[:-1] if in_text else opened)[:1]
+            place = start if in_text else at
+            sources.setdefault(place, _Source(outer, groups.rpartition('$')[2]))
+        if char == '\\' and not (opened[:1] == "'" == command[at + 1 : at + 2]):
+            if at == start and command[at + 1 : at + 2] == '\n':
+                start = at + 2
             at += 1
         elif char == '\n' and per_line:
-            quote = ''
-        elif quote:
-            quote = '' if char == quote else quote
+            quotes, groups, in_text, resume = [], '', False, -1
+            start = at + 1
+        elif char in opened:
+            _, start, depth = quotes[opened.index(char)]
+            del quotes[opened.index(char) :]
+            groups, in_text, resume = groups[:depth], False, -1
+        elif in_text:
+            if opened[-1] == '"' and (char == '`' or command.startswith('$(', at)):
+                in_text, resume = False, len(groups)
+                groups += '$'
+                at += char == '$'
+                start = at + 1
         elif char in '\'"':
-            quote = char
-        elif char == '#' and command[at - 1 : at].strip() == '':
-            end = command.find('\n', at)
-            at = len(command) if end < 0 else end
+            quotes.append((char, start, len(groups)))
+            if text_command != start:
+                words = _command_words(command[start:at].split(None, 8))
+                if words and words[0].rpartition('/')[2] in _TEXT_COMMANDS:
+                    text_command = start
+            in_text = text_command == start
+            if not in_text:
+                start = at + 1
+        elif char == '#' and (at == start or command[at - 1].isspace()):
+            at = _comment_end(command, at, opened)
             continue
+        elif char == '(' or command.startswith(('$(', '<(', '>('), at):
+            groups += '(' if char == '(' else '$'
+            at += char != '('
+            start = at + 1
+        elif char == ')':
+            depth = quotes[-1][2] if quotes else 0
+            groups = groups[: max(depth, groups.rfind('('), groups.rfind('$'))]
+            start = at + 1
+            if len(groups) == resume:
+                in_text, resume, start = True, -1, quotes[-1][1]
+        elif char == '{' and at == start and command[at + 1 : at + 2].isspace():
+            groups += '{'
+            start = at + 1
+        elif char == '}' and at == start and groups[-1:] == '{':
+            groups = groups[:-1]
+            start = at + 1
+        elif char in ';&|\n`' or (at == start and char.isspace()):
+            start = at + 1
         at += 1
-    return quotes
+    return sources
 
 
 def _pipeline(
-    command: str, start: int, outer: str, decoders: set[int]
+    command: str, start: int, sources: dict[int, _Source]
 ) -> tuple[list[_Stage], set[int]]:
     """The stages of the pipeline from a decoder on, and the decoders in it.
 
-    outer is the quote open there, as in ssh web '...'. Where it closes, the
-    output goes on to what follows the outer command.
+    Where an open quote, as in ssh web '...', or a group closes, the output goes
+    on to what follows it.
     """
+    outer, groups = sources[start]
     stages = [_Stage()]
     found: set[int] = set()
     word: list[str] | None = None
     #: What the next word is: an argument, stdout's file or another target.
     target: Literal['', 'stdout', 'other'] = ''
     closed = False
+    # The groups opened since the pipeline ended, or None before that.
+    after: str | None = None
 
     def end_word() -> None:
         nonlocal word, target
@@ -375,7 +446,31 @@ def _pipeline(
     at = start
     while at < len(command):
         char = command[at]
-        if at in decoders:
+        if after is not None:
+            word_start = command[at - 1] in ' \t\n;&|()'
+            if char == '\\':
+                at += 1
+            elif char in '\'"':
+                end = -1 if char == outer else _quote_end(command, at)
+                if end < 0:
+                    outer = '' if char == outer else outer
+                    after, closed = None, True
+                else:
+                    at = end
+            elif char == '#' and word_start:
+                at = _comment_end(command, at, outer) - 1
+            elif char == '(' or (char == '{' and word_start):
+                after += char
+            elif char == ')' or (char == '}' and word_start):
+                opening = '(' if char == ')' else '{'
+                if after[-1:] == opening:
+                    after = after[:-1]
+                elif not after and groups[-1:] == opening:
+                    groups = groups[:-1]
+                    after, closed = None, True
+            at += 1
+            continue
+        if at in sources:
             stages[-1].decodes = True
             found.add(at)
         if char == '\\':
@@ -410,6 +505,8 @@ def _pipeline(
             if char == '<' and descriptor in {'', '0'} and not closed:
                 stages[-1].stdin_replaced = True
             target = 'stdout' if char != '<' and descriptor in {'', '1'} else 'other'
+            if target == 'stdout':
+                stages[-1].stdout_replaced = True
             while command[at + 1 : at + 2] in {'<', '>'}:
                 at += 1
             if command[at + 1 : at + 2] in {'&', '|'}:
@@ -417,17 +514,25 @@ def _pipeline(
         elif char == '|':
             end_word()
             if command[at + 1 : at + 2] == '|':
-                break
-            if command[at + 1 : at + 2] == '&':
-                at += 1
-            stages.append(_Stage())
-            closed = False
+                if not (groups or outer):
+                    break
+                after = ''
+            else:
+                at += command[at + 1 : at + 2] == '&'
+                stages.append(_Stage())
+                closed = False
         elif char == '(' and (target or command[at - 1] == '$'):
             end = command.find(')', at)
             if end < 0:
                 break
             word = [*(word or []), command[at : end + 1]]
             at = end
+        elif char == ')' and groups[-1:] == '(':
+            end_word()
+            groups, closed = groups[:-1], True
+        elif char in ';&' and (groups or outer):
+            end_word()
+            after = ''
         elif char in ';&()`':
             break
         elif char == '#' and word is None:
@@ -438,7 +543,9 @@ def _pipeline(
             end_word()
             # A line break after a pipe only wraps the line.
             if len(stages) == 1 or stages[-1] != _Stage():
-                break
+                if not (groups or outer):
+                    break
+                after = ''
         elif char.isspace():
             end_word()
         elif word is None:
@@ -472,7 +579,9 @@ def _command_words(words: list[str]) -> list[str]:
 def _runs_decoded_script(stages: list[_Stage]) -> bool:
     """Whether decoded bytes reach an interpreter as its program, or a script file."""
     decoded = unchanged = False
-    for stage in stages:
+    for previous, stage in zip([_Stage(), *stages], stages, strict=False):
+        if previous.stdout_replaced:
+            decoded = unchanged = False
         if stage.decodes:
             decoded = unchanged = True
             if stage.saves_script:
@@ -501,13 +610,15 @@ def _runs_decoded_script(stages: list[_Stage]) -> bool:
 def _decodes_a_script(command: str) -> bool:
     """Whether a line decodes a payload and runs it or saves it as a script."""
     decoders = {match.start() for match in _DECODE_RE.finditer(command)}
-    quotes = _open_quotes(command, decoders) if decoders else {}
-    for start in sorted(decoders):
-        if start in decoders:
-            stages, found = _pipeline(command, start, quotes.get(start, ''), decoders)
+    sources = _decoded_sources(command, decoders) if decoders else {}
+    read: set[int] = set()
+    # The limit keeps a line of nothing but decoders from taking long.
+    for start in sorted(sources)[:_MAX_DECODERS]:
+        if start not in read:
+            stages, found = _pipeline(command, start, sources)
             if _runs_decoded_script(stages):
                 return True
-            decoders -= found
+            read |= found
     return False
 
 

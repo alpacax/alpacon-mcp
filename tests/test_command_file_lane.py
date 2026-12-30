@@ -935,6 +935,11 @@ class TestFinishedScriptPointsAtExecuteFile:
             'base64 -d /tmp/x.b64 | bash -e</dev/null',
             'base64 -d /tmp/x.b64 | sudo -u deploy bash /srv/load.sh',
             "bash --norc -o noexec <<'EOF'\necho hi\nEOF",
+            'echo ready # base64 -d /tmp/x.b64 | sudo -u deploy bash',
+            "printf '%s\\n' 'base64 -d /tmp/x.b64 | sudo -u deploy bash'",
+            'ssh web \'echo "base64 -d /tmp/x.b64 | bash"\'',
+            "git commit -m 'base64 -d /tmp/x.b64 | bash'",
+            "bash -c '# base64 -d /tmp/x.b64 | bash'",
             'sudo bash /srv/x.sh',
             'cd /srv && bash /srv/x.sh',
             "bash /srv/x.sh 'a b'",
@@ -968,6 +973,9 @@ class TestFinishedScriptPointsAtExecuteFile:
             'base64 -d /tmp/x.b64 | bash -s -- <(printf hello)',
             "base64 -d /tmp/x.b64 | tr -d '\\r' > /tmp/x.sh",
             'bash -c \'echo "a|\nb"\'',
+            'echo "$(base64 -d /tmp/x.b64 | bash)"',
+            "echo 'base64 -d /tmp/x.b64 | bash' | bash",
+            "echo 'base64 -d /tmp/x.b64 | bash' > /tmp/x.sh",
         ],
     )
     def test_a_command_that_carries_a_script_gets_the_hint(self, command):
