@@ -631,7 +631,8 @@ uvx alpacon-mcp
 docker build -t alpacon-mcp .
 # The default command is main_http.py (needs AUTH0_*); this runs the stdio server
 # from the mounted token instead, which the container's uid 200 must be able to read.
-# On a Linux host, hand the directory over first: sudo chown -R 200:200 config/
+# On a Linux host, hand that file over first (you then need sudo to read or change it):
+#   sudo chown 200:200 config/token.json
 docker run -i -v $(pwd)/config:/app/config:ro \
   -e ALPACON_MCP_CONFIG_FILE=/app/config/token.json alpacon-mcp python main.py
 ```
