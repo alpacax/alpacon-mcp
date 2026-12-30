@@ -70,6 +70,14 @@ class TokenManager:
 
         self.tokens = self._load_tokens()
 
+    def use_config_file(self, config_file: str) -> None:
+        """Switch to config_file in place, so modules that already imported the shared
+        manager use it too."""
+        named = TokenManager(config_file)
+        self.token_file = named.token_file
+        self.config_dir = named.config_dir
+        self.tokens = named.tokens
+
     def _load_tokens(self) -> dict[str, JsonValue]:
         """Return the file's token object; {} if missing, unreadable or not one."""
         if not self.token_file.exists():

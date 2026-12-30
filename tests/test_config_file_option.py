@@ -1,0 +1,156 @@
+"""Which token file a started server uses, for each way of naming one.
+
+Each case needs a fresh process: importing ``server`` already creates the shared token
+manager, so only a real start shows whether ``--config-file`` still takes effect.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# Replaces only the blocking serve loop, then reports the tokens the tools would use.
+PROBE = """
+import asyncio, json, runpy, sys
+from mcp.server import MCPServer
+
+def report(*args, **kwargs):
+    from tools.workspace_tools import list_workspaces
+    from utils import common
+    from utils.token_manager import get_token_manager
+
+    listed = asyncio.run(list_workspaces())
+    print(json.dumps({
+        'listed': [w['workspace'] for w in listed['data']['workspaces']],
+        'tool_token': {
+            name: common.validate_token('ap1', name)
+            for name in ('default', 'from-env', 'named')
+            if common.validate_token('ap1', name)
+        },
+        'token_file': str(get_token_manager().token_file),
+        'one_manager': common.token_manager is get_token_manager(),
+    }))
+
+MCPServer.run = report
+"""
+MAIN = PROBE + "runpy.run_path('main.py', run_name='__main__')\n"
+RUN = PROBE + 'import server; server.run(config_file=sys.argv[1])\n'
+PREPARE = (
+    PROBE
+    + 'import server; server.prepare(sys.argv[1], config_file=sys.argv[2]); report()\n'
+)
+
+
+def _write_tokens(path: Path, workspace: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({'ap1': {workspace: f'{workspace}-token'}}))
+    return path
+
+
+@pytest.fixture
+def home(tmp_path: Path) -> Path:
+    """A home directory whose default token file knows the workspace ``default``."""
+    _write_tokens(tmp_path / '.alpacon-mcp' / 'token.json', 'default')
+    return tmp_path
+
+
+def _start(home: Path, code: str, *argv: str, **env: str) -> dict[str, object]:
+    inherited = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(('ALPACON_', 'AUTH0_'))
+    }
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, '-c', code, *argv],
+        cwd=REPO_ROOT,
+        env={**inherited, 'HOME': str(home), **env},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    report: dict[str, object] = json.loads(result.stdout)
+    return report
+
+
+def _uses(path: Path, workspace: str) -> dict[str, object]:
+    return {
+        'listed': [workspace],
+        'tool_token': {workspace: f'{workspace}-token'},
+        'token_file': str(path),
+        'one_manager': True,
+    }
+
+
+def test_main_uses_the_file_named_by_the_option(home: Path) -> None:
+    named = _write_tokens(home / 'named.json', 'named')
+
+    assert _start(home, MAIN, '--config-file', str(named)) == _uses(named, 'named')
+
+
+def test_the_option_wins_over_the_environment_variable(home: Path) -> None:
+    named = _write_tokens(home / 'named.json', 'named')
+    from_env = _write_tokens(home / 'env.json', 'from-env')
+
+    started = _start(
+        home,
+        MAIN,
+        '--config-file',
+        str(named),
+        ALPACON_MCP_CONFIG_FILE=str(from_env),
+    )
+
+    assert started == _uses(named, 'named')
+
+
+def test_without_the_option_the_environment_variable_wins(home: Path) -> None:
+    from_env = _write_tokens(home / 'env.json', 'from-env')
+
+    started = _start(home, MAIN, ALPACON_MCP_CONFIG_FILE=str(from_env))
+
+    assert started == _uses(from_env, 'from-env')
+
+
+def test_without_the_option_or_the_variable_the_default_file_is_used(
+    home: Path,
+) -> None:
+    default = home / '.alpacon-mcp' / 'token.json'
+
+    assert _start(home, MAIN) == _uses(default, 'default')
+
+
+def test_run_uses_the_named_file(home: Path) -> None:
+    named = _write_tokens(home / 'named.json', 'named')
+
+    assert _start(home, RUN, str(named)) == _uses(named, 'named')
+
+
+@pytest.mark.parametrize('transport', ['stdio', 'streamable-http'])
+def test_prepare_uses_the_named_file(home: Path, transport: str) -> None:
+    named = _write_tokens(home / 'named.json', 'named')
+
+    assert _start(home, PREPARE, transport, str(named)) == _uses(named, 'named')
+
+
+@pytest.mark.parametrize('content', [None, '{not json'])
+def test_a_missing_or_malformed_named_file_leaves_no_tokens(
+    home: Path, content: str | None
+) -> None:
+    named = home / 'named.json'
+    if content is not None:
+        named.write_text(content)
+
+    started = _start(home, MAIN, '--config-file', str(named))
+
+    assert started == {
+        'listed': [],
+        'tool_token': {},
+        'token_file': str(named),
+        'one_manager': True,
+    }
