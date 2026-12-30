@@ -928,10 +928,40 @@ class RefusalRendering(NamedTuple):
     typed_message: str | None = None
     command_acl_delete: bool = False
     command_acl_save: bool = False
+    work_session_write: bool = False
 
 
 DEFAULT_REFUSAL_RENDERING = RefusalRendering()
 LEGACY_REFUSAL_RENDERING = RefusalRendering(read_outcome=False)
+
+
+def _change_info_hint(code: str | None, fields: JsonValue) -> str | None:
+    if code == 'work_session_recovery_required':
+        return (
+            'A change needs a recovery plan with visible text. Set recovery to what '
+            'you will do if it goes wrong: undo it, or restore the service another way. '
+            'No approver was asked about this change.'
+        )
+    if code == 'work_session_change_info_locked':
+        return (
+            "The approved session's change information can't be edited. "
+            'Open a new session for different work.'
+        )
+    if not isinstance(fields, dict):
+        return None
+
+    # Field messages can echo input. Give guidance only for known paths.
+    hints = []
+    if fields.get('change_info.kind'):
+        hints.append('Set kind to read, change or emergency_change.')
+    if fields.get('change_info.recovery'):
+        hints.append('Keep recovery to 500 characters or fewer.')
+    if fields.get('change_info.reference'):
+        hints.append(
+            'Keep reference on one line of at most 128 characters. '
+            'Remove control characters, bidirectional formatting and invisible characters.'
+        )
+    return ' '.join(hints) or None
 
 
 def _command_rule_errors(fields: JsonValue) -> dict[str, list[dict[str, str]]]:
@@ -1125,6 +1155,12 @@ def unwrap_http_result(
             hint = _ERROR_CODE_HINT.get(code)
             if code == 'command_acl_moved' and serves_ledger_tools():
                 hint = COMMAND_ACL_MOVED_STDIO_HINT
+    if (
+        hint is None
+        and rendering.work_session_write
+        and status_code == HTTPStatus.BAD_REQUEST
+    ):
+        hint = _change_info_hint(code, body.get('field_errors') if body else None)
     if hint is None and not server_reason and not has_call:
         hint = refusal_hint(refusal.get('gate'), refusal.get('missing'))
     message = _with_refusal_hint(message, hint)

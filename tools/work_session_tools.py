@@ -3,7 +3,7 @@
 import json
 from functools import partial
 from http import HTTPStatus
-from typing import Annotated, NotRequired, TypedDict
+from typing import Annotated, Literal, NotRequired, TypedDict
 
 from mcp.types import ToolAnnotations
 from pydantic import Field, StrictBool
@@ -17,6 +17,7 @@ from utils.common import (
     WORK_SESSION_PAUSED_NEXT_ACTION,
     WORK_SESSION_SCOPE_GUIDANCE,
     WORK_SESSION_STATUS_PAUSED,
+    RefusalRendering,
     build_list_params,
     error_response,
     exclude_none,
@@ -153,6 +154,42 @@ _SESSION_DESCRIPTION = (
     'the action, and what will not be touched; a bare word like "maintenance" gives '
     'the approver nothing to decide on. Markdown supported.'
 )
+
+_ChangeKind = Annotated[
+    Literal['read', 'change', 'emergency_change'] | None,
+    Field(
+        description=(
+            'Always state it. `read` if nothing on the server will change. '
+            '`change` for a planned change, including a deployment. '
+            '`emergency_change` to fix an incident or an urgent vulnerability now.'
+        )
+    ),
+]
+_Recovery = Annotated[
+    str | None,
+    Field(
+        description=(
+            'Required for `change`. In up to 500 characters, say what you will do '
+            'if it goes wrong: undo it, or restore the service another way.'
+        )
+    ),
+]
+_Reference = Annotated[
+    str | None,
+    Field(
+        description='The ticket or incident ID, if there is one. Up to 128 characters on one line.'
+    ),
+]
+
+
+def _warn_if_change_info_missing(response: ToolResponse, sent: bool) -> None:
+    session = response.get('data')
+    if sent and isinstance(session, dict) and 'change_info' not in session:
+        response['warning'] = (
+            "This server doesn't store change information yet, so the approver "
+            "didn't see the kind, ticket or recovery plan."
+        )
+
 
 _UPDATE_SCOPES_DESCRIPTION = (
     'Replaces the whole scope list, so list every scope the session keeps. '
@@ -395,6 +432,9 @@ async def work_session_create(
     ] = None,
     sudo_commands: sudo.SudoCommands = None,
     sudo_reason: sudo.SudoReason = None,
+    kind: _ChangeKind = None,
+    recovery: _Recovery = None,
+    reference: _Reference = None,
     **kwargs: str,
 ) -> ToolResponse:
     """Create a Work Session for auditable, approval-gated infrastructure access."""
@@ -414,6 +454,9 @@ async def work_session_create(
         data['title'] = title
     if target_account_username:
         data['target_account_username'] = target_account_username
+    change_info = exclude_none(kind=kind, recovery=recovery, reference=reference)
+    if change_info:
+        data['change_info'] = change_info
 
     if sudo_commands:
         data['sudo_policies'] = [sudo.new_policy(sudo_commands, sudo_reason)]
@@ -430,6 +473,7 @@ async def work_session_create(
 
     if err := unwrap_http_result(
         result,
+        RefusalRendering(work_session_write=bool(change_info)),
         default_message='Failed to create Work Session',
         region=region,
         workspace=workspace,
@@ -460,6 +504,12 @@ async def work_session_create(
     else:
         response = success_response(data=result, region=region, workspace=workspace)
     response = attach_admission_state(response)
+    _warn_if_change_info_missing(response, bool(change_info))
+    if kind is None and isinstance(result, dict) and 'change_info' in result:
+        response['advice'] = (
+            'Tell the approver what this session does: add kind="read", or '
+            'kind="change" with recovery="what you will do if it goes wrong".'
+        )
 
     if sudo_commands:
         return sudo.check_result(response, sudo_commands, create=True)
@@ -686,7 +736,9 @@ async def work_session_list(
         'Use sudo_policies to replace the whole list. Choose one per call. '
         'If it lacks sudo, include every scope to keep plus sudo in the same call. '
         'A person approves in the web console. Check data.sudo_policies with work_session_get. '
-        'Other edits to pending sessions apply immediately. Approved/active sessions go through '
+        'Edit kind, recovery, or reference while pending. '
+        'An edit can start approval over. The result says so when it does. '
+        'Approved/active sessions go through '
         'the modification flow—when the server queues an approval request, this '
         'tool returns status="pending_approval" and the changes only apply after '
         f'a human approves them out-of-band. {approval_wait.GUIDANCE} Verify the change. '
@@ -719,6 +771,9 @@ async def work_session_update(
     ] = None,
     sudo_commands: sudo.SudoCommands = None,
     sudo_reason: sudo.SudoReason = None,
+    kind: _ChangeKind = None,
+    recovery: _Recovery = None,
+    reference: _Reference = None,
     **kwargs: str,
 ) -> ToolResponse:
     """Partially update a Work Session."""
@@ -747,6 +802,9 @@ async def work_session_update(
         expires_at=expires_at,
         sudo_policies=sudo_policies,
     )
+    change_info = exclude_none(kind=kind, recovery=recovery, reference=reference)
+    if change_info:
+        data['change_info'] = change_info
 
     if sudo_commands:
         session = await http_client.get(
@@ -779,7 +837,8 @@ async def work_session_update(
     if not data:
         return error_response(
             'No fields to update. Provide at least one of: '
-            'title, description, scopes, servers, expires_at, sudo_policies, sudo_commands.',
+            'title, description, scopes, servers, expires_at, sudo_policies, sudo_commands, '
+            'kind, recovery, reference.',
             session_id=session_id,
             region=region,
             workspace=workspace,
@@ -795,6 +854,7 @@ async def work_session_update(
 
     if err := unwrap_http_result(
         result,
+        RefusalRendering(work_session_write=bool(change_info)),
         default_message='Failed to update Work Session',
         session_id=session_id,
         region=region,
@@ -805,8 +865,11 @@ async def work_session_update(
         return err
 
     # Queued modification (server 202): http_client hides 2xx status codes, so branch on the body marker (ADR 0015).
-    if isinstance(result, dict) and result.get('pending_modification_request'):
-        queued = pending_approval_response(
+    pending_change = (
+        result.get('pending_modification_request') if isinstance(result, dict) else None
+    )
+    if pending_change:
+        response = pending_approval_response(
             'This update was queued as a modification request and is pending '
             'human approval. A human must approve it out-of-band (Alpacon web '
             'console or Slack) before the requested changes apply. Check '
@@ -819,27 +882,29 @@ async def work_session_update(
             workspace=workspace,
         )
         if 'sudo_policies' in data:
-            queued['message'] = (
+            response['message'] = (
                 'This change needs approval from a person in the web console.'
             )
-            queued['next_action'] = (
+            response['next_action'] = (
                 'Ask a person to review the change in the web console. '
                 'Follow the change with work_session_get until pending_modification_request clears, '
                 'then check whether the change was applied. Do not send the update again.'
             )
         if (state := admission_state(result)) is not None:
-            queued['admission_state'] = state
-        if sudo_commands:
-            return sudo.check_result(queued, sudo_commands, create=False)
-        return offer_change(queued, result['pending_modification_request'])
-
-    response = attach_admission_state(
-        success_response(
-            data=result, session_id=session_id, region=region, workspace=workspace
+            response['admission_state'] = state
+    else:
+        response = attach_admission_state(
+            success_response(
+                data=result, session_id=session_id, region=region, workspace=workspace
+            )
         )
-    )
+    _warn_if_change_info_missing(response, bool(change_info))
+    if isinstance(result, dict) and result.get('approval_restarted') is True:
+        response['advice'] = 'Approvers are asked again. Votes start over.'
     if sudo_commands:
         return sudo.check_result(response, sudo_commands, create=False)
+    if pending_change:
+        return offer_change(response, pending_change)
     return offer_admission_wait(response, result, session_id)
 
 

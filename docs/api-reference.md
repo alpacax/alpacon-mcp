@@ -1208,9 +1208,21 @@ A Work Session is the unit of authorized work: a scope, a set of servers, an exp
 
 If the task changes system files, packages or system services or reads protected files or logs, open the session with `scopes=["command","sudo"]`. You can request the scope before you know the exact commands. If you know them, name them in `sudo_commands`. Adding sudo later usually asks a person a second time. If your account can do the whole task itself, such as editing its own files or restarting its own user service, `scopes=["command"]` is enough.
 
-Open a session. **Parameters:** `workspace`, `scopes` (array; agents may request `command` for `execute_command` and `execute_file`, `webftp` for file transfers, `tunnel` for port forwarding, and `sudo` for privilege elevation), `servers` (array of UUIDs), `expires_at` (ISO 8601), `description`, `title` (optional), `target_account_username` (optional; the OS account commands will run as, such as `root`—set it when you intend to run as another account so it is approved with the session, then pass the same account as `username` to `execute_command` and `execute_file`; running directly as `root` is declared here, while the `sudo` scope is for elevation from another account; sent only when given), `sudo_commands` (optional list of full commands, one per item), `sudo_reason` (optional text explaining why they need root), `region` (`ap1` or `us1`, optional). Leave out `sudo` and its options. Naming commands adds the `sudo` scope. Use wildcards only when the task requires them. A person approves named commands in the web console.
+Open a session. **Parameters:** `workspace`, `scopes` (array; agents may request `command` for `execute_command` and `execute_file`, `webftp` for file transfers, `tunnel` for port forwarding, and `sudo` for privilege elevation), `servers` (array of UUIDs), `expires_at` (ISO 8601), `description`, `kind` (optional), `recovery` (optional), `reference` (optional), `title` (optional), `target_account_username` (optional; the OS account commands will run as, such as `root`—set it when you intend to run as another account so it is approved with the session, then pass the same account as `username` to `execute_command` and `execute_file`; running directly as `root` is declared here, while the `sudo` scope is for elevation from another account; sent only when given), `sudo_commands` (optional list of full commands, one per item), `sudo_reason` (optional text explaining why they need root), `region` (`ap1` or `us1`, optional). Leave out `sudo` and its options. Naming commands adds the `sudo` scope. Use wildcards only when the task requires them. A person approves named commands in the web console.
 
 `description` is prose for the human who approves the session. It is not a command list and nothing in it is executed; commands run via `execute_command` once the session is active. Be specific: name the targets, the action, and what will not be touched, since a bare word like "maintenance" gives the approver nothing to decide on. Markdown is supported.
+
+Tell the approver what you plan to do. These optional arguments supplement the required `description` and grant no access.
+
+| Argument | What to send |
+|---|---|
+| `kind` | Use `read` if nothing on the server will change, `change` for planned work such as a deployment, or `emergency_change` to fix an incident or an urgent vulnerability now. |
+| `recovery` | Say how you will undo the change or restore service another way, in up to 500 characters. Alpacon requires visible text for `change`. Recovery is optional for `read` and `emergency_change`. |
+| `reference` | Give the ticket or incident ID if you have one. Use at most 128 characters on one line and omit control characters, bidirectional formatting, and invisible characters. |
+
+Both create and update send only the supplied values under `change_info`. The result preserves `data.change_info` when present. A create without `kind` adds top-level `advice` only if the server returns `change_info`. With an older server that omits `change_info`, calls that use the existing arguments produce the same result. If you send change information to that server, the result includes a top-level `warning` that the approver did not see it. Follow the approval wait for the session you just created.
+
+On HTTP 400, check `error_code` and `message`. For `work_session_recovery_required`, add `recovery` and try again. No approver was asked. For a field validation error, the message names the change information to correct.
 
 A session that needs human approval comes back with `status="pending_approval"`, and no command or file transfer runs in it until a human approves it in the Alpacon web console or Slack. Sessions with named sudo commands require approval in the web console. Surface it to a person once, then follow `next_tool_call` with `work_session_get` and proceed once `data.status` is `active`; stop if it is `rejected`, `cancelled`, `expired`, `revoked`, or `completed`, since those never become active.
 
@@ -1277,7 +1289,11 @@ A caller who manages the session (its assignee, the owner of its token, the dire
 
 ### `work_session_update`
 
-**Parameters:** `session_id`, `title` (optional), `description` (optional), `scopes` (optional), `servers` (optional), `expires_at` (optional), `sudo_policies` (optional), `sudo_commands` (optional), `sudo_reason` (optional)
+**Parameters:** `session_id`, `title` (optional), `description` (optional), `scopes` (optional), `servers` (optional), `expires_at` (optional), `sudo_policies` (optional), `sudo_commands` (optional), `sudo_reason` (optional), `kind` (optional), `recovery` (optional), `reference` (optional)
+
+While the session is pending, send just the [change information](#work_session_create) you want to edit. For example, send only `reference="OPS-482"` to correct a ticket. Use an empty string to clear the ticket or recovery text. A planned change still needs a recovery plan.
+
+An edit can start approval over. When the server sends `data.approval_restarted: true`, `advice` says “Approvers are asked again. Votes start over.” Use the new `data.approval_request_id`. After approval, a change to `kind`, `recovery`, or `reference` returns HTTP 400 with `error_code="work_session_change_info_locked"`. Open a new session for different work.
 
 If you need sudo later, use `work_session_update` on the same active session. Pass the full commands in `sudo_commands`. Leave out `sudo` and its options. If the session lacks `sudo`, include every scope to keep plus `sudo`. A person approves the commands in the web console. The tool reads the session first and adds one policy, keeping existing policies. Wait for any pending change before adding more commands. Repeating a request after a decision can add another policy. When `pending_modification_request` clears, check `data.sudo_policies` with `work_session_get`. If the commands are missing, the change was refused or cancelled.
 

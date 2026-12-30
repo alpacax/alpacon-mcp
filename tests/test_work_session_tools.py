@@ -1,12 +1,13 @@
 """Unit tests for work_session_tools module."""
 
 import copy
+import json
 from http import HTTPStatus
 from inspect import signature
 
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import CallToolResult
+from mcp.types import CallToolResult, TextContent
 
 from server import mcp
 from tests.conftest import (
@@ -29,6 +30,7 @@ from tools.work_session_tools import (
     work_session_update,
 )
 from utils import cursor_pagination
+from utils.types import ToolResponse
 
 mock_http_client = http_client_fixture('tools.work_session_tools')
 
@@ -37,6 +39,324 @@ SESSION_ID = '550e8400-e29b-41d4-a716-446655440020'
 WEBSH_SESSION_ID = '550e8400-e29b-41d4-a716-446655440030'
 UNKNOWN_SESSION_ID = '550e8400-e29b-41d4-a716-446655440099'
 SUDO_POLICY_ID = '550e8400-e29b-41d4-a716-446655440040'
+
+_CREATE_ARGS = {
+    'workspace': 'testworkspace',
+    'region': 'ap1',
+    'scopes': ['command'],
+    'servers': [SERVER_ID],
+    'expires_at': '2027-01-10T13:00:00Z',
+    'description': 'Inspect nginx on the payment server.',
+}
+_UPDATE_ARGS = {'session_id': SESSION_ID, 'workspace': 'testworkspace', 'region': 'ap1'}
+
+
+async def _session_call(name: str, **changes: str) -> ToolResponse:
+    args = _CREATE_ARGS if name == 'work_session_create' else _UPDATE_ARGS
+    result = await mcp.call_tool(name, {**args, **changes})
+    assert isinstance(result, CallToolResult)
+    assert isinstance(result.structured_content, dict)
+    return result.structured_content
+
+
+@pytest.mark.asyncio
+class TestChangeInfo:
+    @pytest.mark.parametrize('name', ['work_session_create', 'work_session_update'])
+    async def test_optional_arguments_explain_the_choices(self, name):
+        schema = next(t.input_schema for t in await mcp.list_tools() if t.name == name)
+        fields = schema['properties']
+        assert {'kind', 'recovery', 'reference'}.isdisjoint(schema['required'])
+        assert fields['kind']['anyOf'][0]['enum'] == [
+            'read',
+            'change',
+            'emergency_change',
+        ]
+        assert 'Always state it' in fields['kind']['description']
+        assert 'including a deployment' in fields['kind']['description']
+        assert 'urgent vulnerability' in fields['kind']['description']
+        assert 'Required for' in fields['recovery']['description']
+        assert 'restore the service another way' in fields['recovery']['description']
+        assert 'ticket or incident ID' in fields['reference']['description']
+
+    async def test_update_description_explains_approval_restarts(self):
+        description = (await tool_descriptions())['work_session_update']
+
+        assert (
+            'An edit can start approval over. The result says so when it does.'
+        ) in description
+
+    async def test_unknown_kind_is_rejected_by_the_schema(
+        self, mock_http_client, mock_token_manager
+    ):
+        with pytest.raises(ToolError, match='kind'):
+            await _session_call('work_session_create', kind='emergency-change')
+        mock_http_client.post.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        'info',
+        [
+            {'kind': 'read'},
+            {'kind': 'emergency_change'},
+            {
+                'kind': 'emergency_change',
+                'reference': 'SEC-482',
+                'recovery': 'Reinstall nginx 1.27.3 and restore the saved config.',
+            },
+            {'kind': 'change', 'recovery': 'Restore the saved config.'},
+        ],
+    )
+    async def test_create_sends_only_declared_values_and_keeps_the_wait(
+        self, info, mock_http_client, mock_token_manager
+    ):
+        stored = {'reference': '', 'recovery': '', **info}
+        body = work_session_body(
+            status='pending', risk_band_pending=True, change_info=stored
+        )
+        mock_http_client.post.return_value = body
+
+        response = await _session_call('work_session_create', **info)
+
+        sent = mock_http_client.post.call_args.kwargs['data']
+        assert sent['description'] == _CREATE_ARGS['description']
+        assert sent['change_info'] == info
+        assert info.keys().isdisjoint(sent)
+        assert response['data'] == body
+        assert response['status'] == 'pending_approval'
+        assert response['admission_state'] == 'risk_band_pending'
+        assert response['requires_human_approval'] is False
+        assert 'advice' not in response and 'warning' not in response
+
+    @pytest.mark.parametrize('status', ['pending', 'active'])
+    @pytest.mark.parametrize('has_change_info', [False, True])
+    async def test_create_without_new_values_preserves_the_request(
+        self, status, has_change_info, mock_http_client, mock_token_manager
+    ):
+        body = work_session_body(status=status)
+        if has_change_info:
+            body['change_info'] = {'kind': None, 'reference': '', 'recovery': ''}
+        mock_http_client.post.return_value = body
+
+        result = await _session_call('work_session_create')
+
+        assert mock_http_client.post.call_args.kwargs['data'] == {
+            'requester_type': 'agent',
+            'scopes': ['command'],
+            'servers': [SERVER_ID],
+            'expires_at': _CREATE_ARGS['expires_at'],
+            'description': _CREATE_ARGS['description'],
+        }
+        assert result['data'] == body
+        assert result['status'] == (
+            'pending_approval' if status == 'pending' else 'success'
+        )
+        if has_change_info:
+            assert 'kind="read"' in result['advice']
+            assert 'kind="change"' in result['advice']
+            assert 'recovery=' in result['advice']
+        else:
+            assert 'advice' not in result
+        assert 'warning' not in result
+        assert 'work_session_update' in result['next_action']
+
+    async def test_description_edit_alone_has_no_change_guidance(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.patch.return_value = work_session_body(status='pending')
+        result = await _session_call('work_session_update', description='Inspect logs')
+
+        assert mock_http_client.patch.call_args.kwargs['data'] == {
+            'description': 'Inspect logs'
+        }
+        assert 'advice' not in result and 'warning' not in result
+
+    @pytest.mark.parametrize('restarted', [True, False, None])
+    async def test_update_reports_server_approval_restart(
+        self, restarted, mock_http_client, mock_token_manager
+    ):
+        request_id = '3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47'
+        body = work_session_body(status='pending', approval_request_id=request_id)
+        if restarted is not None:
+            body['approval_restarted'] = restarted
+        mock_http_client.patch.return_value = body
+
+        call = await mcp.call_tool(
+            'work_session_update', {**_UPDATE_ARGS, 'title': 'Review logs'}
+        )
+
+        assert isinstance(call, CallToolResult)
+        result = call.structured_content
+        assert isinstance(result, dict)
+        assert len(call.content) == 1
+        assert isinstance(content := call.content[0], TextContent)
+        assert json.loads(content.text) == result
+        assert result['status'] == 'success'
+        assert result['data'] == body
+        if restarted:
+            assert result['advice'] == 'Approvers are asked again. Votes start over.'
+        else:
+            assert 'advice' not in result
+
+    @pytest.mark.parametrize(
+        ('code', 'status'),
+        [
+            ('work_session_admission_denied', 403),
+            ('work_session_agent_not_allowed', 403),
+            ('approval_no_other_approver', 400),
+            ('user_not_found', 404),
+            ('work_session_assignee_not_allowed', 403),
+        ],
+    )
+    async def test_update_admission_refusal_matches_create(
+        self, code, status, mock_http_client, mock_token_manager
+    ):
+        refusal = {
+            'error': 'HTTP Error',
+            'status_code': status,
+            'response': json.dumps({'code': code, 'hint': 'Ask a workspace admin.'}),
+        }
+        mock_http_client.post.return_value = refusal
+        mock_http_client.patch.return_value = refusal
+
+        created = await _session_call('work_session_create', kind='read')
+        updated = await _session_call('work_session_update', title='Review logs')
+
+        for result in (created, updated):
+            assert result['status'] == 'error'
+            assert result['error_code'] == code
+            assert result['status_code'] == status
+            assert 'Ask a workspace admin.' in result['message']
+            assert 'advice' not in result
+
+    @pytest.mark.parametrize(
+        'patch',
+        [{'reference': ''}, {'recovery': 'Restore the backup.'}, {'kind': 'read'}],
+    )
+    async def test_update_sends_a_partial_edit_even_when_clearing_text(
+        self, patch, mock_http_client, mock_token_manager
+    ):
+        body = work_session_body(
+            status='pending',
+            change_info={'kind': 'read', 'reference': '', 'recovery': '', **patch},
+        )
+        mock_http_client.patch.return_value = body
+
+        result = await _session_call('work_session_update', **patch)
+
+        assert mock_http_client.patch.call_args.kwargs['data'] == {'change_info': patch}
+        assert result['data'] == body
+        assert 'advice' not in result and 'warning' not in result
+
+    @pytest.mark.parametrize('operation', ['create', 'update', 'queued_update'])
+    async def test_dropped_change_info_warns_without_resending(
+        self, operation, mock_http_client, mock_token_manager
+    ):
+        queued = operation == 'queued_update'
+        body = work_session_body(
+            status='active' if queued else 'pending',
+            pending_modification_request={'id': 'request'} if queued else None,
+        )
+        if operation == 'create':
+            method = mock_http_client.post
+            method.return_value = body
+            result = await _session_call('work_session_create', reference='SEC-482')
+        else:
+            method = mock_http_client.patch
+            method.return_value = body
+            result = await _session_call(
+                'work_session_update', description='Inspect logs', reference='SEC-482'
+            )
+
+        method.assert_awaited_once()
+        assert 'advice' not in result
+        assert method.call_args.kwargs['data']['change_info'] == {
+            'reference': 'SEC-482'
+        }
+        assert result['data'] == body
+        assert result['status'] == (
+            'success' if operation == 'update' else 'pending_approval'
+        )
+        assert result['warning'] == (
+            "This server doesn't store change information yet, so the approver "
+            "didn't see the kind, ticket or recovery plan."
+        )
+
+    @pytest.mark.parametrize('recovery', [{}, {'recovery': chr(0x200B)}])
+    async def test_server_refuses_missing_or_invisible_recovery_then_accepts_correction(
+        self, recovery, mock_http_client, mock_token_manager
+    ):
+        info = {'kind': 'change', 'recovery': 'Restore the saved config.'}
+        mock_http_client.post.side_effect = [
+            {
+                'error': 'HTTP Error',
+                'status_code': 400,
+                'response': '{"code":"work_session_recovery_required"}',
+            },
+            work_session_body(status='pending', change_info={**info, 'reference': ''}),
+        ]
+
+        refused = await _session_call('work_session_create', kind='change', **recovery)
+
+        mock_http_client.post.assert_awaited_once()
+        assert refused['status'] == 'error'
+        assert refused['error_code'] == 'work_session_recovery_required'
+        assert mock_http_client.post.call_args.kwargs['data']['change_info'] == {
+            'kind': 'change',
+            **recovery,
+        }
+        assert (
+            'visible text' in refused['message']
+            and 'No approver was asked' in refused['message']
+        )
+        assert 'warning' not in refused
+
+        accepted = await _session_call('work_session_create', **info)
+        assert accepted['status'] == 'pending_approval'
+        assert mock_http_client.post.call_args.kwargs['data']['change_info'] == info
+
+    async def test_locked_edit_explains_how_to_request_different_work(
+        self, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.patch.return_value = {
+            'error': 'HTTP Error',
+            'status_code': 400,
+            'response': '{"code":"work_session_change_info_locked"}',
+        }
+        result = await _session_call('work_session_update', reference='SEC-482')
+
+        assert result['status'] == 'error'
+        assert result['error_code'] == 'work_session_change_info_locked'
+        assert 'Open a new session for different work' in result['message']
+        assert 'warning' not in result
+
+    @pytest.mark.parametrize(
+        'field, value, guidance',
+        [('reference', 'a\nb', '128'), ('recovery', 'a' * 501, '500')],
+    )
+    async def test_field_errors_name_the_correction_without_echoing_input(
+        self, field, value, guidance, mock_http_client, mock_token_manager
+    ):
+        entry = {'code': 'invalid', 'message': 'Rejected private text'}
+        mock_http_client.post.return_value = {
+            'error': 'HTTP Error',
+            'status_code': 400,
+            'response': json.dumps(
+                {
+                    'code': 'invalid_input',
+                    'field_errors': {
+                        f'change_info.{field}': [entry],
+                        'description': [entry],
+                    },
+                }
+            ),
+        }
+        result = await _session_call('work_session_create', **{field: value})
+
+        assert result['status'] == 'error'
+        assert result['status_code'] == 400
+        assert result['error_code'] == 'invalid_input'
+        assert field in result['message'] and guidance in result['message']
+        assert 'private text' not in str(result)
+        assert 'advice' not in result and 'warning' not in result
 
 
 class TestWorkSessionCreate:

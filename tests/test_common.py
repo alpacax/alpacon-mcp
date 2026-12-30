@@ -21,6 +21,7 @@ from utils.common import (
     COMMAND_ACL_MOVED_STDIO_HINT,
     INLINE_CREDENTIAL_HINT,
     REFUSAL_GATE_HINT,
+    RefusalRendering,
     UnexpectedResponseShapeError,
     _plan_limit_axis,
     _plan_limit_billing_link,
@@ -413,6 +414,22 @@ class TestUnwrapHttpResultGate:
         assert 'next_action' not in out
         # ...but the server's error code must still surface, not be dropped.
         assert out['error_code'] == 'some_other_error'
+
+    def test_unknown_outcome_cannot_say_no_approver_was_asked(self):
+        result = unwrap_http_result(
+            {
+                'error': 'HTTP Error',
+                'status_code': HTTPStatus.INTERNAL_SERVER_ERROR,
+                'error_code': 'work_session_recovery_required',
+                'outcome_unknown': True,
+                'message': 'Server error 500',
+            },
+            RefusalRendering(work_session_write=True),
+            default_message='Failed to create Work Session',
+        )
+        assert result is not None
+        assert result['outcome_unknown'] is True
+        assert result['message'] == 'Server error 500'
 
     def test_non_json_body_is_generic_error(self):
         env = {
