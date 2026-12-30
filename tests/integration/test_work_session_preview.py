@@ -220,6 +220,92 @@ class TestWorkSessionPreviewUpdate:
         }
         assert sent == [{'execution_plan': _PLAN}]
 
+    @pytest.mark.parametrize(
+        'plan',
+        [
+            pytest.param(
+                [{'carried': 0}, {'carried': 1}, {**_PLAN[1], 'evidence_steps': [1]}],
+                id='before-new-steps',
+            ),
+            # Alpacon refuses these, so they have to reach it as written: without
+            # the other key, a completed step would go out as a new one.
+            pytest.param([{'carried': 0, 'rerun': True}, _PLAN[1]], id='unknown-key'),
+            pytest.param([{'carried': 0, **_PLAN[0]}, _PLAN[1]], id='whole-step'),
+            pytest.param([{'carried': 0}], id='no-new-step'),
+        ],
+    )
+    async def test_carried_steps_go_out_as_given(
+        self, patched_http_client, mock_token_for_integration, plan
+    ) -> None:
+        answer = {'decision': 'allowed', 'sudo_gaps': [], 'advice': []}
+        sent: list[dict[str, object]] = []
+        patched_http_client.set_handler(_preview_handler(HTTPStatus.OK, answer, sent))
+
+        result = await mcp.call_tool(
+            _TOOL,
+            {
+                'session_id': _SESSION_ID,
+                'workspace': 'testworkspace',
+                'region': 'ap1',
+                'execution_plan': plan,
+            },
+        )
+
+        assert _structured(result) == {**_SUCCESS_CONTEXT, 'data': answer}
+        assert sent == [{'execution_plan': plan}]
+
+    async def test_a_carried_flag_is_not_read_as_an_order(
+        self, patched_http_client, mock_token_for_integration
+    ) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            pytest.fail(f'Unexpected {request.method} to {request.url.path}')
+
+        patched_http_client.set_handler(handler)
+
+        with pytest.raises(
+            ToolError, match=r'carried\s+Input should be a valid integer'
+        ):
+            await mcp.call_tool(
+                _TOOL,
+                {
+                    'session_id': _SESSION_ID,
+                    'workspace': 'testworkspace',
+                    'region': 'ap1',
+                    'execution_plan': [{'carried': True}, _PLAN[1]],
+                },
+            )
+
+    @pytest.mark.parametrize('orders', [[0, 2], []])
+    async def test_a_carried_steps_mismatch_names_the_right_orders(
+        self, patched_http_client, mock_token_for_integration, orders
+    ) -> None:
+        refusal = {
+            'code': 'work_session_execution_plan_carried_steps_mismatch',
+            'carried_steps': orders,
+        }
+        sent: list[dict[str, object]] = []
+        patched_http_client.set_handler(
+            _preview_handler(HTTPStatus.CONFLICT, refusal, sent)
+        )
+
+        result = await mcp.call_tool(
+            _TOOL,
+            {
+                'session_id': _SESSION_ID,
+                'workspace': 'testworkspace',
+                'region': 'ap1',
+                'execution_plan': [{'carried': 1}, _PLAN[1]],
+            },
+        )
+
+        body = _structured(result)
+        assert body['status'] == 'error'
+        assert body['status_code'] == HTTPStatus.CONFLICT
+        assert body['error_code'] == refusal['code']
+        assert body['details'] == refusal
+        assert 'details.carried_steps' in str(body['message'])
+        assert len(sent) == 1
+
     async def test_sudo_policies_go_out_as_given(
         self, patched_http_client, mock_token_for_integration
     ) -> None:

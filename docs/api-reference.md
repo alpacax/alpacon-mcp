@@ -1263,6 +1263,18 @@ Preview a session modification that carries an execution plan, without applying 
 
 Each step of `execution_plan` runs on one `server` (UUID) as one `username`, with an optional `groupname`. A step is either an exact `line`, with an optional `shell` (`system`, the default and the only shell a plan step may name), or a `file` run (`interpreter`, `path`, `content` and optional `args`), never both. `proposed_class` is `read`, `write` or `destructive`. `expected_result` says what the step shows when it works, and `evidence_steps` lists the earlier steps it relies on, ascending; a step's order is its place in the list, counted from 0. The steps are sent as given: this MCP server checks none of them, and Alpacon decides.
 
+When the session already had an approved plan, stopped or not, the new one takes over what that plan ran. The list starts with `{"carried": <order>}`, and no other key, for each step of the last approved plan that completed or is still running, in order; `<order>` is the step's order in that plan. Those steps are not run again, and Alpacon copies the rest of each one. The new steps follow, at least one, with a step that failed or never ran written in full if it is still needed. Carried steps count in the order, so `evidence_steps` may name them:
+
+```json
+[
+  {"carried": 0},
+  {"carried": 1},
+  {"server": "<uuid>", "username": "deploy", "line": "sudo systemctl restart nginx", "proposed_class": "write", "evidence_steps": [1]}
+]
+```
+
+A list that starts any other way is refused with `error_code: work_session_execution_plan_carried_steps_mismatch` (409), and `details.carried_steps` lists the orders to carry, empty when there are none. This **requires an Alpacon server release that accepts carried steps**.
+
 Nothing is applied or stored: the session keeps its fields, no approval request is opened and no evaluation is recorded. Every call evaluates each step again and counts toward the workspace's AI usage, so preview after changing the plan or the session, not to poll. Alpacon answers once it has evaluated every step, so the tool waits up to 100 seconds. If no answer arrives, the error carries `outcome_unknown: true` and a `next_action`: nothing was applied, but previewing again counts toward the AI usage again. `data` is the server's answer unchanged:
 
 | Field | Meaning |
@@ -1274,7 +1286,7 @@ Nothing is applied or stored: the session keeps its fields, no approval request 
 | `advice` | Advice on gaps in the plan, each with `code`, `step` and `detail` |
 | `next_step` | Present only when `sudo_gaps` or `advice` is not empty: `{"kind": "amend_purpose", "session_id": ...}`. It is advisory and carries no `reason_class`: amend the session, such as by adding the missing patterns through `sudo_policies`, or the plan, then preview it again. The preview itself is not refused |
 
-Apart from `sudo_gaps`, a plan or change the evaluation refuses is refused here with the `error_code` the submission would get, as `status="error"` with `status_code`. A preview does not check who may approve the change, so a submission can still be refused when nobody else may approve it (`error_code: approval_no_other_approver`). A 400 refusal, which is how every plan refusal answers, also carries the server's whole body unchanged in `details`: for example `decision` (`denied`), `reason_class`, `next_step` and the `steps` it refused. Other tools read `reason_class` and `next_step` only from 402, 403, 405 and 429 answers; this tool alone keeps a 400's body.
+Apart from `sudo_gaps`, a plan or change the evaluation refuses is refused here with the `error_code` the submission would get, as `status="error"` with `status_code`. A preview does not check who may approve the change, so a submission can still be refused when nobody else may approve it (`error_code: approval_no_other_approver`). A 400 or 409 refusal also carries the server's whole body unchanged in `details`: for example `decision` (`denied`), `reason_class`, `next_step` and the `steps` it refused, or `carried_steps`. Other tools read `reason_class` and `next_step` only from 402, 403, 405 and 429 answers; this tool alone keeps the body of a 400 or 409.
 
 ### `work_session_stop_plan`
 Stop the remaining steps of a session's approved execution plan. Wraps `POST /api/work-sessions/sessions/{id}/execution-plan/stop/` and **requires an Alpacon server release that can stop a plan**. **Parameters:** `session_id`, `workspace`, `revision_number` (the running plan's revision, an integer of 1 or higher: `submission_evaluation.revision` in the answer to its submission), `region` (`ap1` or `us1`, optional).
