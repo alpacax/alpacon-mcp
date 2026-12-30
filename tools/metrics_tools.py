@@ -977,6 +977,83 @@ _VIRTUAL_INTERFACE_PREFIXES = (
     'kube',
 )
 
+
+def _is_root(partition: _ProcRecord) -> bool:
+    mount_points = partition.get('mount_points')
+    return isinstance(mount_points, list) and '/' in mount_points
+
+
+def _root_partition_id(partitions: object) -> str | None:
+    return _find_record_id(
+        partitions, lambda p: _is_root(p) and p.get('is_virtual') is not True
+    ) or _find_record_id(partitions, _is_root)
+
+
+def _is_active(interface: _ProcRecord) -> bool:
+    return interface.get('is_loopback') is not True and interface.get('is_up') is True
+
+
+def _looks_virtual(interface: _ProcRecord) -> bool:
+    return str(interface.get('name', '')).startswith(_VIRTUAL_INTERFACE_PREFIXES)
+
+
+def _primary_interface_id(interfaces: object) -> str | None:
+    return _find_record_id(
+        interfaces, lambda i: _is_active(i) and not _looks_virtual(i)
+    ) or _find_record_id(interfaces, _is_active)
+
+
+def _unavailable(error: str) -> _MetricSummary:
+    return {'available': False, 'error': error}
+
+
+def _available(data_points: int, metric_type: str) -> _MetricSummary:
+    return {
+        'available': True,
+        'data_points': data_points,
+        'note': f'Full {metric_type} data available via dedicated endpoint',
+    }
+
+
+def _summarize_http_error(result: Mapping[str, object]) -> _MetricSummary:
+    if 'response' in result:
+        summary = _unavailable(
+            f'{result.get("message", _REQUEST_FAILED)} - {result["response"]}'
+        )
+    else:
+        summary = {
+            'available': False,
+            'error': result.get('message', 'Data unavailable'),
+        }
+    if (status_code := result.get('status_code')) is not None:
+        summary['status_code'] = status_code
+    refusal = unwrap_http_result(result, default_message=_REQUEST_FAILED)
+    if refusal is not None and 'error_code' in refusal:
+        summary['error_code'] = refusal['error_code']
+        summary['error'] = refusal.get('message', summary['error'])
+    return summary
+
+
+def _summarize_metric(result: object, metric_type: str) -> _MetricSummary:
+    """Whether a metric has data and how many points, never the points themselves."""
+    if isinstance(result, Exception):
+        return _unavailable(str(result))
+    if isinstance(result, list):
+        if not result:
+            return _unavailable('No metrics data available (empty response)')
+        return _available(len(result), metric_type)
+    if not isinstance(result, dict):
+        return _unavailable(f'Unexpected result type: {type(result).__name__}')
+    if is_http_error(result):
+        return _summarize_http_error(result)
+    if 'results' not in result:
+        return _unavailable('No data available')
+    try:
+        return _available(len(json_records(result)), metric_type)
+    except UnexpectedResponseShapeError as e:
+        return _unavailable(str(e))
+
+
 _MAX_INTERFACE_PAGES = 20  # with page_size=100, at most 2000 interfaces
 
 
@@ -1040,6 +1117,8 @@ async def get_server_metrics_summary(
     """
     token = kwargs.get('token')
 
+    if hours < 1:
+        return format_validation_error('hours', hours, 'hours must be 1 or more.')
     hours = min(hours, _MAX_SUMMARY_HOURS)
 
     # Calculate time range
@@ -1075,24 +1154,8 @@ async def get_server_metrics_summary(
     ):
         return blocked
 
-    def is_root(p: _ProcRecord) -> bool:
-        mount_points = p.get('mount_points')
-        return isinstance(mount_points, list) and '/' in mount_points
-
-    root_partition_id = _find_record_id(
-        partitions_result, lambda p: is_root(p) and p.get('is_virtual') is not True
-    ) or _find_record_id(partitions_result, is_root)
-
-    def is_active(i: _ProcRecord) -> bool:
-        return i.get('is_loopback') is not True and i.get('is_up') is True
-
-    interface_id = _find_record_id(
-        interfaces_result,
-        lambda i: (
-            is_active(i)
-            and not str(i.get('name', '')).startswith(_VIRTUAL_INTERFACE_PREFIXES)
-        ),
-    ) or _find_record_id(interfaces_result, is_active)
+    root_partition_id = _root_partition_id(partitions_result)
+    interface_id = _primary_interface_id(interfaces_result)
 
     window = {'server': server_id, 'start': start_date, 'end': end_date}
     tasks = {
@@ -1135,74 +1198,10 @@ async def get_server_metrics_summary(
 
     metric_results = dict(zip(tasks, gathered, strict=True))
 
-    # Helper function to extract summary from metric result (from http_client directly)
-    def extract_summary(result: object, metric_type: str) -> _MetricSummary:
-        # Handle exceptions first
-        if isinstance(result, Exception):
-            return {'available': False, 'error': str(result)}
-
-        # http_client returns data directly (not wrapped in success/status)
-        if isinstance(result, dict):
-            # Check for HTTP error
-            if 'error' in result:
-                # Extract actual error message from response if available
-                if 'response' in result:
-                    error_info = {
-                        'available': False,
-                        'error': f'{result.get("message", _REQUEST_FAILED)} - {result.get("response", "")}',
-                    }
-                else:
-                    error_info = {
-                        'available': False,
-                        'error': result.get('message', 'Data unavailable'),
-                    }
-                status_code = result.get('status_code')
-                if status_code is not None:
-                    error_info['status_code'] = status_code
-                unwrapped = unwrap_http_result(result, default_message=_REQUEST_FAILED)
-                if unwrapped is not None and 'error_code' in unwrapped:
-                    error_info['error_code'] = unwrapped['error_code']
-                    error_info['error'] = unwrapped.get('message', error_info['error'])
-                return error_info
-
-            # Return metadata only, not the full data points
-            if 'results' in result:
-                try:
-                    data_points = len(json_records(result))
-                except UnexpectedResponseShapeError as e:
-                    return {'available': False, 'error': str(e)}
-                return {
-                    'available': True,
-                    'data_points': data_points,
-                    'note': f'Full {metric_type} data available via dedicated endpoint',
-                }
-
-            # If no results and no error, might be empty data
-            return {'available': False, 'error': 'No data available'}
-
-        # Handle list results (API may return empty list when no data)
-        if isinstance(result, list):
-            if result:
-                return {
-                    'available': True,
-                    'data_points': len(result),
-                    'note': f'Full {metric_type} data available via dedicated endpoint',
-                }
-            # Empty list means no metrics data available
-            return {
-                'available': False,
-                'error': 'No metrics data available (empty response)',
-            }
-
-        return {
-            'available': False,
-            'error': f'Unexpected result type: {type(result).__name__}',
-        }
-
     if root_partition_id:
-        disk_summary = extract_summary(metric_results['disk'], 'disk')
+        disk_summary = _summarize_metric(metric_results['disk'], 'disk')
     elif is_http_error(partitions_result):
-        disk_summary = extract_summary(partitions_result, 'partition lookup')
+        disk_summary = _summarize_metric(partitions_result, 'partition lookup')
         disk_summary['error'] = f'Partition lookup failed: {disk_summary["error"]}'
     else:
         disk_summary = {
@@ -1211,9 +1210,9 @@ async def get_server_metrics_summary(
         }
 
     if interface_id:
-        network_summary = extract_summary(metric_results['network'], 'network')
+        network_summary = _summarize_metric(metric_results['network'], 'network')
     elif is_http_error(interfaces_result):
-        network_summary = extract_summary(interfaces_result, 'interface lookup')
+        network_summary = _summarize_metric(interfaces_result, 'interface lookup')
         network_summary['error'] = (
             f'Interface lookup failed: {network_summary["error"]}'
         )
@@ -1227,8 +1226,8 @@ async def get_server_metrics_summary(
         'server_id': server_id,
         'time_range': {'start': start_date, 'end': end_date, 'hours': hours},
         'metrics': {
-            'cpu': extract_summary(metric_results['cpu'], 'CPU'),
-            'memory': extract_summary(metric_results['memory'], 'memory'),
+            'cpu': _summarize_metric(metric_results['cpu'], 'CPU'),
+            'memory': _summarize_metric(metric_results['memory'], 'memory'),
             'disk': disk_summary,
             'network': network_summary,
         },

@@ -1052,6 +1052,30 @@ class TestExecuteCommandMultiServerGateTranslation:
         assert server_entry.get('code') == 'work_session_required'
         assert 'next_action' in server_entry
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('parallel', [True, False])
+    async def test_a_repeated_server_runs_the_command_once(
+        self, parallel, mock_http_client, mock_token_manager
+    ):
+        mock_http_client.post.return_value = {'id': 'cmd-1'}
+
+        result = await execute_command_multi_server(
+            server_ids=[
+                VALID_SERVER_ID,
+                VALID_SERVER_ID,
+                VALID_SERVER_ID.upper(),
+                VALID_SERVER_ID.replace('-', ''),
+            ],
+            command='ls',
+            workspace='testworkspace',
+            parallel=parallel,
+        )
+
+        mock_http_client.post.assert_awaited_once()
+        assert list(result['deploy_shell_results']) == [VALID_SERVER_ID]
+        assert result['total_servers'] == 1
+        assert result['successful_count'] == 1
+
 
 @pytest.fixture
 async def lost_command_posts():
