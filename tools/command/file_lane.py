@@ -3,7 +3,7 @@
 import json
 import re
 from collections.abc import MutableMapping
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 from tools.command.submission import _CommandRecord
 from utils.error_handler import validate_file_path
@@ -146,46 +146,29 @@ _SAVED_AS_SCRIPT_RE = re.compile(
 )
 
 
-def _program_on_stdin(
-    takes_value: str, takes_program: str, or_else: str = ''
-) -> re.Pattern[str]:
-    """Match what follows an interpreter that reads its program from stdin.
+class _Options(NamedTuple):
+    """How an interpreter's option letters read what follows them."""
 
-    That is nothing but options, or a name for stdin. Any other word is an
-    inline program, a module or a script file, and the decoded bytes are its
-    input. takes_value lists the interpreter's option letters that take a
-    value, and takes_program those that take the program or a module.
-    """
-    value = r'[^\s\-\'"`|;&<>()][^\s\'"`|;&<>()]*'
-    end = r'(?:[\s\'"`)|&]|$)'
-    flag = rf'[^\W{takes_value}{takes_program}]'
-    options = (
-        rf'(?:\s+[-+](?:{flag}+|{flag}*[{takes_value}]\s*{value})'
-        r'|\s+--(?:rcfile|init-file|check-hash-based-pycs|encoding|disable|require'
-        rf'|import|conditions|input-type)\s+{value}'
-        rf'|\s+--[\w-]*(?:={value})?)*'
-    )
-    # A quote right after the interpreter or its options closes an outer
-    # command, as in ssh web '...'.
-    return re.compile(
-        rf'(?:[\'"`]|{options}(?:\s*(?:$|[|&)])|\s+\d?>'
-        rf'|\s+(?:-|/dev/stdin|/dev/fd/0){end}|[\'"`]{end}{or_else}))',
-        re.ASCII,
-    )
+    #: Takes the rest of the word, or the next word.
+    value: str
+    #: Takes only the rest of the word, as in perl -i.bak.
+    attached: str
+    #: Takes the program or a module, so stdin is data.
+    program: str
 
 
-#: The same rules as the CLI's exec hint.
-_PROGRAM_ON_STDIN_RES = {
-    # With -s, any other word is an argument.
-    'sh': _program_on_stdin('oO', 'c', r'|\s+-\w*s\w*(?:[\s\'"`)]|$)'),
-    'python': _program_on_stdin('WX', 'cm'),
-    'perl': _program_on_stdin('IMm', 'eE'),
-    'ruby': _program_on_stdin('CEIr', 'e'),
-    # -p alone prints what stdin evaluates to.
-    'node': _program_on_stdin(
-        'Cr', 'ep', r'|\s+-p(?:[\'"`](?:[)|&]|$)|\s+\d?>|\s*(?:$|[|&)]))'
-    ),
+_INTERPRETER_OPTIONS = {
+    'sh': _Options('oO', '', 'c'),
+    'python': _Options('WX', '', 'cm'),
+    'perl': _Options('IMm', 'iFCx', 'eE'),
+    'ruby': _Options('CEIr', 'iFKTWx', 'e'),
+    'node': _Options('Cr', '', 'ep'),
 }
+_LONG_OPTIONS_WITH_VALUE = frozenset(
+    '--rcfile --init-file --check-hash-based-pycs --encoding --disable --require '
+    '--import --conditions --input-type'.split()
+)
+_STDIN_NAMES = frozenset({'-', '/dev/stdin', '/dev/fd/0'})
 _SHEBANG_RE = re.compile(r'#!\s*/\S')
 #: A shell's -n or -o noexec, which reads a script without running it.
 _SYNTAX_CHECK_RE = re.compile(
@@ -295,26 +278,128 @@ def _without_heredoc_bodies(command: str) -> str:
 
 def _decodes_a_script(command: str) -> bool:
     """Whether a line decodes a payload and runs it or saves it as a script."""
-    rest = _PIPE_LINE_BREAK_RE.sub('| ', command)
-    while decode := _DECODE_RE.search(rest):
-        rest = rest[decode.end() :]
-        pipeline = _PIPELINE_END_RE.split(rest, maxsplit=1)[0]
-        if _SAVED_AS_SCRIPT_RE.match(pipeline) or _pipes_a_script(pipeline):
+    line = _PIPE_LINE_BREAK_RE.sub('| ', command)
+    end = scanned = 0
+    quote = ''
+    while decode := _DECODE_RE.search(line, end):
+        stop = _PIPELINE_END_RE.search(line, decode.end())
+        end = stop.start() if stop else len(line)
+        if _SAVED_AS_SCRIPT_RE.match(line, decode.end(), end):
             return True
-        rest = rest[len(pipeline) :]
+        # An interpreter after the first gets its output, not the payload.
+        program = _PIPED_PROGRAM_RE.search(line, decode.end(), end)
+        if program is not None:
+            quote = _open_quote(line[scanned : program.end()], quote)
+            scanned = program.end()
+            words = _argument_words(line, scanned, quote)
+            if words is not None and _program_is_stdin(program[1], words):
+                return True
     return False
 
 
-def _pipes_a_script(pipeline: str) -> bool:
-    """Whether the first interpreter in a pipeline reads its program from stdin.
+def _open_quote(text: str, quote: str) -> str:
+    """The quote left open after text that starts inside quote, if any.
 
-    An interpreter after it gets that program's output, not the decoded payload.
+    A line break closes it, so an apostrophe in an earlier line has no effect.
     """
-    program = _PIPED_PROGRAM_RE.search(pipeline)
-    if program is None:
-        return False
-    name = 'sh' if program[1].endswith('sh') else program[1].rstrip('0123456789.')
-    return _PROGRAM_ON_STDIN_RES[name].match(pipeline, program.end()) is not None
+    for char in text:
+        if char == '\n':
+            quote = ''
+        elif quote:
+            quote = '' if char == quote else quote
+        elif char in '\'"':
+            quote = char
+    return quote
+
+
+def _argument_words(line: str, start: int, outer: str) -> list[str] | None:
+    """The words a shell passes to the program that ends at start.
+
+    outer is the quote open there, as in ssh web '...', which ends the command.
+    Redirections and a comment are left out. None when the program's name goes
+    on, or its stdin is redirected and so is not the decoded payload.
+    """
+    words: list[str] = []
+    word: str | None = None
+    skip_target = False
+    at = start
+    if line[at : at + 1] not in {'', *' \t\r\n|;&<>()\'"`'}:
+        return None
+    while at < len(line):
+        char = line[at]
+        if char in '\'"' and char != outer:
+            close = line.find(char, at + 1)
+            if close < 0:
+                break  # It closes a quote opened on an earlier line.
+            word = (word or '') + line[at + 1 : close]
+            at = close
+        elif char in '<>' or line.startswith('&>', at):
+            if char == '<':
+                return None
+            if word is not None and not skip_target and not word.isdigit():
+                words.append(word)
+            word, skip_target = None, True
+            while line[at + 1 : at + 2] in {'>', '&', '|'}:
+                at += 1
+            while line[at + 1 : at + 2] in {' ', '\t'}:
+                at += 1
+        elif char == outer or char in '\n|;&()`' or (char == '#' and word is None):
+            break
+        elif char.isspace():
+            if word is not None and not skip_target:
+                words.append(word)
+            if word is not None:
+                word, skip_target = None, False
+        else:
+            word = (word or '') + char
+        at += 1
+    if word is not None and not skip_target:
+        words.append(word)
+    return words
+
+
+def _program_is_stdin(interpreter: str, words: list[str]) -> bool:
+    """Whether an interpreter given these words reads its program from stdin.
+
+    It does with nothing but options, or a name for stdin. Any other word is a
+    script file, and stdin is its data.
+    """
+    shell = interpreter.endswith('sh')
+    options = _INTERPRETER_OPTIONS['sh' if shell else interpreter.rstrip('0123456789.')]
+    rest = iter(words)
+    for word in rest:
+        if word in _STDIN_NAMES:
+            return True
+        if word == '--':
+            return next(rest, '-') in _STDIN_NAMES
+        if word.startswith('--'):
+            name, has_value, _ = word.partition('=')
+            if name == '--eval' or (name == '--print' and has_value):
+                return False
+            if name == '--print':
+                return next(rest, None) is None
+            if name in _LONG_OPTIONS_WITH_VALUE and not has_value:
+                next(rest, None)
+        elif word[:1] == '-' or (shell and word[:1] == '+'):
+            for index, letter in enumerate(word[1:], 2):
+                if letter in options.program:
+                    # node -p alone prints what stdin evaluates to.
+                    return (
+                        letter == 'p'
+                        and index == len(word)
+                        and next(rest, None) is None
+                    )
+                if letter in options.value and index == len(word):
+                    next(rest, None)
+                if letter in options.value + options.attached:
+                    break
+            else:
+                # With a shell's -s, any other word is an argument.
+                if shell and 's' in word:
+                    return True
+        else:
+            return False
+    return True
 
 
 def _script_ran_hint(command: str) -> str | None:
