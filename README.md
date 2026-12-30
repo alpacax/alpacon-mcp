@@ -473,6 +473,8 @@ Install the MCP extension and add to settings:
 - **work_session_records**: One page of one websh terminal recording in the session, keyed by the `id` of a `websh_session` item on the timeline; follow `data.next` as `cursor`, since a short page is not the end
 - **work_session_close** / **work_session_analyze**: Close a session and run AI security analysis
 
+Use `work_session_create` to tell the approver the kind of work, the ticket, and how you would recover. Use `work_session_update` to edit those details while the session is pending. An edit can start approval over. The result says so when the server reports it.
+
 Personal API tokens and OAuth/browser callers use an active, approved Work Session for command execution and REST file-transfer creation. Service tokens retain their endpoint-specific authorization rules. Ordinary reads and Work Session requests keep their existing permissions; a Work Session does not grant interactive channel access to a token.
 
 ### 🔔 Alert management

@@ -398,11 +398,11 @@
     },
     "/api/work-sessions/sessions/": {
       "GET": {"query": {"properties": ["analysis_ended_at__gte", "analysis_ended_at__lt", "analysis_status", "assigned_user", "cluster", "end", "has_attention", "opened_by_rule", "ordering", "page", "page_size", "request_channel", "requester_type", "scopes", "search", "server", "start", "status", "withdrawn_before_decision"], "required": []}},
-      "POST": {"body": [{"properties": ["assigned_service_token", "assigned_token", "assigned_user", "clusters", "description", "duration", "expires_at", "requester_type", "scopes", "servers", "starts_at", "sudo_policies", "target_account_username", "title"], "required": ["description", "requester_type", "scopes"]}], "query": {"properties": [], "required": []}}
+      "POST": {"body": [{"properties": ["assigned_service_token", "assigned_token", "assigned_user", "change_info", "clusters", "description", "duration", "expires_at", "requester_type", "scopes", "servers", "starts_at", "sudo_policies", "target_account_username", "title"], "required": ["description", "requester_type", "scopes"]}], "query": {"properties": [], "required": []}}
     },
     "/api/work-sessions/sessions/{id}/": {
       "GET": {"query": {"properties": [], "required": []}},
-      "PATCH": {"body": [{"properties": ["clusters", "description", "expires_at", "scopes", "servers", "starts_at", "target_account_username", "title"], "required": []}], "query": {"properties": [], "required": []}}
+      "PATCH": {"body": [{"properties": ["change_info", "clusters", "description", "expires_at", "scopes", "servers", "starts_at", "target_account_username", "title"], "required": []}], "query": {"properties": [], "required": []}}
     },
     "/api/work-sessions/sessions/{id}/analyze/": {
       "POST": {"body": [{"properties": ["description", "expires_at", "requester_type", "scopes", "starts_at", "sudo_auto_approve", "sudo_risk_ceiling", "target_account_username", "title"], "required": ["description", "requester_type", "scopes"]}], "query": {"properties": [], "required": []}}

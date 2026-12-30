@@ -79,6 +79,9 @@ work_session_create(
     expires_at="2026-08-06T05:00:00Z",
     title="Restart nginx on web-01",
     description="Service unresponsive since 03:10 UTC",
+    kind="emergency_change",
+    reference="INC-482",
+    recovery="Restore the last working configuration on web-01 and restart nginx.",
 )
 # Say nothing during risk rating. When approval is needed, tell the user once
 # that an approver must review the commands in the web console and you will
