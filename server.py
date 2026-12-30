@@ -458,10 +458,11 @@ def prepare(
 
     # Importing this module already created the shared token manager from the default
     # discovery, so the variable alone would come too late.
-    if config_file:
-        logger.info('Using config file: %s', config_file)
-        os.environ['ALPACON_MCP_CONFIG_FILE'] = config_file
-        get_token_manager().use_token_file(config_file)
+    named_file = config_file or ''
+    if named_file.strip():  # a blank value names no file
+        logger.info('Using config file: %s', named_file)
+        os.environ['ALPACON_MCP_CONFIG_FILE'] = named_file
+        get_token_manager().use_token_file(named_file)
     else:
         logger.info('No config file specified, using default config discovery')
 

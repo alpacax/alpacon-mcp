@@ -148,6 +148,25 @@ def test_prepare_uses_the_named_file(home: Path, transport: str) -> None:
     assert _start(home, PREPARE, transport, str(named)) == _uses(named, 'named')
 
 
+@pytest.mark.parametrize(
+    ('code', 'argv'),
+    [
+        (RUN, ['  ']),
+        (PREPARE, ['stdio', '  ']),
+        (PREPARE, ['streamable-http', '  ']),
+    ],
+    ids=['run', 'prepare-stdio', 'prepare-http'],
+)
+def test_a_blank_argument_keeps_the_current_file(
+    home: Path, code: str, argv: list[str]
+) -> None:
+    from_env = _write_tokens(home / 'env.json', 'from-env')
+
+    started = _start(home, code, *argv, ALPACON_MCP_CONFIG_FILE=str(from_env))
+
+    assert started == _uses(from_env, 'from-env')
+
+
 @pytest.mark.parametrize('content', [None, '{not json'])
 def test_a_missing_or_malformed_named_file_leaves_no_tokens(
     home: Path, content: str | None
