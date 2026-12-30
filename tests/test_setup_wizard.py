@@ -283,6 +283,22 @@ def test_an_entry_changed_during_the_prompts_is_kept(
     assert home_token_file.read_text() == after
 
 
+def test_a_field_changed_from_true_to_1_during_the_prompts_is_kept(home_token_file):
+    """The two are equal in Python, but not in the file."""
+    entry = '{"ap1": {"production": {"token": "old", "extra": %s}}}'
+    home_token_file.write_text(entry % 'true')
+
+    def edit_then_answer(prompt):
+        home_token_file.write_text(entry % '1')
+        return 'new'
+
+    with pytest.raises(SystemExit) as exited:
+        _run(run_setup_wizard, ['ap1', 'production'], getpass=edit_then_answer)
+
+    assert exited.value.code == 1
+    assert home_token_file.read_text() == entry % '1'
+
+
 def test_the_connection_test_uses_the_file_just_saved(
     home_token_file, tmp_path, monkeypatch
 ):

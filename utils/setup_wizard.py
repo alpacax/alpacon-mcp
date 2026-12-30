@@ -116,7 +116,10 @@ def _save_token(
     with token_file_locked(config_path):
         config = _load_config_to_update(config_path)
         workspaces = _workspaces(config, region, config_path)
-        if workspaces.get(workspace) != replaced:
+        # As text, since True == 1 in Python
+        if json.dumps(workspaces.get(workspace), sort_keys=True) != json.dumps(
+            replaced, sort_keys=True
+        ):
             _stop_unsaved(
                 f"'{workspace}' in {config_path} changed while you were answering",
                 'Run the command again to replace it.',

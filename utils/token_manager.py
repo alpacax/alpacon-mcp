@@ -109,6 +109,29 @@ def _may_have_acl(path: str) -> bool:
         return True
 
 
+def _remove_acl(fd: int) -> None:
+    """Drop the ACL a new file inherits from its directory on macOS, where it applies
+    whatever the mode. On Linux mode 0600 masks an inherited one."""
+    if sys.platform == 'darwin':
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.acl_init.restype = ctypes.c_void_p
+        empty = ctypes.c_void_p(libc.acl_init(0))
+        try:
+            if libc.acl_set_fd(fd, empty) != 0:
+                raise PermissionError(errno.EPERM, 'cannot remove the inherited ACL')
+        finally:
+            libc.acl_free(empty)
+
+
+def _copy_extended_attributes(source: str, target: str) -> None:
+    """Do on macOS what shutil.copystat does only on Linux."""
+    if sys.platform == 'darwin':
+        libc = ctypes.CDLL(None, use_errno=True)
+        paths = os.fsencode(source), os.fsencode(target)
+        if libc.copyfile(*paths, None, 1 << 2) != 0:  # COPYFILE_XATTR
+            raise PermissionError(errno.EPERM, 'cannot copy extended attributes')
+
+
 def _sync(fd: int) -> None:
     """Report a delayed write error now; a file system without fsync is no error."""
     try:
@@ -120,17 +143,19 @@ def _sync(fd: int) -> None:
 
 def _replace_file(data: bytes, target: str) -> None:
     """Swap in a complete new file, so a failed write leaves the old one as it was. An
-    existing file's mode, owner and extended attributes carry over; if either file has
-    an ACL, this raises EPERM, because the new file could be open to other users."""
+    existing file's mode, owner and extended attributes carry over; if they cannot, or
+    an ACL could open the new file to other users, this raises EPERM."""
+    # Mode 0600. A killed save leaves this file behind, so the ignore files name it.
     fd, temporary = tempfile.mkstemp(
-        prefix=f'.{os.path.basename(target)}.', dir=os.path.dirname(target)
-    )  # mode 0600
+        prefix='.alpacon-mcp-token.', dir=os.path.dirname(target)
+    )
     try:
         with open(fd, 'wb') as f:
-            if os.path.exists(target) and (
-                _may_have_acl(target) or _may_have_acl(temporary)
-            ):
-                raise PermissionError(errno.EPERM, 'the file has an ACL', target)
+            if os.path.exists(target):
+                if _may_have_acl(target) or _may_have_acl(temporary):
+                    raise PermissionError(errno.EPERM, 'the file has an ACL', target)
+            elif _may_have_acl(temporary):
+                _remove_acl(fd)
             f.write(data)
             f.flush()
             _sync(f.fileno())
@@ -139,6 +164,7 @@ def _replace_file(data: bytes, target: str) -> None:
             if (old.st_uid, old.st_gid) != (new.st_uid, new.st_gid):
                 os.chown(temporary, old.st_uid, old.st_gid)
             shutil.copystat(target, temporary)
+            _copy_extended_attributes(target, temporary)
             os.utime(temporary)
         os.replace(temporary, target)
     finally:

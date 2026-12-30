@@ -32,7 +32,7 @@ context_chunks/
 .config/
 config/token.json
 config/token.json.lock
-config/.token.json.*
+.alpacon-mcp-token.*
 *.token
 *.key
 *.pem

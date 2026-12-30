@@ -10,7 +10,9 @@ import struct
 import subprocess
 import sys
 import threading
+from fnmatch import fnmatch
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import MagicMock
 
 import pytest
@@ -18,6 +20,7 @@ import pytest
 from utils import setup_wizard, token_manager
 from utils.setup_wizard import save_config
 from utils.token_manager import TokenManager
+from utils.types import JsonValue
 
 LOCK_NAME = 'token.json.lock'
 
@@ -156,6 +159,7 @@ class TestTokenFileMode:
 FAILING_SAVE = """
 import resource, sys
 from utils.token_manager import TokenManager
+from utils.types import JsonValue
 manager = TokenManager(config_file=sys.argv[1])
 resource.setrlimit(resource.RLIMIT_FSIZE, (int(sys.argv[2]), resource.RLIM_INFINITY))
 manager.set_token('ap1', 'production', 'new')
@@ -184,7 +188,9 @@ class TestSavingReplacesTheFile:
     """A save either completes or leaves the file as it was."""
 
     BEFORE = '{"ap1": {"production": "old", "staging": "s"}}'
-    AFTER = {'ap1': {'production': 'new', 'staging': 's'}}
+    AFTER: ClassVar[dict[str, JsonValue]] = {
+        'ap1': {'production': 'new', 'staging': 's'}
+    }
 
     @pytest.fixture
     def path(self, tmp_path):
@@ -228,6 +234,52 @@ class TestSavingReplacesTheFile:
         assert path.stat().st_mode & 0o777 == 0o640
 
     @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX symlinks')
+    @pytest.mark.skipif(sys.platform != 'darwin', reason='mode 0600 masks it on Linux')
+    def test_a_directory_acl_does_not_reach_a_new_file(self, tmp_path):
+        _let_new_files_inherit_an_acl(tmp_path)
+
+        save_config(self.AFTER, tmp_path / 'token.json')
+
+        listing = subprocess.run(  # noqa: S603  # fixed argv, no shell
+            ['/bin/ls', '-le', str(tmp_path / 'token.json')],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        assert 'everyone' not in listing
+
+    @pytest.mark.skipif(sys.platform != 'darwin', reason='copystat does it on Linux')
+    def test_extended_attributes_are_kept(self, path):
+        xattr = '/usr/bin/xattr'
+        subprocess.run([xattr, '-w', 'user.note', 'kept', str(path)], check=True)  # noqa: S603  # fixed argv, no shell
+
+        save_config(self.AFTER, path)
+
+        note = subprocess.run(  # noqa: S603  # fixed argv, no shell
+            [xattr, '-p', 'user.note', str(path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert note.stdout.strip() == 'kept'
+
+    def test_a_leftover_temporary_file_matches_the_ignore_rules(
+        self, tmp_path, monkeypatch
+    ):
+        """A killed save cannot clean up, whatever the token file is called."""
+        replace = MagicMock(wraps=os.replace)
+        monkeypatch.setattr(os, 'replace', replace)
+
+        save_config(self.AFTER, tmp_path / 'custom.json')
+
+        name = os.path.basename(replace.call_args.args[0])
+        root = Path(__file__).parent.parent
+        for ignore, prefix in (('.gitignore', ''), ('.dockerignore', '**/')):
+            rules = (root / ignore).read_text().splitlines()
+            rule = f'{prefix}.alpacon-mcp-token.*'
+            assert rule in rules
+            assert fnmatch(name, rule.removeprefix(prefix))
+
     @pytest.mark.parametrize('name', ['token.json', 'new.json'])
     def test_a_link_through_a_missing_directory_is_refused(self, path, name):
         link = path.parent / 'link.json'
