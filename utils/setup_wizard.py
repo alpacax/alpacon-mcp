@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import sys
 from getpass import getpass
 from pathlib import Path
@@ -13,8 +14,10 @@ from .token_manager import (
     TokenFileError,
     TokenManager,
     base_url_override,
+    lock_token_file,
     read_token_file,
     store_token,
+    url_variable,
     write_token_file,
 )
 from .types import JsonValue
@@ -33,17 +36,11 @@ def _region_accepted(region: str) -> bool:
 
 
 def get_global_config_path() -> Path:
-    """Path of the global token.json; creates ~/.alpacon-mcp if missing."""
-    config_dir = Path.home() / '.alpacon-mcp'
-    config_dir.mkdir(parents=True, exist_ok=True)
-    return config_dir / 'token.json'
+    return Path.home() / '.alpacon-mcp' / 'token.json'
 
 
 def get_local_config_path() -> Path:
-    """Path of the local token.json; creates ./config if missing."""
-    config_dir = Path('config')
-    config_dir.mkdir(parents=True, exist_ok=True)
-    return config_dir / 'token.json'
+    return Path('config') / 'token.json'
 
 
 def load_existing_config(config_path: Path) -> dict[str, JsonValue] | None:
@@ -70,6 +67,27 @@ def _unchanged(config: dict[str, JsonValue], config_path: Path) -> bool:
     print(f'❌ Error: {config_path} changed while you were answering.')
     print('   Nothing was saved. Run the command again.')
     return False
+
+
+def _save_token(
+    config: dict[str, JsonValue],
+    config_path: Path,
+    region: str,
+    workspace: str,
+    token: str,
+) -> bool:
+    """Add the token to the loaded configuration and save it. False, after printing
+    why, when the file changed since it was loaded or cannot be written."""
+    try:
+        with lock_token_file(config_path):
+            if not _unchanged(config, config_path):
+                return False
+            store_token(config, region, workspace, token)
+            save_config(config, config_path)
+    except Exception as e:
+        print(f'\n❌ Error saving configuration: {e}')
+        return False
+    return True
 
 
 def _has_workspace(config: dict[str, JsonValue], region: str, workspace: str) -> bool:
@@ -119,12 +137,11 @@ def test_connection(host: str, token: str) -> bool:
         return False
 
 
-def print_mcp_config(config_path: Path | None = None) -> None:
-    """Print the client configuration, naming config_path when discovery could pick
-    another file."""
+def print_mcp_config(env: dict[str, JsonValue] | None = None) -> None:
+    """Print the client configuration, with the variables the client has to set."""
     server: dict[str, JsonValue] = {'command': 'uvx', 'args': ['alpacon-mcp']}
-    if config_path is not None:
-        server['env'] = {'ALPACON_MCP_CONFIG_FILE': str(config_path.absolute())}
+    if env:
+        server['env'] = env
     print('\n' + '=' * 60)
     print('📋 MCP Server Configuration')
     print('=' * 60)
@@ -188,20 +205,10 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
         print('❌ Error: API token is required')
         sys.exit(1)
 
-    if not _unchanged(config, config_path):
+    if not _save_token(config, config_path, region, workspace, token):
         sys.exit(1)
-
-    # Update config
-    store_token(config, region, workspace, token)
-
-    # Save config
-    try:
-        save_config(config, config_path)
-        print('\n✅ Configuration saved!')
-        print(f'   📁 Location: {config_path}')
-    except Exception as e:
-        print(f'\n❌ Error saving configuration: {e}')
-        sys.exit(1)
+    print('\n✅ Configuration saved!')
+    print(f'   📁 Location: {config_path}')
 
     # Test connection
     print('\n🔍 Testing connection...')
@@ -211,8 +218,14 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
         print('⚠️  Connection test failed. Please verify your credentials.')
         print('   You can test later with: uvx alpacon-mcp test')
 
-    # Print MCP config
-    print_mcp_config(config_path if custom_path or force_local else None)
+    # The client does not inherit this shell, and discovery could pick another file.
+    env: dict[str, JsonValue] = {}
+    if custom_path or force_local:
+        env['ALPACON_MCP_CONFIG_FILE'] = str(config_path.absolute())
+    url_name = url_variable(region, workspace)
+    if os.getenv(url_name, '').strip():
+        env[url_name] = host
+    print_mcp_config(env)
 
     print('\n✨ Setup complete!')
     print(f'   📁 Tokens stored in: {config_path}')
@@ -299,25 +312,17 @@ def add_workspace() -> None:
         print('❌ Error: API token is required')
         return
 
-    if not _unchanged(config, config_path):
+    if not _save_token(config, config_path, region, workspace, token):
         return
+    print(f"\n✅ Workspace '{workspace}' added!")
+    print(f'   📁 Location: {config_path}')
 
-    # Update and save
-    store_token(config, region, workspace, token)
-
-    try:
-        save_config(config, config_path)
-        print(f"\n✅ Workspace '{workspace}' added!")
-        print(f'   📁 Location: {config_path}')
-
-        # Test connection
-        print('\n🔍 Testing connection...')
-        if test_connection(host, token):
-            print('✅ Connection test successful!')
-        else:
-            print('⚠️  Connection test failed. Please verify your credentials.')
-    except Exception as e:
-        print(f'\n❌ Error saving configuration: {e}')
+    # Test connection
+    print('\n🔍 Testing connection...')
+    if test_connection(host, token):
+        print('✅ Connection test successful!')
+    else:
+        print('⚠️  Connection test failed. Please verify your credentials.')
 
 
 def test_credentials() -> None:

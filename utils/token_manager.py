@@ -4,10 +4,12 @@ import json
 import os
 import shutil
 import tempfile
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TypedDict
 
-from utils.logger import get_logger
+from utils.logger import file_locked, get_logger
 from utils.types import JsonValue
 
 logger = get_logger('token_manager')
@@ -44,6 +46,21 @@ def read_token_file(path: Path) -> dict[str, JsonValue]:
             f'{path} must hold a JSON object of regions, found {type(tokens).__name__}'
         )
     return tokens
+
+
+@contextmanager
+def lock_token_file(path: Path) -> Generator[None]:
+    """Hold the lock that every writer of this token file takes, from the read its
+    change is based on until the write. Creates the file's directory."""
+    target = path.resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # Read-only and world-readable: another user who may write the file can lock it.
+    descriptor = os.open(f'{target}.lock', os.O_RDONLY | os.O_CREAT, 0o644)
+    try:
+        with file_locked(descriptor):
+            yield
+    finally:
+        os.close(descriptor)
 
 
 def write_token_file(tokens: dict[str, JsonValue], path: Path) -> None:
@@ -91,12 +108,16 @@ def _normalize_base_url(url: str) -> str:
     return url
 
 
+def url_variable(region: str, workspace: str) -> str:
+    return f'ALPACON_MCP_{region.upper()}_{workspace.upper()}_URL'
+
+
 def base_url_override(
     tokens: dict[str, JsonValue], region: str, workspace: str
 ) -> str | None:
     """Return the pinned API base URL, or None so the caller derives it (ADR 0027).
     Checks ALPACON_MCP_<REGION>_<WORKSPACE>_URL, then the entry's ``url``."""
-    env_url = os.getenv(f'ALPACON_MCP_{region.upper()}_{workspace.upper()}_URL')
+    env_url = os.getenv(url_variable(region, workspace))
     if env_url and env_url.strip():
         return _normalize_base_url(env_url)
 
@@ -124,7 +145,6 @@ class TokenManager:
         self.config_dir.mkdir(parents=True, exist_ok=True)
         logger.debug('Config directory created/verified: %s', self.config_dir)
 
-        self._load_error: Exception | None = None
         self.tokens = self._load_tokens()
 
     @staticmethod
@@ -164,15 +184,21 @@ class TokenManager:
             tokens = read_token_file(self.token_file)
         except TokenFileError as e:
             logger.error('%s', e)
-            self._load_error = e
             return {}
         except OSError as e:
             logger.error('IO error reading %s: %s', self.token_file, e)
-            self._load_error = e
             return {}
 
         logger.info('Loaded tokens from %s: %s regions', self.token_file, len(tokens))
         return tokens
+
+    def _reload_tokens(self) -> None:
+        """Read the file again before a change, so that the save keeps what another
+        process stored. Raises when the file cannot be read."""
+        try:
+            self.tokens = read_token_file(self.token_file)
+        except FileNotFoundError:
+            self.tokens = {}
 
     def _save_tokens(self) -> None:
         """Persist the tokens to the config file."""
@@ -180,11 +206,11 @@ class TokenManager:
 
     def set_token(self, region: str, workspace: str, token: str) -> dict[str, str]:
         """Store the token under region and workspace, persisting to the config file.
-        Raises the load error of a file that could not be read, leaving it as it is."""
-        if self._load_error is not None:
-            raise self._load_error
-        store_token(self.tokens, region, workspace, token)
-        self._save_tokens()
+        Raises when the existing file cannot be read, leaving it as it is."""
+        with lock_token_file(self.token_file):
+            self._reload_tokens()
+            store_token(self.tokens, region, workspace, token)
+            self._save_tokens()
 
         return {
             'status': 'success',
@@ -266,25 +292,24 @@ class TokenManager:
         return None
 
     def remove_token(self, region: str, workspace: str) -> dict[str, str]:
-        """Delete the token, dropping an emptied region; an error dict if absent."""
-        workspaces = self.tokens.get(region)
-        if isinstance(workspaces, dict) and workspace in workspaces:
+        """Delete the token, dropping an emptied region; an error dict if absent.
+        Raises when the existing file cannot be read."""
+        with lock_token_file(self.token_file):
+            self._reload_tokens()
+            workspaces = self.tokens.get(region)
+            if not isinstance(workspaces, dict) or workspace not in workspaces:
+                return {
+                    'status': 'error',
+                    'message': f'No token found for {workspace}.{region}',
+                }
             del workspaces[workspace]
-
-            # Clean up empty region
             if not workspaces:
                 del self.tokens[region]
-
             self._save_tokens()
 
-            return {
-                'status': 'success',
-                'message': f'Token removed for {workspace}.{region}',
-            }
-
         return {
-            'status': 'error',
-            'message': f'No token found for {workspace}.{region}',
+            'status': 'success',
+            'message': f'Token removed for {workspace}.{region}',
         }
 
     def get_auth_status(self) -> AuthStatus:

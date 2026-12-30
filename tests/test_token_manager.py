@@ -6,6 +6,7 @@ import json
 import logging
 import stat
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -248,3 +249,18 @@ class TestTokenFileOnDisk:
         monkeypatch.setenv('ALPACON_MCP_CONFIG_FILE', '  ')
 
         assert TokenManager().get_token('ap1', 'production') == 't'
+
+    def test_managers_saving_at_once_keep_each_others_tokens(self, tmp_path):
+        path = tmp_path / 'token.json'
+        managers = [TokenManager(config_file=str(path)) for _ in range(8)]
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(
+                pool.map(
+                    lambda item: item[1].set_token('ap1', f'ws{item[0]}', 't'),
+                    enumerate(managers),
+                )
+            )
+
+        saved = json.loads(path.read_text())
+        assert saved == {'ap1': {f'ws{number}': 't' for number in range(8)}}

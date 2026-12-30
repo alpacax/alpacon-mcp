@@ -1,6 +1,7 @@
 """Tests for the setup wizard: region validation and what it does to token.json."""
 
 import json
+from contextlib import contextmanager
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -8,6 +9,7 @@ import pytest
 from utils.setup_wizard import add_workspace, list_workspaces, run_setup_wizard
 from utils.setup_wizard import test_connection as run_test_connection
 from utils.setup_wizard import test_credentials as run_test_credentials
+from utils.token_manager import TokenManager, lock_token_file
 
 
 class TestWizardRegionValidation:
@@ -71,7 +73,9 @@ class TestWizardRegionValidation:
         mock_save,
         mock_conn,
         mock_cfg,
+        tmp_path,
     ):
+        mock_path.return_value = tmp_path / 'token.json'
         run_setup_wizard()
         mock_save.assert_called_once()
 
@@ -281,20 +285,54 @@ class TestWizardKeepsStoredTokens:
     def test_list_tells_an_unreadable_file_from_a_missing_one(
         self, tmp_path, monkeypatch, capsys
     ):
-        (tmp_path / 'file').touch()
-        blocked = tmp_path / 'file' / 'token.json'  # its parent is not a directory
-        monkeypatch.setattr(
-            'utils.setup_wizard.get_global_config_path', lambda: blocked
-        )
-        monkeypatch.setattr(
-            'utils.setup_wizard.get_local_config_path', lambda: tmp_path / 'absent.json'
-        )
+        monkeypatch.setattr('utils.setup_wizard.Path.home', lambda: tmp_path)
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / 'config').touch()  # so config/token.json cannot be opened
 
         list_workspaces()
 
         output = capsys.readouterr().out
-        assert 'Global: (unreadable)' in output
-        assert 'Local: (none)' in output
+        assert 'Global: (none)' in output
+        assert 'Local: (unreadable)' in output
+        assert [entry.name for entry in tmp_path.iterdir()] == ['config']
+
+    def test_a_save_that_lands_before_the_lock_is_kept(
+        self, tmp_path, answers, monkeypatch, capsys
+    ):
+        path = tmp_path / 'token.json'
+        answers('ap1', 'myws')
+
+        @contextmanager
+        def _another_process_saves_first(locked):
+            TokenManager(config_file=str(path)).set_token('ap1', 'other', 'tok')
+            with lock_token_file(locked):
+                yield
+
+        monkeypatch.setattr(
+            'utils.setup_wizard.lock_token_file', _another_process_saves_first
+        )
+
+        with pytest.raises(SystemExit) as exit_info:
+            run_setup_wizard(custom_path=str(path))
+
+        assert exit_info.value.code == 1
+        assert json.loads(path.read_text()) == {'ap1': {'other': 'tok'}}
+        assert 'changed while you were answering' in capsys.readouterr().out
+
+    def test_the_client_config_carries_the_url_variable_in_use(
+        self, tmp_path, answers, monkeypatch, capsys
+    ):
+        path = tmp_path / 'token.json'
+        monkeypatch.setattr('utils.setup_wizard.get_global_config_path', lambda: path)
+        monkeypatch.setenv('ALPACON_MCP_AP1_MYWS_URL', 'https://env.example')
+        answers('ap1', 'myws')
+
+        run_setup_wizard()
+
+        printed = capsys.readouterr().out.split('```json')[1].split('```')[0]
+        assert json.loads(printed)['mcpServers']['alpacon']['env'] == {
+            'ALPACON_MCP_AP1_MYWS_URL': 'https://env.example'
+        }
 
     def test_list_skips_a_value_that_is_not_a_region(
         self, tmp_path, monkeypatch, capsys
