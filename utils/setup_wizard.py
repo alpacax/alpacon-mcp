@@ -5,7 +5,7 @@ import json
 import sys
 from getpass import getpass
 from pathlib import Path
-from typing import cast
+from typing import NoReturn
 
 from .error_handler import SERVED_REGIONS, validate_region_format
 from .http_client import AlpaconHTTPClient
@@ -13,7 +13,9 @@ from .token_manager import (
     TokenFileError,
     TokenManager,
     entry_with_token,
+    pinned_url,
     read_token_file,
+    use_token_file,
     write_token_file,
 )
 from .types import JsonValue
@@ -45,50 +47,106 @@ def get_local_config_path() -> Path:
     return config_dir / 'token.json'
 
 
-def load_existing_config(config_path: Path) -> dict[str, dict[str, JsonValue]]:
+def load_existing_config(config_path: Path) -> dict[str, JsonValue]:
     """Load a token.json; an absent file reads as empty. Raises TokenFileError for a
     file that cannot be read as a JSON object."""
-    return cast(dict[str, dict[str, JsonValue]], read_token_file(config_path))
+    return read_token_file(config_path)
 
 
-def _load_config_to_update(config_path: Path) -> dict[str, dict[str, JsonValue]]:
+def _stop_unsaved(cause: str, fix: str) -> NoReturn:
+    print(f'\n❌ Error: {cause}')
+    print('   The file was left unchanged.')
+    print(f'   {fix}')
+    sys.exit(1)
+
+
+def _load_config_to_update(config_path: Path) -> dict[str, JsonValue]:
     """Load the token.json a command is about to rewrite. Exits with status 1 if it is
     unusable, because saving would discard the tokens it may still hold."""
     try:
         return load_existing_config(config_path)
     except TokenFileError as e:
-        print(f'\n❌ Error: {e}')
-        print('   The file was left unchanged.')
-        print('   Fix it, or move it aside to start over, then run the command again.')
-        sys.exit(1)
+        _stop_unsaved(
+            str(e),
+            'Fix it, or move it aside to start over, then run the command again.',
+        )
 
 
-def _save_token(config_path: Path, region: str, workspace: str, token: str) -> None:
-    """Store the token in the file as it is now: it may have changed, or become
-    unusable, while the prompts were open. Exits as _load_config_to_update does."""
-    config = _load_config_to_update(config_path)
+def _workspaces(
+    config: dict[str, JsonValue], region: str, config_path: Path
+) -> dict[str, JsonValue]:
+    """The region's workspaces, added to config if absent. Exits if not an object."""
     workspaces = config.setdefault(region, {})
-    workspaces[workspace] = entry_with_token(workspaces.get(workspace), token)
+    if not isinstance(workspaces, dict):
+        _stop_unsaved(
+            f"'{region}' in {config_path} must hold a JSON object of workspaces",
+            'Fix it, then run the command again.',
+        )
+    return workspaces
+
+
+def _confirm_pinned_url(entry: JsonValue) -> None:
+    """Show the pinned url the new token will be sent to. Exits unless the answer is
+    yes; no input to read, as in a script, counts as no."""
+    url = pinned_url(entry)
+    if url is None:
+        return
+    # json.dumps escapes control characters and look-alike letters
+    print(f'\n⚠️  This workspace is pinned to {json.dumps(url)}')
+    try:
+        answer = input('Send the new token to this address? (y/N): ')
+    except EOFError:
+        answer = ''
+    if answer.strip().lower() != 'y':
+        _stop_unsaved(
+            'the pinned address was not confirmed',
+            "Correct or remove the entry's url, then run the command again.",
+        )
+
+
+def _save_token(
+    config_path: Path, region: str, workspace: str, token: str, replaced: JsonValue
+) -> None:
+    """Store the token in the file as it is now, since it may have changed while the
+    prompts were open. Exits if the entry is no longer the one the user saw."""
+    config = _load_config_to_update(config_path)
+    workspaces = _workspaces(config, region, config_path)
+    if workspaces.get(workspace) != replaced:
+        _stop_unsaved(
+            f"'{workspace}' in {config_path} changed while you were answering",
+            'Run the command again to replace it.',
+        )
+    workspaces[workspace] = entry_with_token(replaced, token)
     save_config(config, config_path)
 
 
 def _load_config_to_list(config_path: Path) -> dict[str, dict[str, JsonValue]]:
-    """Load a token.json for display; an unusable one is reported and reads as empty."""
+    """Load a token.json for display, without top-level values that are not regions; an
+    unusable file is reported and reads as empty."""
     try:
-        return load_existing_config(config_path)
+        config = load_existing_config(config_path)
     except TokenFileError as e:
         print(f'\n❌ Error: {e}')
         return {}
+    return {
+        region: workspaces
+        for region, workspaces in config.items()
+        if isinstance(workspaces, dict)
+    }
 
 
-def save_config(config: dict[str, dict[str, JsonValue]], config_path: Path) -> None:
+def save_config(config: dict[str, JsonValue], config_path: Path) -> None:
     write_token_file(config, config_path)
 
 
-def test_connection(region: str, workspace: str, token: str) -> bool:
+def test_connection(
+    region: str, workspace: str, token: str, config_path: Path | None = None
+) -> bool:
     """True if a server-list request succeeds with these credentials; any failure is
-    False."""
+    False. The API host comes from config_path when given, else from the default file."""
     try:
+        if config_path is not None:
+            use_token_file(config_path)
 
         async def _test() -> bool:
             client = AlpaconHTTPClient()
@@ -145,8 +203,8 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
         config_path = get_global_config_path()
         print(f'📁 Using global config: {config_path}')
 
-    # Stop on an unusable file before asking for anything
-    _load_config_to_update(config_path)
+    # Load existing config
+    config = _load_config_to_update(config_path)
 
     # Get region
     print('\n' + '-' * 60)
@@ -160,6 +218,9 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
         print('❌ Error: Workspace name is required')
         sys.exit(1)
 
+    entry = _workspaces(config, region, config_path).get(workspace)
+    _confirm_pinned_url(entry)
+
     # Get API token
     token = getpass('Enter API token (hidden): ').strip()
     if not token:
@@ -168,7 +229,7 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
 
     # Save config
     try:
-        _save_token(config_path, region, workspace, token)
+        _save_token(config_path, region, workspace, token, entry)
         print('\n✅ Configuration saved!')
         print(f'   📁 Location: {config_path}')
     except Exception as e:
@@ -177,7 +238,7 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
 
     # Test connection
     print('\n🔍 Testing connection...')
-    if test_connection(region, workspace, token):
+    if test_connection(region, workspace, token, config_path):
         print('✅ Connection test successful!')
     else:
         print('⚠️  Connection test failed. Please verify your credentials.')
@@ -251,7 +312,8 @@ def add_workspace() -> None:
         return
 
     # Check if workspace already exists
-    if region in config and workspace in config[region]:
+    workspaces = _workspaces(config, region, config_path)
+    if workspace in workspaces:
         overwrite = (
             input(f"⚠️  Workspace '{workspace}' already exists. Overwrite? (y/N): ")
             .strip()
@@ -260,6 +322,8 @@ def add_workspace() -> None:
         if overwrite != 'y':
             print('❌ Cancelled')
             return
+    entry = workspaces.get(workspace)
+    _confirm_pinned_url(entry)
 
     token = getpass('Enter API token (hidden): ').strip()
     if not token:
@@ -267,13 +331,13 @@ def add_workspace() -> None:
         return
 
     try:
-        _save_token(config_path, region, workspace, token)
+        _save_token(config_path, region, workspace, token, entry)
         print(f"\n✅ Workspace '{workspace}' added!")
         print(f'   📁 Location: {config_path}')
 
         # Test connection
         print('\n🔍 Testing connection...')
-        if test_connection(region, workspace, token):
+        if test_connection(region, workspace, token, config_path):
             print('✅ Connection test successful!')
         else:
             print('⚠️  Connection test failed. Please verify your credentials.')

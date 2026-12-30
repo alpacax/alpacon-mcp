@@ -327,6 +327,9 @@ echo '{
 }' > ~/.alpacon-mcp/token.json
 ```
 
+`alpacon-mcp setup` and `add` keep the pinned URL when they replace the token. They
+show it and ask you to confirm it first, so a script without input stops there.
+
 Or via environment variable (wins over the config file):
 ```bash
 export ALPACON_MCP_US1_PRODUCTION_URL="https://production.us1.alpacon.io"

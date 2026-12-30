@@ -68,6 +68,12 @@ def entry_with_token(entry: JsonValue, token: str) -> JsonValue:
     return {**entry, 'token': token} if isinstance(entry, dict) else token
 
 
+def pinned_url(entry: JsonValue) -> str | None:
+    """The entry's ``url`` as it is written, or None if it pins none."""
+    url = entry.get('url') if isinstance(entry, dict) else None
+    return url if isinstance(url, str) and url.strip() else None
+
+
 class TokenManager:
     """Reads and writes the region -> workspace -> token store in the config file."""
 
@@ -221,11 +227,9 @@ class TokenManager:
 
         workspaces = self.tokens.get(region)
         if isinstance(workspaces, dict) and workspace in workspaces:
-            entry = workspaces[workspace]
-            if isinstance(entry, dict):
-                url = entry.get('url')
-                if isinstance(url, str) and url.strip():
-                    return self._normalize_base_url(url)
+            url = pinned_url(workspaces[workspace])
+            if url:
+                return self._normalize_base_url(url)
 
         return None
 
@@ -317,6 +321,12 @@ class TokenManager:
 
 # Global token manager instance
 _global_token_manager = None
+
+
+def use_token_file(path: Path) -> None:
+    """Make the process-wide TokenManager read this file, loading it again."""
+    global _global_token_manager
+    _global_token_manager = TokenManager(config_file=str(path))
 
 
 def get_token_manager() -> TokenManager:

@@ -7,6 +7,7 @@ from pathlib import Path
 from server import TOOLSETS_HELP, TRANSPORT_STDIO, ToolsetError, run
 from utils.error_handler import VALID_REGIONS
 from utils.logger import get_logger
+from utils.token_manager import get_token_manager
 
 logger = get_logger('main')
 
@@ -36,6 +37,19 @@ def check_token_exists() -> bool:
     global_path = Path.home() / '.alpacon-mcp' / 'token.json'
     local_path = Path('config') / 'token.json'
     return global_path.exists() or local_path.exists()
+
+
+def _require_text_token_file() -> None:
+    """Exit with status 1 if the token file's bytes cannot be decoded as text."""
+    path = get_token_manager().token_file
+    try:
+        with open(path) as f:
+            f.read()
+    except UnicodeDecodeError as e:
+        logger.error('%s is not valid text: %s', path, e)
+        raise SystemExit(1) from None
+    except OSError:
+        pass  # absent, or already logged when the tokens were loaded
 
 
 def main() -> None:
@@ -142,6 +156,7 @@ Examples:
         print('Restart Claude Desktop and the MCP server will start automatically.')
         return
 
+    _require_text_token_file()
     logger.info('Configuration: config_file=%s', args.config_file)
 
     try:
