@@ -1220,7 +1220,7 @@ Tell the approver what you plan to do. These optional arguments supplement the r
 | `recovery` | Say how you will undo the change or restore service another way, in up to 500 characters. Alpacon requires visible text for `change`. Recovery is optional for `read` and `emergency_change`. |
 | `reference` | Give the ticket or incident ID if you have one. Use at most 128 characters on one line and omit control characters, bidirectional formatting, and invisible characters. |
 
-Both create and update send only the supplied values under `change_info`. The result preserves `data.change_info` when present. A create without `kind` adds top-level `advice` only if the server returns `change_info`. With an older server that omits `change_info`, calls that use the existing arguments produce the same result. If you send change information to that server, the result includes a top-level `warning` that the approver did not see it. Follow the approval wait for the session you just created.
+Both create and update send only the supplied values under `change_info`. The result preserves `data.change_info` when present. A create without `kind` adds top-level `advice` for future requests only if the server returns `change_info`. With an older server that omits `change_info`, calls that use the existing arguments produce the same result. If you send change information to that server, the result includes a top-level `warning` that the approver did not see it. Follow the approval wait for the session you just created.
 
 On HTTP 400, check `error_code` and `message`. For `work_session_recovery_required`, add `recovery` and try again. No approver was asked. For a field validation error, the message names the change information to correct.
 

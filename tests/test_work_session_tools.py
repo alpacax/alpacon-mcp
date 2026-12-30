@@ -71,7 +71,13 @@ class TestChangeInfo:
             'change',
             'emergency_change',
         ]
-        assert 'Always state it' in fields['kind']['description']
+        kind_description = fields['kind']['description']
+        if name == 'work_session_create':
+            assert kind_description.startswith('Always state it.')
+        else:
+            assert kind_description.startswith(
+                'Set only to edit the kind of a pending session.'
+            )
         assert 'including a deployment' in fields['kind']['description']
         assert 'urgent vulnerability' in fields['kind']['description']
         assert 'Required for' in fields['recovery']['description']
@@ -150,6 +156,7 @@ class TestChangeInfo:
             'pending_approval' if status == 'pending' else 'success'
         )
         if has_change_info:
+            assert result['advice'].startswith('When opening a Work Session,')
             assert 'kind="read"' in result['advice']
             assert 'kind="change"' in result['advice']
             assert 'recovery=' in result['advice']

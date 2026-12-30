@@ -155,16 +155,12 @@ _SESSION_DESCRIPTION = (
     'the approver nothing to decide on. Markdown supported.'
 )
 
-_ChangeKind = Annotated[
-    Literal['read', 'change', 'emergency_change'] | None,
-    Field(
-        description=(
-            'Always state it. `read` if nothing on the server will change. '
-            '`change` for a planned change, including a deployment. '
-            '`emergency_change` to fix an incident or an urgent vulnerability now.'
-        )
-    ),
-]
+_ChangeKind = Literal['read', 'change', 'emergency_change'] | None
+_CHANGE_KIND_DESCRIPTION = (
+    '`read` if nothing on the server will change. '
+    '`change` for a planned change, including a deployment. '
+    '`emergency_change` to fix an incident or an urgent vulnerability now.'
+)
 _Recovery = Annotated[
     str | None,
     Field(
@@ -432,7 +428,9 @@ async def work_session_create(
     ] = None,
     sudo_commands: sudo.SudoCommands = None,
     sudo_reason: sudo.SudoReason = None,
-    kind: _ChangeKind = None,
+    kind: Annotated[
+        _ChangeKind, Field(description='Always state it. ' + _CHANGE_KIND_DESCRIPTION)
+    ] = None,
     recovery: _Recovery = None,
     reference: _Reference = None,
     **kwargs: str,
@@ -507,8 +505,9 @@ async def work_session_create(
     _warn_if_change_info_missing(response, bool(change_info))
     if kind is None and isinstance(result, dict) and 'change_info' in result:
         response['advice'] = (
-            'Tell the approver what this session does: add kind="read", or '
-            'kind="change" with recovery="what you will do if it goes wrong".'
+            'When opening a Work Session, tell the approver what it does. '
+            'Use kind="read" for read-only work, or kind="change" with '
+            'recovery="what you will do if it goes wrong" for a planned change.'
         )
 
     if sudo_commands:
@@ -771,7 +770,13 @@ async def work_session_update(
     ] = None,
     sudo_commands: sudo.SudoCommands = None,
     sudo_reason: sudo.SudoReason = None,
-    kind: _ChangeKind = None,
+    kind: Annotated[
+        _ChangeKind,
+        Field(
+            description='Set only to edit the kind of a pending session. '
+            + _CHANGE_KIND_DESCRIPTION
+        ),
+    ] = None,
     recovery: _Recovery = None,
     reference: _Reference = None,
     **kwargs: str,
