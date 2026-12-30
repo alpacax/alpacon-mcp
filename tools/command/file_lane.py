@@ -2,10 +2,8 @@
 
 import json
 import re
-from collections import deque
 from collections.abc import MutableMapping
-from dataclasses import dataclass, field
-from typing import Literal, NamedTuple, TypedDict
+from typing import TypedDict
 
 from tools.command.submission import _CommandRecord
 from utils.error_handler import validate_file_path
@@ -133,73 +131,60 @@ _INLINE_PROGRAM_RE = re.compile(
     rf'(?:^|[\s;&|(/\'"]){_SCRIPT_INTERPRETERS}\s+(?:-\w+\s+)*-\w*[ce]\s'
 )
 _DECODE_RE = re.compile(r'base64\s+(?:-d|-D|--decode)\b')
-_INTERPRETER_RE = re.compile(rf'(?:/\S*/)?({_SCRIPT_INTERPRETERS})', re.ASCII)
-_SCRIPT_FILE_RE = re.compile(rf'{_SCRIPT_SUFFIXES}\Z')
-#: Commands that pass the decoded bytes on, so a file they write holds them.
-_PASS_THROUGH = frozenset({'cat', 'tee', 'gunzip', 'gzip', 'zcat', 'xz'})
-#: Commands whose quoted arguments are text, not a command to run.
-_TEXT_COMMANDS = frozenset(
-    {'echo', 'printf', 'grep', 'egrep', 'fgrep', 'rg', 'sed', 'git', 'gh', 'logger'}
+#: A later decoder in the same pipeline, which may turn data into a script again.
+_DECODES_AGAIN_RE = re.compile(rf'[^;&\n]{{0,500}}\|\s*{_DECODE_RE.pattern}')
+#: Where decoded output may become a script: an interpreter or a script file.
+_SCRIPT_SINK_RE = re.compile(
+    rf'\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?({_SCRIPT_INTERPRETERS})\b'
+    rf'|(?:>|\btee\s)\s*\S+{_SCRIPT_SUFFIXES}\b'
 )
-_MAX_DECODERS = 20
-#: Words that run the command after them, and their options that take a value.
-_COMMAND_PREFIXES = frozenset({'sudo', 'env', 'nohup', 'exec', 'time', 'command'})
-_PREFIX_OPTION_WITH_VALUE_RE = re.compile(
-    r'-[A-Za-z]*[ugpCDhRrtTU]|--(?:user|group|prompt|chdir|unset)'
-)
-_ASSIGNMENT_RE = re.compile(r'[A-Za-z_]\w*=', re.ASCII)
 
 
-@dataclass
-class _Stage:
-    """One command of a pipeline, as a shell reads it."""
+def _stdin_is_data(flags: str, program: str, module: str = r'(?!)') -> re.Pattern[str]:
+    """Match arguments that show an interpreter's stdin is its input.
 
-    words: list[str] = field(default_factory=list)
-    decodes: bool = False
-    saves_script: bool = False
-    stdin_replaced: bool = False
-    stdout_replaced: bool = False
-
-
-class _Source(NamedTuple):
-    """Where a decoder runs: the quote open there and the groups around it."""
-
-    outer: str
-    groups: str
+    They are options without a value, then a quoted program, a module or a
+    script file.
+    """
+    word = r'[^\s\'"`$|;&<>()\\]'
+    return re.compile(
+        rf'(?:\s+-[{flags}]+)*\s+(?:{program}\s*(?P<program>\'[^\']*\'|"[^"$`\\]*")'
+        rf'|{module}|(?P<script>[\'"]?/{word}+|[\w.]{word}*{_SCRIPT_SUFFIXES}))'
+        r'[\'"]?(?:[\s|;&<>)]|\Z)',
+        re.ASCII,
+    )
 
 
-class _Options(NamedTuple):
-    """How an interpreter's option letters read what follows them."""
-
-    #: Takes the rest of the word, or the next word.
-    value: str
-    #: Takes only the rest of the word, as in perl -i.bak.
-    attached: str
-    #: Takes the program or a module, so stdin is data, or only checks syntax.
-    program: str
-
-
-_INTERPRETER_OPTIONS = {
-    'sh': _Options('oO', '', 'cn'),
-    'python': _Options('WX', '', 'cm'),
-    'perl': _Options('IMm', 'iFCx', 'eEc'),
-    'ruby': _Options('CEIr', 'iFKTWx', 'ec'),
-    'node': _Options('Cr', '', 'epc'),
+_STDIN_IS_DATA_RES = {
+    'sh': _stdin_is_data('eluvx', '-[eluvx]*c'),
+    'python': _stdin_is_data(
+        'BEIOPSqsuv', '-[BEIOPSqsuv]*c', r'-m\s*(?P<module>\w[\w.]*)'
+    ),
+    'perl': _stdin_is_data('Ttw', '-[Tlanptw]*[eE]'),
+    'ruby': _stdin_is_data('w', '-[lanpw]*e'),
+    'node': _stdin_is_data('i', '(?:-p?e|-p|--eval|--print)'),
 }
-_LONG_OPTIONS_WITH_VALUE = frozenset(
-    '--rcfile --init-file --check-hash-based-pycs --encoding --disable --require '
-    '--import --conditions --input-type --unhandled-rejections'.split()
+#: An interpreter behind another word, as in nohup bash.
+_RUNS_BEFORE_RE = re.compile(rf'[\s/]{_SCRIPT_INTERPRETERS}\b')
+#: What lets an inline program run the text it reads.
+_MAY_RUN_STDIN_RE = re.compile(
+    rf'\b(?:exec|eval|compile|source|system|xargs|base64|{_SCRIPT_INTERPRETERS})\b'
+    r'|/dev/|/proc/|`|(?:^|[\s;&|\'"])\.\s',
+    re.ASCII,
 )
-_STDIN_NAMES = frozenset({'-', '/dev/stdin', '/dev/fd/0'})
+_MODULES_THAT_RUN_STDIN = frozenset({'code', 'pdb', 'asyncio', 'IPython'})
+_PIPE_LINE_BREAK_RE = re.compile(r'\|[ \t]*\n\s*')
 _SHEBANG_RE = re.compile(r'#!\s*/\S')
 #: A shell's -n or -o noexec, which reads a script without running it.
 _SYNTAX_CHECK_RE = re.compile(
     r'(?:^|[\s;&|(/\'"])(?:ba|z|da|k)?sh\s+(?:-\w*o\s+\w+\s+|--?\w[\w-]*\s+)*'
-    r'(?:-\w*n\w*(?:[\s|;&<>()\'"`]|$)|-\w*o\s*noexec\b)'
+    r'(?:-\w*n\w*(?:[\s<>\'")]|$)|-\w*o\s*noexec\b)'
 )
 _INTERPRETER_NAME_RE = re.compile(_SCRIPT_INTERPRETERS)
 #: Characters that make a command line more than plain words.
 _SHELL_SPECIAL = frozenset('\'"\\`$&|;<>()[]{}*?~#!\n\r')
+#: A one-line -c or -e program is readable as it is, so it is not a script.
+_MIN_INLINE_PROGRAM_NEWLINES = 1
 
 #: Signals the server may name in `script_body_suggestion`.
 _SCRIPT_BODY_SIGNALS = frozenset({'embedded_script'})
@@ -296,372 +281,47 @@ def _without_heredoc_bodies(command: str) -> str:
     return '\n'.join(kept)
 
 
-def _quote_end(text: str, at: int) -> int:
-    """The index of the quote that closes the one at a position, or -1."""
-    end = text.find(text[at], at + 1)
-    if text[at] == '"':
-        end = at + 1
-        while end < len(text) and text[end] != '"':
-            end += 2 if text[end] == '\\' else 1
-    return end if end < len(text) else -1
+def _data_end(interpreter: str, command: str, at: int) -> int:
+    """Where the arguments end that show an interpreter's stdin is surely data.
 
-
-def _spans_lines(command: str) -> bool:
-    """Whether a command has a line break that does more than wrap a pipe."""
-    at = 0
-    after_pipe = False
-    while at < len(command):
-        char = command[at]
-        if char == '\n' and not after_pipe:
-            return True
-        if char == '#' and command[at - 1 : at].strip() == '':
-            end = command.find('\n', at)
-            if end < 0:
-                return False
-            at = end
-            continue
-        if char in '\'"' and (end := _quote_end(command, at)) > 0:
-            if '\n' in command[at:end]:
-                return True
-            at = end
-        elif command.startswith('||', at):
-            at += 1
-        if not char.isspace():
-            after_pipe = char == '|' and command[at - 1 : at + 1] != '||'
-        at += 1
-    return False
-
-
-def _comment_end(command: str, at: int, quotes: str) -> int:
-    """The index of the line break or closing quote that ends a comment."""
-    while at < len(command) and command[at] != '\n' and command[at] not in quotes:
-        at += 1
-    return at
-
-
-def _decoded_sources(command: str, decoders: set[int]) -> dict[int, _Source]:
-    """The places a shell runs a decoder from, without comments and quoted text.
-
-    Text such as an echo argument counts as its command, which may pass it on.
+    -1 when they do not, so the interpreter may run what it reads.
     """
-    # An apostrophe in a heredoc's body opens nothing.
-    per_line = _HEREDOC_RE.search(command) is not None
-    sources: dict[int, _Source] = {}
-    # Each open quote, with the command and the number of groups it opened in.
-    quotes: list[tuple[str, int, int]] = []
-    groups = ''
-    start = at = 0
-    # The start of a command whose quoted arguments are only text.
-    text_command = -1
-    in_text = False
-    # The number of groups around a $(...) inside quoted text.
-    resume = -1
-    while at < len(command):
-        char = command[at]
-        opened = ''.join(quote[0] for quote in quotes)
-        if at in decoders:
-            outer = (opened[:-1] if in_text else opened)[:1]
-            place = start if in_text else at
-            sources.setdefault(place, _Source(outer, groups.rpartition('$')[2]))
-        if char == '\\' and not (opened[:1] == "'" == command[at + 1 : at + 2]):
-            if at == start and command[at + 1 : at + 2] == '\n':
-                start = at + 2
-            at += 1
-        elif char == '\n' and per_line:
-            quotes, groups, in_text, resume = [], '', False, -1
-            start = at + 1
-        elif char in opened:
-            _, start, depth = quotes[opened.index(char)]
-            del quotes[opened.index(char) :]
-            groups, in_text, resume = groups[:depth], False, -1
-        elif in_text:
-            if opened[-1] == '"' and (char == '`' or command.startswith('$(', at)):
-                in_text, resume = False, len(groups)
-                groups += '$'
-                at += char == '$'
-                start = at + 1
-        elif char in '\'"':
-            quotes.append((char, start, len(groups)))
-            if text_command != start:
-                words = _command_words(command[start:at].split(None, 8))
-                if words and words[0].rpartition('/')[2] in _TEXT_COMMANDS:
-                    text_command = start
-            in_text = text_command == start
-            if not in_text:
-                start = at + 1
-        elif char == '#' and (at == start or command[at - 1].isspace()):
-            at = _comment_end(command, at, opened)
-            continue
-        elif char == '(' or command.startswith(('$(', '<(', '>('), at):
-            groups += '(' if char == '(' else '$'
-            at += char != '('
-            start = at + 1
-        elif char == ')':
-            depth = quotes[-1][2] if quotes else 0
-            groups = groups[: max(depth, groups.rfind('('), groups.rfind('$'))]
-            start = at + 1
-            if len(groups) == resume:
-                in_text, resume, start = True, -1, quotes[-1][1]
-        elif char == '{' and at == start and command[at + 1 : at + 2].isspace():
-            groups += '{'
-            start = at + 1
-        elif char == '}' and at == start and groups[-1:] == '{':
-            groups = groups[:-1]
-            start = at + 1
-        elif char in ';&|\n`' or (at == start and char.isspace()):
-            start = at + 1
-        at += 1
-    return sources
-
-
-def _pipeline(
-    command: str, start: int, sources: dict[int, _Source]
-) -> tuple[list[_Stage], set[int]]:
-    """The stages of the pipeline from a decoder on, and the decoders in it.
-
-    Where an open quote, as in ssh web '...', or a group closes, the output goes
-    on to what follows it.
-    """
-    outer, groups = sources[start]
-    stages = [_Stage()]
-    found: set[int] = set()
-    word: list[str] | None = None
-    #: What the next word is: an argument, stdout's file or another target.
-    target: Literal['', 'stdout', 'other'] = ''
-    closed = False
-    # The groups opened since the pipeline ended, or None before that.
-    after: str | None = None
-
-    def end_word() -> None:
-        nonlocal word, target
-        if word is None:
-            return
-        text = ''.join(word)
-        if not target and not closed:
-            stages[-1].words.append(text)
-        elif target == 'stdout' and _SCRIPT_FILE_RE.search(text):
-            stages[-1].saves_script = True
-        word, target = None, ''
-
-    at = start
-    while at < len(command):
-        char = command[at]
-        if after is not None:
-            word_start = command[at - 1] in ' \t\n;&|()'
-            if char == '\\':
-                at += 1
-            elif char in '\'"':
-                end = -1 if char == outer else _quote_end(command, at)
-                if end < 0:
-                    outer = '' if char == outer else outer
-                    after, closed = None, True
-                else:
-                    at = end
-            elif char == '#' and word_start:
-                at = _comment_end(command, at, outer) - 1
-            elif char == '(' or (char == '{' and word_start):
-                after += char
-            elif char == ')' or (char == '}' and word_start):
-                opening = '(' if char == ')' else '{'
-                if after[-1:] == opening:
-                    after = after[:-1]
-                elif not after and groups[-1:] == opening:
-                    groups = groups[:-1]
-                    after, closed = None, True
-            at += 1
-            continue
-        if at in sources:
-            stages[-1].decodes = True
-            found.add(at)
-        if char == '\\':
-            if command[at + 1 : at + 2] == '\n':
-                end_word()
-            else:
-                word = [*(word or []), command[at + 1 : at + 2]]
-            at += 1
-        elif char in '\'"':
-            end = -1 if char == outer else _quote_end(command, at)
-            if end < 0:
-                end_word()
-                closed = True
-                if char == outer:
-                    outer = ''
-            else:
-                word = [*(word or []), command[at + 1 : end]]
-                at = end
-        elif char in '<>' and command[at + 1 : at + 2] == '(':
-            end = command.find(')', at)
-            if end < 0:
-                break
-            word = [*(word or []), command[at : end + 1]]
-            at = end
-        elif char in '<>' or command.startswith('&>', at):
-            descriptor = ''.join(word or [])
-            if descriptor.isdigit() and not target:
-                word = None
-            else:
-                descriptor = ''
-                end_word()
-            if char == '<' and descriptor in {'', '0'} and not closed:
-                stages[-1].stdin_replaced = True
-            target = 'stdout' if char != '<' and descriptor in {'', '1'} else 'other'
-            if target == 'stdout':
-                stages[-1].stdout_replaced = True
-            while command[at + 1 : at + 2] in {'<', '>'}:
-                at += 1
-            if command[at + 1 : at + 2] in {'&', '|'}:
-                at += 1
-        elif char == '|':
-            end_word()
-            if command[at + 1 : at + 2] == '|':
-                if not (groups or outer):
-                    break
-                after = ''
-            else:
-                at += command[at + 1 : at + 2] == '&'
-                stages.append(_Stage())
-                closed = False
-        elif char == '(' and (target or command[at - 1] == '$'):
-            end = command.find(')', at)
-            if end < 0:
-                break
-            word = [*(word or []), command[at : end + 1]]
-            at = end
-        elif char == ')' and groups[-1:] == '(':
-            end_word()
-            groups, closed = groups[:-1], True
-        elif char in ';&' and (groups or outer):
-            end_word()
-            after = ''
-        elif char in ';&()`':
-            break
-        elif char == '#' and word is None:
-            at = command.find('\n', at) - 1
-            if at < 0:
-                break
-        elif char == '\n':
-            end_word()
-            # A line break after a pipe only wraps the line.
-            if len(stages) == 1 or stages[-1] != _Stage():
-                if not (groups or outer):
-                    break
-                after = ''
-        elif char.isspace():
-            end_word()
-        elif word is None:
-            word = [char]
-        else:
-            word.append(char)
-        at += 1
-    end_word()
-    return stages, found
-
-
-def _command_words(words: list[str]) -> list[str]:
-    """The words of a command without its assignments and prefixes such as sudo."""
-    rest = deque(words)
-    while rest:
-        if rest[0] in _COMMAND_PREFIXES:
-            rest.popleft()
-            while rest and rest[0].startswith('-'):
-                option = rest.popleft()
-                if option == '--':
-                    break
-                if _PREFIX_OPTION_WITH_VALUE_RE.fullmatch(option) and rest:
-                    rest.popleft()
-        elif _ASSIGNMENT_RE.match(rest[0]):
-            rest.popleft()
-        else:
-            break
-    return list(rest)
-
-
-def _runs_decoded_script(stages: list[_Stage]) -> bool:
-    """Whether decoded bytes reach an interpreter as its program, or a script file."""
-    decoded = unchanged = False
-    for previous, stage in zip([_Stage(), *stages], stages, strict=False):
-        if previous.stdout_replaced:
-            decoded = unchanged = False
-        if stage.decodes:
-            decoded = unchanged = True
-            if stage.saves_script:
-                return True
-            continue
-        words = _command_words(stage.words)
-        if not decoded or not words:
-            continue
-        name = words[0].rpartition('/')[2]
-        if name in _PASS_THROUGH or words == ['tr', '-d', '\\r']:
-            saves = stage.saves_script or (
-                name == 'tee' and any(map(_SCRIPT_FILE_RE.search, words[1:]))
-            )
-            if unchanged and saves:
-                return True
-            continue
-        unchanged = False
-        if (program := _INTERPRETER_RE.fullmatch(words[0])) is not None:
-            if not stage.stdin_replaced and _program_is_stdin(program[1], words[1:]):
-                return True
-            # The next command gets this program's output, not the payload.
-            decoded = False
-    return False
+    family = 'sh' if interpreter.endswith('sh') else interpreter.rstrip('0123456789.')
+    match = _STDIN_IS_DATA_RES[family].match(command, at)
+    if match is None:
+        return -1
+    found = match.groupdict('')
+    if (
+        _MAY_RUN_STDIN_RE.search(found['program'])
+        or found['script'].lstrip('\'"').startswith(('/dev/', '/proc/'))
+        or found.get('module') in _MODULES_THAT_RUN_STDIN
+        or _DECODES_AGAIN_RE.match(command, match.end() - 1)
+    ):
+        return -1
+    return match.end() - 1
 
 
 def _decodes_a_script(command: str) -> bool:
-    """Whether a line decodes a payload and runs it or saves it as a script."""
-    decoders = {match.start() for match in _DECODE_RE.finditer(command)}
-    sources = _decoded_sources(command, decoders) if decoders else {}
-    read: set[int] = set()
-    # The limit keeps a line of nothing but decoders from taking long.
-    for start in sorted(sources)[:_MAX_DECODERS]:
-        if start not in read:
-            stages, found = _pipeline(command, start, sources)
-            if _runs_decoded_script(stages):
-                return True
-            read |= found
-    return False
+    """Whether a line decodes a payload and may run it or save it as a script.
 
-
-def _program_is_stdin(interpreter: str, words: list[str]) -> bool:
-    """Whether an interpreter given these words reads its program from stdin.
-
-    It does with nothing but options, or a name for stdin. Any other word is a
-    script file, and stdin is its data.
+    The rest of the line is not parsed, so only an interpreter whose stdin is
+    surely data is left out.
     """
-    shell = interpreter.endswith('sh')
-    options = _INTERPRETER_OPTIONS['sh' if shell else interpreter.rstrip('0123456789.')]
-    rest = iter(words)
-    named = False
-    for word in rest:
-        # A shell takes - as --, the end of its options.
-        if word in _STDIN_NAMES and not (shell and word == '-'):
-            return True
-        if word in {'-', '--'}:
-            return named or next(rest, '-') in _STDIN_NAMES
-        if word.startswith('--'):
-            name, has_value, _ = word.partition('=')
-            if name in {'--eval', '--check'} or (name == '--print' and has_value):
-                return False
-            if name in _LONG_OPTIONS_WITH_VALUE and not has_value:
-                next(rest, None)
-        elif word[:1] == '-' or (shell and word[:1] == '+'):
-            for index, letter in enumerate(word[1:], 2):
-                # node -p alone prints what stdin evaluates to.
-                alone = letter == 'p' and index == len(word)
-                if letter in options.program and word[0] == '-' and not alone:
-                    return False
-                if letter in options.value:
-                    value = word[index:] or next(rest, '')
-                    if shell and value == 'noexec' and word[0] == '-':
-                        return False
-                    break
-                if letter in options.attached:
-                    break
-                # With a shell's -s, any other word is an argument.
-                named = named or (shell and letter == 's')
-        else:
-            return named
-    return True
+    command = _PIPE_LINE_BREAK_RE.sub('| ', command.replace('\\\n', ' '))
+    at = 0
+    while decode := _DECODE_RE.search(command, at):
+        at = decode.end()
+        line_end = command.find('\n', at) % (len(command) + 1)
+        while sink := _SCRIPT_SINK_RE.search(command, at, line_end):
+            if sink[1] is None or _RUNS_BEFORE_RE.search(command, at, sink.start()):
+                return True
+            at = _data_end(sink[1], command, sink.end())
+            if at < 0:
+                return True
+            # A quoted program may hold line breaks.
+            line_end = command.find('\n', at) % (len(command) + 1)
+        at = max(at, line_end)
+    return False
 
 
 def _script_ran_hint(command: str) -> str | None:
@@ -676,7 +336,10 @@ def _script_ran_hint(command: str) -> str | None:
     if (
         _SHEBANG_RE.search(command)
         or _HEREDOC_RE.search(command)
-        or (_spans_lines(command) and _INLINE_PROGRAM_RE.search(command))
+        or (
+            command.count('\n') >= _MIN_INLINE_PROGRAM_NEWLINES
+            and _INLINE_PROGRAM_RE.search(command)
+        )
     ):
         return _SCRIPT_BODY_RAN_HINT.format(save=_SAVE_WHOLE_LINE) + _SCRIPT_RAN_WHY
     path_hint = _script_path_ran_hint(command)
