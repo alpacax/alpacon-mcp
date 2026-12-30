@@ -260,7 +260,8 @@ def test_a_pinned_url_is_shown_and_needs_a_yes(
 
     assert exited.value.code == 1
     assert home_token_file.read_text() == PINNED
-    assert 'https://pinned.example.com' in capsys.readouterr().out
+    shown = '⚠️  This workspace is pinned to "https://pinned.example.com"'
+    assert shown in capsys.readouterr().out.splitlines()
 
 
 @pytest.mark.parametrize(('command', 'answers'), WRITERS)
@@ -296,7 +297,10 @@ def test_the_connection_test_uses_the_file_just_saved(
     ):
         run_setup_wizard(custom_path=str(tmp_path / 'other.json'))
 
-    assert 'https://production.ap1.alpacon.io/' in str(request.call_args)
+    assert (
+        request.call_args.kwargs['url']
+        == 'https://production.ap1.alpacon.io/api/servers/servers/'
+    )
 
 
 def test_list_skips_a_value_that_is_not_a_region(home_token_file, tmp_path, capsys):
