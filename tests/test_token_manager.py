@@ -2,15 +2,23 @@
 {"token", "url"} (pins an API host across a slug change, ADR 0027), and env overrides.
 """
 
+import errno
 import json
 import logging
 import os
+import subprocess
 import sys
+import threading
+from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
+from utils import setup_wizard, token_manager
 from utils.setup_wizard import save_config
 from utils.token_manager import TokenManager
+
+LOCK_NAME = 'token.json.lock'
 
 
 @pytest.fixture
@@ -141,6 +149,143 @@ class TestTokenFileMode:
         save()
 
         assert path.stat().st_mode & 0o777 == 0o640
+
+
+# Saves with a file size limit, so the write fails part way as on a full disk.
+FAILING_SAVE = """
+import resource, sys
+from utils.token_manager import TokenManager
+manager = TokenManager(config_file=sys.argv[1])
+resource.setrlimit(resource.RLIMIT_FSIZE, (20, resource.RLIM_INFINITY))
+manager.set_token('ap1', 'production', 'new')
+"""
+
+
+class TestSavingReplacesTheFile:
+    """A save either completes or leaves the file as it was."""
+
+    BEFORE = '{"ap1": {"production": "old", "staging": "s"}}'
+    AFTER = {'ap1': {'production': 'new', 'staging': 's'}}
+
+    @pytest.fixture
+    def path(self, tmp_path):
+        path = tmp_path / 'tokens' / 'token.json'
+        path.parent.mkdir()
+        path.write_text(self.BEFORE)
+        return path
+
+    def _save(self, path):
+        TokenManager(config_file=str(path)).set_token('ap1', 'production', 'new')
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='needs RLIMIT_FSIZE')
+    def test_a_failed_write_leaves_the_file_unchanged(self, path):
+        path.chmod(0o640)
+
+        result = subprocess.run(  # noqa: S603  # fixed argv, no shell
+            [sys.executable, '-c', FAILING_SAVE, str(path)],
+            cwd=Path(__file__).parent.parent,
+            capture_output=True,
+            text=True,
+        )
+
+        assert 'File too large' in result.stderr
+        assert path.read_text() == self.BEFORE
+        assert path.stat().st_mode & 0o777 == 0o640
+        assert {p.name for p in path.parent.iterdir()} <= {path.name, LOCK_NAME}
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX symlinks and modes')
+    def test_a_symlink_and_the_target_mode_are_kept(self, path, tmp_path):
+        path.chmod(0o640)
+        link = tmp_path / 'link.json'
+        link.symlink_to(path)
+
+        self._save(link)
+
+        assert link.is_symlink()
+        assert json.loads(path.read_text()) == self.AFTER
+        assert path.stat().st_mode & 0o777 == 0o640
+
+    @pytest.mark.parametrize('code', [errno.EBUSY, errno.EXDEV])
+    def test_a_file_that_cannot_be_renamed_is_written_in_place(
+        self, path, monkeypatch, code
+    ):
+        """Such as a single file mounted into a container."""
+        monkeypatch.setattr(os, 'replace', MagicMock(side_effect=OSError(code, 'no')))
+        inode = path.stat().st_ino
+
+        self._save(path)
+
+        assert json.loads(path.read_text()) == self.AFTER
+        assert path.stat().st_ino == inode
+        assert {p.name for p in path.parent.iterdir()} <= {path.name, LOCK_NAME}
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX file modes')
+    def test_a_read_only_directory_still_saves(self, path):
+        path.parent.chmod(0o500)
+        try:
+            self._save(path)
+        finally:
+            path.parent.chmod(0o700)
+
+        assert json.loads(path.read_text()) == self.AFTER
+
+    @pytest.mark.skipif(
+        sys.platform == 'win32' or os.geteuid() == 0, reason='needs file modes to bind'
+    )
+    def test_a_read_only_file_is_not_replaced(self, path):
+        path.chmod(0o400)
+
+        with pytest.raises(PermissionError):
+            self._save(path)
+
+        assert path.read_text() == self.BEFORE
+
+
+class TestConcurrentSaves:
+    @pytest.mark.parametrize('first', ['wizard', 'manager'])
+    def test_a_save_waits_for_the_one_in_progress(self, tmp_path, monkeypatch, first):
+        path = tmp_path / 'token.json'
+        path.write_text('{}')
+        manager = TokenManager(config_file=str(path))
+        second = threading.Thread(
+            target=lambda: TokenManager(config_file=str(path)).set_token(
+                'ap1', 'second', '2'
+            )
+        )
+        write = token_manager.write_token_file
+
+        def write_after_the_second_started(tokens, target):
+            if threading.current_thread() is not second:
+                second.start()
+                second.join(timeout=0.5)  # long enough to finish if nothing blocks it
+            write(tokens, target)
+
+        monkeypatch.setattr(
+            token_manager, 'write_token_file', write_after_the_second_started
+        )
+        monkeypatch.setattr(
+            setup_wizard, 'write_token_file', write_after_the_second_started
+        )
+        if first == 'wizard':
+            setup_wizard._save_token(path, 'ap1', 'first', '1', None)
+        else:
+            manager.set_token('ap1', 'first', '1')
+        second.join()
+
+        assert json.loads(path.read_text()) == {'ap1': {'first': '1', 'second': '2'}}
+
+    def test_a_file_system_without_locks_still_saves(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(
+            token_manager,
+            'file_locked',
+            MagicMock(side_effect=OSError(errno.ENOLCK, 'no locks')),
+            raising=False,
+        )
+        path = tmp_path / 'token.json'
+
+        TokenManager(config_file=str(path)).set_token('ap1', 'production', 't')
+
+        assert json.loads(path.read_text()) == {'ap1': {'production': 't'}}
 
 
 class TestGetTokenForms:

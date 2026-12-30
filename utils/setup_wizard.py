@@ -15,6 +15,7 @@ from .token_manager import (
     entry_with_token,
     pinned_url,
     read_token_file,
+    token_file_locked,
     use_token_file,
     write_token_file,
 )
@@ -109,15 +110,16 @@ def _save_token(
 ) -> None:
     """Store the token in the file as it is now, since it may have changed while the
     prompts were open. Exits if the entry is no longer the one the user saw."""
-    config = _load_config_to_update(config_path)
-    workspaces = _workspaces(config, region, config_path)
-    if workspaces.get(workspace) != replaced:
-        _stop_unsaved(
-            f"'{workspace}' in {config_path} changed while you were answering",
-            'Run the command again to replace it.',
-        )
-    workspaces[workspace] = entry_with_token(replaced, token)
-    save_config(config, config_path)
+    with token_file_locked(config_path):
+        config = _load_config_to_update(config_path)
+        workspaces = _workspaces(config, region, config_path)
+        if workspaces.get(workspace) != replaced:
+            _stop_unsaved(
+                f"'{workspace}' in {config_path} changed while you were answering",
+                'Run the command again to replace it.',
+            )
+        workspaces[workspace] = entry_with_token(replaced, token)
+        save_config(config, config_path)
 
 
 def _load_config_to_list(config_path: Path) -> dict[str, dict[str, JsonValue]]:

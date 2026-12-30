@@ -1,12 +1,18 @@
 """Token management utilities for Alpacon MCP server."""
 
+import errno
 import json
 import os
-from collections.abc import Mapping
+import shutil
+import stat
+import sys
+import tempfile
+from collections.abc import Generator, Mapping
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import TypedDict
 
-from utils.logger import get_logger
+from utils.logger import file_locked, get_logger
 from utils.types import JsonValue
 
 logger = get_logger('token_manager')
@@ -55,11 +61,81 @@ def read_token_file(path: Path) -> dict[str, JsonValue]:
     return tokens
 
 
+@contextmanager
+def token_file_locked(path: Path) -> Generator[None]:
+    """Hold the lock on a sidecar ``.lock`` file from reading the tokens to saving them,
+    so a save cannot drop another one's. Without lock support it only warns."""
+    with ExitStack() as stack:
+        try:
+            fd = os.open(
+                os.path.realpath(path) + '.lock', os.O_RDWR | os.O_CREAT, 0o600
+            )
+            stack.callback(os.close, fd)
+            stack.enter_context(file_locked(fd))
+        except OSError as e:
+            logger.warning('Updating %s without a lock: %s', path, e)
+        yield
+
+
+# The directory takes no new file, or the file is a mount point or has another owner.
+_CANNOT_REPLACE = {errno.EACCES, errno.EPERM, errno.EROFS, errno.EBUSY, errno.EXDEV}
+
+
+def _replace_file(data: str, target: str) -> None:
+    """Swap in a complete new file, so a failed write leaves the old one as it was. An
+    existing file's mode, owner and extended attributes carry over."""
+    fd, temporary = tempfile.mkstemp(
+        prefix=f'.{os.path.basename(target)}.', dir=os.path.dirname(target)
+    )  # mode 0600
+    try:
+        with open(fd, 'w') as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if os.path.exists(target):
+            old, new = os.stat(target), os.stat(temporary)
+            if (old.st_uid, old.st_gid) != (new.st_uid, new.st_gid):
+                os.chown(temporary, old.st_uid, old.st_gid)
+            shutil.copystat(target, temporary)
+            os.utime(temporary)
+        os.replace(temporary, target)
+    finally:
+        with suppress(FileNotFoundError):  # gone once it replaced the target
+            os.unlink(temporary)
+
+
+def _must_write_in_place(target: str) -> bool:
+    """Whether replacing an existing file would lose something: its Windows ACL, another
+    hard link, or the protection of a file this user may not write."""
+    try:
+        status = os.stat(target)
+    except FileNotFoundError:
+        return False
+    return (
+        sys.platform == 'win32'
+        or not stat.S_ISREG(status.st_mode)
+        or status.st_nlink > 1
+        or not os.access(target, os.W_OK)
+    )
+
+
 def write_token_file(tokens: Mapping[str, JsonValue], path: Path) -> None:
-    """Write the tokens, creating a new file owner-only from the start; an existing file
+    """Write the tokens; a new file is owner-only from the start and an existing one
     keeps its mode. Windows ignores the mode, and the folder's ACL applies there."""
-    with open(path, 'w', opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
-        json.dump(tokens, f, indent=2)
+    data = json.dumps(tokens, indent=2)
+    target = os.path.realpath(path)  # a symlink stays, and its target is written
+    if not _must_write_in_place(target):
+        try:
+            _replace_file(data, target)
+            return
+        except OSError as e:
+            if e.errno not in _CANNOT_REPLACE:
+                raise
+            logger.debug('Writing %s in place: %s', target, e)
+
+    # Not atomic: a write that fails here, as on a full disk, can lose the old content.
+    with open(target, 'w', opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
+        f.write(data)
 
 
 def entry_with_token(entry: JsonValue, token: str) -> JsonValue:
@@ -151,25 +227,26 @@ class TokenManager:
     def set_token(self, region: str, workspace: str, token: str) -> dict[str, str]:
         """Store the token under region and workspace, persisting to the config file;
         an error dict if the file cannot be read, which leaves it unchanged."""
-        try:
-            self.tokens = read_token_file(self.token_file)
-        except TokenFileError as e:
-            return {'status': 'error', 'message': str(e)}
+        with token_file_locked(self.token_file):
+            try:
+                self.tokens = read_token_file(self.token_file)
+            except TokenFileError as e:
+                return {'status': 'error', 'message': str(e)}
 
-        workspaces = self.tokens.get(region)
-        if not isinstance(workspaces, dict):  # absent, or not an object to add to
-            workspaces = self.tokens[region] = {}
+            workspaces = self.tokens.get(region)
+            if not isinstance(workspaces, dict):  # absent, or not an object to add to
+                workspaces = self.tokens[region] = {}
 
-        workspaces[workspace] = entry_with_token(workspaces.get(workspace), token)
+            workspaces[workspace] = entry_with_token(workspaces.get(workspace), token)
 
-        self._save_tokens()
+            self._save_tokens()
 
-        return {
-            'status': 'success',
-            'message': f'Token saved for {workspace}.{region}',
-            'region': region,
-            'workspace': workspace,
-        }
+            return {
+                'status': 'success',
+                'message': f'Token saved for {workspace}.{region}',
+                'region': region,
+                'workspace': workspace,
+            }
 
     @staticmethod
     def _entry_token(entry: JsonValue) -> str | None:
@@ -266,30 +343,31 @@ class TokenManager:
     def remove_token(self, region: str, workspace: str) -> dict[str, str]:
         """Delete the token, dropping an emptied region; an error dict if it is absent
         or the file cannot be read, which leaves the file unchanged."""
-        try:
-            self.tokens = read_token_file(self.token_file)
-        except TokenFileError as e:
-            return {'status': 'error', 'message': str(e)}
+        with token_file_locked(self.token_file):
+            try:
+                self.tokens = read_token_file(self.token_file)
+            except TokenFileError as e:
+                return {'status': 'error', 'message': str(e)}
 
-        workspaces = self.tokens.get(region)
-        if isinstance(workspaces, dict) and workspace in workspaces:
-            del workspaces[workspace]
+            workspaces = self.tokens.get(region)
+            if isinstance(workspaces, dict) and workspace in workspaces:
+                del workspaces[workspace]
 
-            # Clean up empty region
-            if not workspaces:
-                del self.tokens[region]
+                # Clean up empty region
+                if not workspaces:
+                    del self.tokens[region]
 
-            self._save_tokens()
+                self._save_tokens()
+
+                return {
+                    'status': 'success',
+                    'message': f'Token removed for {workspace}.{region}',
+                }
 
             return {
-                'status': 'success',
-                'message': f'Token removed for {workspace}.{region}',
+                'status': 'error',
+                'message': f'No token found for {workspace}.{region}',
             }
-
-        return {
-            'status': 'error',
-            'message': f'No token found for {workspace}.{region}',
-        }
 
     def get_auth_status(self) -> AuthStatus:
         """Summarize the stored tokens per region, with the config paths."""
