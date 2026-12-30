@@ -88,6 +88,8 @@ Examples:
     )
 
     args = parser.parse_args()
+    if args.config_file and not args.config_file.strip():
+        args.config_file = None  # a blank value counts as no option
 
     # Handle commands. Each utils.setup_wizard import below stays local: rarely-used CLI paths shouldn't cost the common case.
     if args.command == 'setup':

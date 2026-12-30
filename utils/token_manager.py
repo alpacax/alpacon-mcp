@@ -70,7 +70,7 @@ class TokenManager:
 
         self.tokens = self._load_tokens()
 
-    def use_config_file(self, config_file: str) -> None:
+    def use_token_file(self, config_file: str) -> None:
         """Switch to config_file in place, so modules that already imported the shared
         manager use it too."""
         named = TokenManager(config_file)

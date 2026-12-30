@@ -68,7 +68,7 @@ def _start(home: Path, code: str, *argv: str, **env: str) -> dict[str, object]:
     result = subprocess.run(  # noqa: S603
         [sys.executable, '-c', code, *argv],
         cwd=REPO_ROOT,
-        env={**inherited, 'HOME': str(home), **env},
+        env={**inherited, 'HOME': str(home), 'USERPROFILE': str(home), **env},
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -123,6 +123,16 @@ def test_without_the_option_or_the_variable_the_default_file_is_used(
     default = home / '.alpacon-mcp' / 'token.json'
 
     assert _start(home, MAIN) == _uses(default, 'default')
+
+
+def test_a_blank_option_counts_as_no_option(home: Path) -> None:
+    from_env = _write_tokens(home / 'env.json', 'from-env')
+
+    started = _start(
+        home, MAIN, '--config-file', '  ', ALPACON_MCP_CONFIG_FILE=str(from_env)
+    )
+
+    assert started == _uses(from_env, 'from-env')
 
 
 def test_run_uses_the_named_file(home: Path) -> None:
