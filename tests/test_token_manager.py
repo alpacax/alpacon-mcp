@@ -241,10 +241,36 @@ class TestSaving:
             LOCK_NAME,
         }
 
-    def test_a_file_created_during_the_save_is_kept(self, path, monkeypatch):
-        monkeypatch.setattr(os.path, 'exists', lambda name: False)
+    def test_a_file_created_after_the_last_read_is_kept(self, tmp_path, monkeypatch):
+        path = tmp_path / 'token.json'
+        manager = TokenManager(config_file=str(path))
+
+        def read_then_create(name):
+            path.write_text(self.BEFORE)
+            return {}
+
+        monkeypatch.setattr(token_manager, 'read_token_file', read_then_create)
 
         with pytest.raises(FileExistsError):
+            manager.set_token('ap1', 'production', 'new')
+
+        assert path.read_text() == self.BEFORE
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='an open file stays there')
+    def test_a_failed_write_keeps_a_file_that_replaced_the_new_one(
+        self, tmp_path, monkeypatch
+    ):
+        path = tmp_path / 'token.json'
+
+        def replaced_then_full(fd, data):
+            other = tmp_path / 'other.json'
+            other.write_text(self.BEFORE)
+            other.replace(path)
+            raise OSError(errno.ENOSPC, 'No space left on device')
+
+        monkeypatch.setattr(token_manager, '_overwrite', replaced_then_full)
+
+        with pytest.raises(OSError, match='No space left'):
             save_config(self.AFTER, path)
 
         assert path.read_text() == self.BEFORE
@@ -338,11 +364,11 @@ class TestConcurrentSaves:
         )
         write = token_manager.write_token_file
 
-        def write_after_the_second_started(tokens, target):
+        def write_after_the_second_started(tokens, target, *args):
             if threading.current_thread() is not second:
                 second.start()
                 second.join(timeout=0.5)  # long enough to finish if nothing blocks it
-            write(tokens, target)
+            write(tokens, target, *args)
 
         monkeypatch.setattr(
             token_manager, 'write_token_file', write_after_the_second_started

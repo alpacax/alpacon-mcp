@@ -6,7 +6,7 @@ import json
 import os
 import sys
 from collections.abc import Generator, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import TypedDict
 
@@ -67,9 +67,10 @@ def read_token_file(path: Path) -> dict[str, JsonValue]:
 
 
 @contextmanager
-def token_file_locked(path: Path) -> Generator[None]:
+def token_file_locked(path: Path) -> Generator[bool]:
     """Hold the lock on a sidecar ``.lock`` file from reading the tokens to saving them,
-    so a save cannot drop another one's. Without lock support it only warns."""
+    so a save cannot drop another one's. Without lock support it only warns. Yields
+    whether the file is missing, for the save to create it and not write over one."""
     with ExitStack() as stack:
         try:
             fd = os.open(
@@ -79,7 +80,7 @@ def token_file_locked(path: Path) -> Generator[None]:
             stack.enter_context(file_locked(fd))
         except OSError as e:
             logger.warning('Updating %s without a lock: %s', path, e)
-        yield
+        yield not os.path.exists(path)
 
 
 def _sync(fd: int) -> None:
@@ -132,31 +133,41 @@ def _remove_inherited_acl(fd: int) -> None:
 
 def _create(data: bytes, target: str) -> None:
     """Write a new owner-only file, and remove it if that fails. Raises FileExistsError
-    if another program created the file first."""
+    if another program created the file first. One that replaces it is kept, unless that
+    happens just before the removal."""
     fd = os.open(
         target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600
     )
+    ours = False
     try:
         try:
             _remove_inherited_acl(fd)
             _overwrite(fd, data)
+        except BaseException:
+            with suppress(FileNotFoundError):
+                ours = os.path.samestat(os.fstat(fd), os.stat(target))
+            raise
         finally:
             os.close(fd)
     except BaseException:
-        os.unlink(target)
+        if ours:
+            os.unlink(target)
         raise
 
 
-def write_token_file(tokens: Mapping[str, JsonValue], path: Path) -> None:
+def write_token_file(
+    tokens: Mapping[str, JsonValue], path: Path, create: bool = False
+) -> None:
     """Write the tokens; a new file is owner-only from the start and an existing one is
-    written in place, so it keeps its mode, owner and links. Windows ignores the mode,
-    and the folder's ACL applies there."""
+    written in place, so it keeps its mode, owner and links. With create, an existing
+    one raises FileExistsError. Windows ignores the mode, and the folder's ACL applies
+    there."""
     data = json.dumps(tokens, indent=2).encode()  # ASCII only
     target = os.path.realpath(path)  # a symlink stays, and its target is written
-    if os.path.exists(target):
-        _write_in_place(data, target)
-    else:
+    if create or not os.path.exists(target):
         _create(data, target)
+    else:
+        _write_in_place(data, target)
 
 
 def entry_with_token(entry: JsonValue, token: str) -> JsonValue:
@@ -248,21 +259,21 @@ class TokenManager:
         return tokens
 
     def _save_tokens_to_file(
-        self, tokens: dict[str, JsonValue], file_path: Path
+        self, tokens: dict[str, JsonValue], file_path: Path, create: bool = False
     ) -> None:
         """Write the tokens to file_path."""
         # Ensure directory exists
         file_path.parent.mkdir(exist_ok=True)
-        write_token_file(tokens, file_path)
+        write_token_file(tokens, file_path, create)
 
-    def _save_tokens(self) -> None:
+    def _save_tokens(self, create: bool = False) -> None:
         """Persist the tokens to the config file."""
-        self._save_tokens_to_file(self.tokens, self.token_file)
+        self._save_tokens_to_file(self.tokens, self.token_file, create)
 
     def set_token(self, region: str, workspace: str, token: str) -> dict[str, str]:
         """Store the token under region and workspace, persisting to the config file;
         an error dict if the file cannot be read, which leaves it unchanged."""
-        with token_file_locked(self.token_file):
+        with token_file_locked(self.token_file) as missing:
             try:
                 self.tokens = read_token_file(self.token_file)
             except TokenFileError as e:
@@ -274,7 +285,7 @@ class TokenManager:
 
             workspaces[workspace] = entry_with_token(workspaces.get(workspace), token)
 
-            self._save_tokens()
+            self._save_tokens(create=missing)
 
             return {
                 'status': 'success',

@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from utils import token_manager
+from utils import setup_wizard, token_manager
 from utils.setup_wizard import add_workspace, list_workspaces, run_setup_wizard
 from utils.setup_wizard import test_connection as run_test_connection
 from utils.setup_wizard import test_credentials as run_test_credentials
@@ -283,6 +283,28 @@ def test_an_entry_changed_during_the_prompts_is_kept(
     assert home_token_file.read_text() == after
 
 
+@pytest.mark.parametrize(('command', 'answers'), WRITERS)
+def test_a_file_created_after_the_last_read_is_kept(
+    home_token_file, monkeypatch, capsys, command, answers
+):
+    home_token_file.unlink(missing_ok=True)
+    other = '{"ap1": {"other": "tok"}}'
+    entry_with_token = token_manager.entry_with_token
+
+    def create_then_continue(entry, token):  # runs between the last read and the save
+        home_token_file.write_text(other)
+        return entry_with_token(entry, token)
+
+    monkeypatch.setattr(setup_wizard, 'entry_with_token', create_then_continue)
+
+    with pytest.raises(SystemExit) as exited:
+        _run(command, answers)
+
+    assert exited.value.code == 1
+    assert home_token_file.read_text() == other
+    assert 'was created while this command was saving' in capsys.readouterr().out
+
+
 def test_a_field_changed_from_true_to_1_during_the_prompts_is_kept(home_token_file):
     """The two are equal in Python, but not in the file."""
     entry = '{"ap1": {"production": {"token": "old", "extra": %s}}}'
@@ -365,7 +387,7 @@ def test_the_connection_test_sends_nothing_to_another_address(
     home_token_file.write_text(before)
     request = AsyncMock(return_value={'results': []})
 
-    def save_then_edit(config, path):
+    def save_then_edit(config, path, create):
         path.write_text(PINNED.replace('pinned', 'other'))
 
     with (

@@ -113,7 +113,7 @@ def _save_token(
 ) -> None:
     """Store the token in the file as it is now, since it may have changed while the
     prompts were open. Exits if the entry is no longer the one the user saw."""
-    with token_file_locked(config_path):
+    with token_file_locked(config_path) as missing:
         config = _load_config_to_update(config_path)
         workspaces = _workspaces(config, region, config_path)
         # As text, since True == 1 in Python
@@ -126,7 +126,7 @@ def _save_token(
             )
         workspaces[workspace] = entry_with_token(replaced, token)
         try:
-            save_config(config, config_path)
+            save_config(config, config_path, create=missing)
         except FileExistsError:
             _stop_unsaved(
                 f'{config_path} was created while this command was saving',
@@ -149,8 +149,10 @@ def _load_config_to_list(config_path: Path) -> dict[str, dict[str, JsonValue]]:
     }
 
 
-def save_config(config: dict[str, JsonValue], config_path: Path) -> None:
-    write_token_file(config, config_path)
+def save_config(
+    config: dict[str, JsonValue], config_path: Path, create: bool = False
+) -> None:
+    write_token_file(config, config_path, create)
 
 
 def test_connection(
