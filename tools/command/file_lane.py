@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections import deque
 from collections.abc import MutableMapping
 from dataclasses import dataclass, field
 from typing import Literal, NamedTuple, TypedDict
@@ -136,6 +137,12 @@ _INTERPRETER_RE = re.compile(rf'(?:/\S*/)?({_SCRIPT_INTERPRETERS})', re.ASCII)
 _SCRIPT_FILE_RE = re.compile(rf'{_SCRIPT_SUFFIXES}\Z')
 #: Commands that pass the decoded bytes on, so a file they write holds them.
 _PASS_THROUGH = frozenset({'cat', 'tee', 'gunzip', 'gzip', 'zcat', 'xz'})
+#: Words that run the command after them, and their options that take a value.
+_COMMAND_PREFIXES = frozenset({'sudo', 'env', 'nohup', 'exec', 'time', 'command'})
+_PREFIX_OPTION_WITH_VALUE_RE = re.compile(
+    r'-[A-Za-z]*[ugpCDhRrtTU]|--(?:user|group|prompt|chdir|unset)'
+)
+_ASSIGNMENT_RE = re.compile(r'[A-Za-z_]\w*=', re.ASCII)
 
 
 @dataclass
@@ -168,13 +175,13 @@ _INTERPRETER_OPTIONS = {
 }
 _LONG_OPTIONS_WITH_VALUE = frozenset(
     '--rcfile --init-file --check-hash-based-pycs --encoding --disable --require '
-    '--import --conditions --input-type'.split()
+    '--import --conditions --input-type --unhandled-rejections'.split()
 )
 _STDIN_NAMES = frozenset({'-', '/dev/stdin', '/dev/fd/0'})
 _SHEBANG_RE = re.compile(r'#!\s*/\S')
 #: A shell's -n or -o noexec, which reads a script without running it.
 _SYNTAX_CHECK_RE = re.compile(
-    r'(?:^|[\s;&|(/\'"])(?:ba|z|da|k)?sh\s+(?:-\w*o\s+\w+\s+|-\w+\s+)*'
+    r'(?:^|[\s;&|(/\'"])(?:ba|z|da|k)?sh\s+(?:-\w*o\s+\w+\s+|--?\w[\w-]*\s+)*'
     r'(?:-\w*n\w*(?:[\s|;&<>()\'"`]|$)|-\w*o\s*noexec\b)'
 )
 _INTERPRETER_NAME_RE = re.compile(_SCRIPT_INTERPRETERS)
@@ -387,6 +394,12 @@ def _pipeline(
             else:
                 word = [*(word or []), command[at + 1 : end]]
                 at = end
+        elif char in '<>' and command[at + 1 : at + 2] == '(':
+            end = command.find(')', at)
+            if end < 0:
+                break
+            word = [*(word or []), command[at : end + 1]]
+            at = end
         elif char in '<>' or command.startswith('&>', at):
             descriptor = ''.join(word or [])
             if descriptor.isdigit() and not target:
@@ -437,6 +450,25 @@ def _pipeline(
     return stages, found
 
 
+def _command_words(words: list[str]) -> list[str]:
+    """The words of a command without its assignments and prefixes such as sudo."""
+    rest = deque(words)
+    while rest:
+        if rest[0] in _COMMAND_PREFIXES:
+            rest.popleft()
+            while rest and rest[0].startswith('-'):
+                option = rest.popleft()
+                if option == '--':
+                    break
+                if _PREFIX_OPTION_WITH_VALUE_RE.fullmatch(option) and rest:
+                    rest.popleft()
+        elif _ASSIGNMENT_RE.match(rest[0]):
+            rest.popleft()
+        else:
+            break
+    return list(rest)
+
+
 def _runs_decoded_script(stages: list[_Stage]) -> bool:
     """Whether decoded bytes reach an interpreter as its program, or a script file."""
     decoded = unchanged = False
@@ -446,11 +478,11 @@ def _runs_decoded_script(stages: list[_Stage]) -> bool:
             if stage.saves_script:
                 return True
             continue
-        words = stage.words[1:] if stage.words[:1] == ['sudo'] else stage.words
+        words = _command_words(stage.words)
         if not decoded or not words:
             continue
         name = words[0].rpartition('/')[2]
-        if name in _PASS_THROUGH:
+        if name in _PASS_THROUGH or words == ['tr', '-d', '\\r']:
             saves = stage.saves_script or (
                 name == 'tee' and any(map(_SCRIPT_FILE_RE.search, words[1:]))
             )

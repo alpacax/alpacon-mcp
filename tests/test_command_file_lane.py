@@ -931,6 +931,10 @@ class TestFinishedScriptPointsAtExecuteFile:
             "echo ZGYgLWg= | base64 -d | bash -sc 'tr a-z A-Z'",
             'echo ZGYgLWg= | base64 -d | node --eval=process.stdin',
             "echo ZGYgLWg= | base64 -d | grep ';' | python3 render.py",
+            'base64 -d /tmp/x.b64 | tee /dev/null # from run.sh',
+            'base64 -d /tmp/x.b64 | bash -e</dev/null',
+            'base64 -d /tmp/x.b64 | sudo -u deploy bash /srv/load.sh',
+            "bash --norc -o noexec <<'EOF'\necho hi\nEOF",
             'sudo bash /srv/x.sh',
             'cd /srv && bash /srv/x.sh',
             "bash /srv/x.sh 'a b'",
@@ -955,10 +959,21 @@ class TestFinishedScriptPointsAtExecuteFile:
             "bash -c 'base64 -d /tmp/x.b64' | bash",
             "ssh web 'bash -c \"base64 -d /tmp/x.b64\" | sh' && echo 'ok'",
             "# don't\necho ZGYgLWg= | base64 -d | tr -d ';' | bash",
+            'base64 -d /tmp/x.b64 | sudo -u deploy tee /tmp/run.sh',
+            'base64 -d /tmp/x.b64 | sudo -n tee /tmp/run.sh',
+            'base64 -d /tmp/x.b64 | sudo -u deploy bash',
+            'base64 -d /tmp/x.b64 | env A=1 python3',
+            'base64 -d /tmp/x.b64 | bash \\\n -e',
+            'base64 -d /tmp/x.b64 | node --unhandled-rejections strict',
+            'base64 -d /tmp/x.b64 | bash -s -- <(printf hello)',
+            "base64 -d /tmp/x.b64 | tr -d '\\r' > /tmp/x.sh",
+            'bash -c \'echo "a|\nb"\'',
         ],
     )
     def test_a_command_that_carries_a_script_gets_the_hint(self, command):
-        assert 'carried a script' in _script_ran_hint(command)
+        hint = _script_ran_hint(command)
+        assert hint is not None
+        assert 'carried a script' in hint
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
