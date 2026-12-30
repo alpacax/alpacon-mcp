@@ -130,21 +130,62 @@ _HEREDOC_START_RE = re.compile(r'(?<!<)<<-?[ \t]*\\?([\'"]?)([A-Za-z_]\w*)\1')
 _INLINE_PROGRAM_RE = re.compile(
     rf'(?:^|[\s;&|(/\'"]){_SCRIPT_INTERPRETERS}\s+(?:-\w+\s+)*-\w*[ce]\s'
 )
-#: What follows an interpreter that reads its program from -c, -e or a script
-#: file, so its stdin is data. A shell's -e only stops on errors.
-_STDIN_IS_DATA = (
-    r'(?:(?:\s+-(?!\w*s)\w+)*\s+'
-    rf'(?:-\w*c\b|/\S|[^\s\-\'"|&;<>()]\S*{_SCRIPT_SUFFIXES}\b)'
-    r'|(?<!sh)(?:\s+-\w+)*\s+-\w*e\b)'
-)
 _DECODE_RE = re.compile(r'base64\s+(?:-d|-D|--decode)\b')
-#: Where decoded output becomes a script: an interpreter's stdin or a script file.
-_SCRIPT_SINK_RE = re.compile(
-    rf'(?:\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?{_SCRIPT_INTERPRETERS}\b'
-    rf'(?!\.?\d)(?!{_STDIN_IS_DATA})'
-    rf'|(?:>|\btee\s)\s*\S+{_SCRIPT_SUFFIXES}\b)'
-)
 _PIPE_LINE_BREAK_RE = re.compile(r'\|[ \t]*\n\s*')
+_PIPELINE_END_RE = re.compile(r'[\n;]|&&|\|\|')
+_PIPED_PROGRAM_RE = re.compile(
+    rf'\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?({_SCRIPT_INTERPRETERS})\b', re.ASCII
+)
+#: Decoded output saved to a script file by the decoder, or by a command that
+#: passes the bytes on.
+_SAVED_AS_SCRIPT_RE = re.compile(
+    r'[^|]*(?:\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?(?:cat|tee|gunzip|gzip|zcat|xz)\b[^|]*)*'
+    r'(?:>\s*|\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?tee(?:\s+[^\s|]+)*?\s+)'
+    rf'[^\s|]+{_SCRIPT_SUFFIXES}\b',
+    re.ASCII,
+)
+
+
+def _program_on_stdin(
+    takes_value: str, takes_program: str, or_else: str = ''
+) -> re.Pattern[str]:
+    """Match what follows an interpreter that reads its program from stdin.
+
+    That is nothing but options, or a name for stdin. Any other word is an
+    inline program, a module or a script file, and the decoded bytes are its
+    input. takes_value lists the interpreter's option letters that take a
+    value, and takes_program those that take the program or a module.
+    """
+    value = r'[^\s\-\'"`|;&<>()][^\s\'"`|;&<>()]*'
+    end = r'(?:[\s\'"`)|&]|$)'
+    flag = rf'[^\W{takes_value}{takes_program}]'
+    options = (
+        rf'(?:\s+[-+](?:{flag}+|{flag}*[{takes_value}]\s*{value})'
+        r'|\s+--(?:rcfile|init-file|check-hash-based-pycs|encoding|disable|require'
+        rf'|import|conditions|input-type)\s+{value}'
+        rf'|\s+--[\w-]*(?:={value})?)*'
+    )
+    # A quote right after the interpreter or its options closes an outer
+    # command, as in ssh web '...'.
+    return re.compile(
+        rf'(?:[\'"`]|{options}(?:\s*(?:$|[|&)])|\s+\d?>'
+        rf'|\s+(?:-|/dev/stdin|/dev/fd/0){end}|[\'"`]{end}{or_else}))',
+        re.ASCII,
+    )
+
+
+#: The same rules as the CLI's exec hint.
+_PROGRAM_ON_STDIN_RES = {
+    # With -s, any other word is an argument.
+    'sh': _program_on_stdin('oO', 'c', r'|\s+-\w*s\w*(?:[\s\'"`)]|$)'),
+    'python': _program_on_stdin('WX', 'cm'),
+    'perl': _program_on_stdin('IMm', 'eE'),
+    'ruby': _program_on_stdin('CEIr', 'e'),
+    # -p alone prints what stdin evaluates to.
+    'node': _program_on_stdin(
+        'Cr', 'ep', r'|\s+-p(?:[\'"`](?:[)|&]|$)|\s+\d?>|\s*(?:$|[|&)]))'
+    ),
+}
 _SHEBANG_RE = re.compile(r'#!\s*/\S')
 #: A shell's -n or -o noexec, which reads a script without running it.
 _SYNTAX_CHECK_RE = re.compile(
@@ -254,11 +295,26 @@ def _without_heredoc_bodies(command: str) -> str:
 
 def _decodes_a_script(command: str) -> bool:
     """Whether a line decodes a payload and runs it or saves it as a script."""
-    return any(
-        (decode := _DECODE_RE.search(line)) is not None
-        and _SCRIPT_SINK_RE.search(line, decode.end()) is not None
-        for line in _PIPE_LINE_BREAK_RE.sub('| ', command).split('\n')
-    )
+    rest = _PIPE_LINE_BREAK_RE.sub('| ', command)
+    while decode := _DECODE_RE.search(rest):
+        rest = rest[decode.end() :]
+        pipeline = _PIPELINE_END_RE.split(rest, maxsplit=1)[0]
+        if _SAVED_AS_SCRIPT_RE.match(pipeline) or _pipes_a_script(pipeline):
+            return True
+        rest = rest[len(pipeline) :]
+    return False
+
+
+def _pipes_a_script(pipeline: str) -> bool:
+    """Whether the first interpreter in a pipeline reads its program from stdin.
+
+    An interpreter after it gets that program's output, not the decoded payload.
+    """
+    program = _PIPED_PROGRAM_RE.search(pipeline)
+    if program is None:
+        return False
+    name = 'sh' if program[1].endswith('sh') else program[1].rstrip('0123456789.')
+    return _PROGRAM_ON_STDIN_RES[name].match(pipeline, program.end()) is not None
 
 
 def _script_ran_hint(command: str) -> str | None:
@@ -274,7 +330,9 @@ def _script_ran_hint(command: str) -> str | None:
         _SHEBANG_RE.search(command)
         or _HEREDOC_RE.search(command)
         or (
-            command.count('\n') >= _MIN_INLINE_PROGRAM_NEWLINES
+            # A line break after a pipe only wraps the line.
+            _PIPE_LINE_BREAK_RE.sub('| ', command).count('\n')
+            >= _MIN_INLINE_PROGRAM_NEWLINES
             and _INLINE_PROGRAM_RE.search(command)
         )
     ):
