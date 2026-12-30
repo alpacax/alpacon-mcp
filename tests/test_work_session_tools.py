@@ -25,6 +25,7 @@ from tools.work_session_tools import (
     work_session_get,
     work_session_list,
     work_session_records,
+    work_session_stop_plan,
     work_session_timeline,
     work_session_update,
 )
@@ -1477,6 +1478,85 @@ class TestWorkSessionRecords:
         assert 'websh_session' in on_parameter
         assert 'websh_session_id names' not in on_tool
         assert 'next: null' in on_tool
+
+
+class TestWorkSessionStopPlan:
+    @pytest.mark.asyncio
+    async def test_stop_returns_the_stop_and_what_to_do_next(
+        self, mock_http_client, mock_token_manager
+    ):
+        stop = {
+            'revision_number': 3,
+            'stopped_at': '2026-05-19T13:00:00Z',
+            'stop_reason': 'agent',
+            'stopped_by': None,
+        }
+        mock_http_client.post.return_value = stop
+
+        result = await work_session_stop_plan(
+            session_id=SESSION_ID,
+            workspace='testworkspace',
+            revision_number=3,
+            region='ap1',
+        )
+
+        mock_http_client.post.assert_awaited_once_with(
+            region='ap1',
+            workspace='testworkspace',
+            endpoint=f'/api/work-sessions/sessions/{SESSION_ID}/execution-plan/stop/',
+            token='test-token',
+            data={'revision_number': 3},
+        )
+        assert result['status'] == 'success'
+        assert result['session_id'] == SESSION_ID
+        assert result['data'] == stop
+        next_action = result['next_action']
+        assert "Do not send the plan's remaining steps again" in next_action
+        assert 'Tell the user' in next_action
+        assert 'data.stop_reason' in next_action
+        assert 'a new plan, submitted and approved again' in next_action
+        assert 'already running was not killed' in next_action
+        assert 'Commands outside the plan' in next_action
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('revision_number', [0, -1])
+    async def test_a_revision_below_one_is_refused_before_any_request(
+        self, mock_http_client, mock_token_manager, revision_number
+    ):
+        result = await work_session_stop_plan(
+            session_id=SESSION_ID,
+            workspace='testworkspace',
+            revision_number=revision_number,
+            region='ap1',
+        )
+
+        assert result['status'] == 'error'
+        assert result['error_code'] == 'validation'
+        assert result['field'] == 'revision_number'
+        mock_http_client.post.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_stop_is_annotated_destructive_and_idempotent(self):
+        tools = {t.name: t for t in await mcp.list_tools()}
+
+        annotations = tools['work_session_stop_plan'].annotations
+        assert annotations is not None
+        assert annotations.read_only_hint is False
+        assert annotations.destructive_hint is True
+        assert annotations.idempotent_hint is True
+
+    @pytest.mark.asyncio
+    async def test_description_states_what_a_stop_does_and_does_not_do(self):
+        description = (await tool_descriptions())['work_session_stop_plan']
+
+        for rule in (
+            'needs no approval and cannot be undone',
+            'Steps not yet delivered are cancelled',
+            'a command already running is not killed',
+            'It stops the plan, not the session',
+            "do not send the plan's remaining steps again; tell the user",
+        ):
+            assert rule in description
 
 
 class TestWorkSessionAnalyze:
