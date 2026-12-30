@@ -92,6 +92,7 @@ async def get_approval_request(
     workspace: str,
     region: str = '',
     wait_since: approval_wait.WaitSince = None,
+    known_evidence_step: approval_wait.KnownEvidenceStep = None,
     **kwargs: str,
 ) -> ToolResponse:
     """Get approval request details by ID.

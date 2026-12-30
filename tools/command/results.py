@@ -422,6 +422,7 @@ async def _offer_command_wait(
         subject=subject,
         reviewer=reviewer,
         repeat_after=repeat_after,
+        asked_step=approval_wait.evidence_step(row),
     )
 
 
