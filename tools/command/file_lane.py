@@ -131,45 +131,73 @@ _INLINE_PROGRAM_RE = re.compile(
     rf'(?:^|[\s;&|(/\'"]){_SCRIPT_INTERPRETERS}\s+(?:-\w+\s+)*-\w*[ce]\s'
 )
 _DECODE_RE = re.compile(r'base64\s+(?:-d|-D|--decode)\b')
-#: A later decoder in the same pipeline, which may turn data into a script again.
-_DECODES_AGAIN_RE = re.compile(rf'[^;&\n]{{0,500}}\|\s*{_DECODE_RE.pattern}')
 #: Where decoded output may become a script: an interpreter or a script file.
 _SCRIPT_SINK_RE = re.compile(
-    rf'\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?({_SCRIPT_INTERPRETERS})\b'
+    rf'\|\s*(?:sudo\s+)?(?:/\S*/)?{_SCRIPT_INTERPRETERS}\b'
     rf'|(?:>|\btee\s)\s*\S+{_SCRIPT_SUFFIXES}\b'
 )
+# The patterns below read a pipeline that only handles decoded data. What they do
+# not match keeps the hint.
+#: Before the decoder: a group or a substitution, whose output may go to a shell.
+_GROUP_RE = re.compile(r'[(){`]|\b(?:do|then|else|exec)\b')
+_PIPELINE_ARGS = r'(?:[^|;&<>()`\n]|2>&1|2>\s*[^\s|;&<>()`]+)*'
+_DECODER_ARGS_RE = re.compile(
+    r'(?:[^|;&<>()`\n]|2>\s*[^\s|;&<>()`]+|<{1,3})*', re.ASCII
+)
+_TEXT_FILTER_RE = re.compile(
+    r'\|\s*(?:cat|column|cut|grep|gunzip|head|jq|sort|tail|tr|uniq|wc|zcat)\b'
+    + _PIPELINE_ARGS,
+    re.ASCII,
+)
+_PIPELINE_ARGS_RE = re.compile(rf'(?:[\'"\s]{_PIPELINE_ARGS})?', re.ASCII)
+_PIPELINE_END_RE = re.compile(
+    r'(?:>{1,2}\s*(?P<file>[^\s|;&<>()`]+))?[\'"\s]*\Z', re.ASCII
+)
+_SCRIPT_FILE_RE = re.compile(rf'{_SCRIPT_SUFFIXES}\b')
 
 
-def _stdin_is_data(flags: str, program: str, module: str = r'(?!)') -> re.Pattern[str]:
-    """Match arguments that show an interpreter's stdin is its input.
+_QUOTED = r'\'[^\']*\'|"[^"$`\\]*"'
+_SHELL_STEP = (
+    r'(?:cat|cut|echo|grep|head|printf|read|sort|tail|tr|uniq|wc)'
+    r'(?:[ \t][^\'`;|&<>()\n]*)?'
+)
+#: A shell program that only reads and prints. Any other command may run its input.
+_PRINTING_PROGRAM = rf"'\s*{_SHELL_STEP}(?:[;|&\n]+\s*{_SHELL_STEP})*[;\s]*'"
 
-    They are options without a value, then a quoted program, a module or a
-    script file.
+
+def _data_stage(
+    interpreter: str, flags: str, option: str, program: str = _QUOTED
+) -> re.Pattern[str]:
+    """Match an interpreter whose arguments show that its stdin is input.
+
+    They are options without a value, then a quoted program, a Python module or
+    a script file.
     """
     word = r'[^\s\'"`$|;&<>()\\]'
+    source = (
+        rf'(?:{option})\s*(?P<program>{program})'
+        rf'|(?P<script>[\'"]?/{word}+|[\w.]{word}*{_SCRIPT_SUFFIXES})'
+    )
+    if interpreter.startswith('python'):
+        source = rf'-m\s*(?P<module>\w[\w.]*)|{source}'
     return re.compile(
-        rf'(?:\s+-[{flags}]+)*\s+(?:{program}\s*(?P<program>\'[^\']*\'|"[^"$`\\]*")'
-        rf'|{module}|(?P<script>[\'"]?/{word}+|[\w.]{word}*{_SCRIPT_SUFFIXES}))'
-        r'[\'"]?(?:[\s|;&<>)]|\Z)',
+        rf'\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?{interpreter}'
+        rf'(?:\s+-[{flags}]+)*\s+(?:{source})',
         re.ASCII,
     )
 
 
-_STDIN_IS_DATA_RES = {
-    'sh': _stdin_is_data('eluvx', '-[eluvx]*c'),
-    'python': _stdin_is_data(
-        'BEIOPSqsuv', '-[BEIOPSqsuv]*c', r'-m\s*(?P<module>\w[\w.]*)'
-    ),
-    'perl': _stdin_is_data('Ttw', '-[Tlanptw]*[eE]'),
-    'ruby': _stdin_is_data('w', '-[lanpw]*e'),
-    'node': _stdin_is_data('i', '(?:-p?e|-p|--eval|--print)'),
-}
-#: An interpreter behind another word, as in nohup bash.
-_RUNS_BEFORE_RE = re.compile(rf'[\s/]{_SCRIPT_INTERPRETERS}\b')
+_DATA_STAGE_RES = (
+    _data_stage(r'(?:ba|z|da|k)?sh', 'eluvx', '-[eluvx]*c', _PRINTING_PROGRAM),
+    _data_stage(r'python[0-9.]*', 'BEIOPSqsuv', r'-[BEIOPSqsuv]*c'),
+    _data_stage(r'perl', 'Ttw', r'-[Tlanptw]*[eE]'),
+    _data_stage(r'ruby', 'w', r'-[lanpw]*e'),
+    _data_stage(r'node', 'i', r'-p?e|-p|--eval|--print'),
+)
 #: What lets an inline program run the text it reads.
-_MAY_RUN_STDIN_RE = re.compile(
-    rf'\b(?:exec|eval|compile|source|system|xargs|base64|{_SCRIPT_INTERPRETERS})\b'
-    r'|/dev/|/proc/|`|(?:^|[\s;&|\'"])\.\s',
+_RUNS_INPUT_RE = re.compile(
+    r'exec|eval|compile|system|spawn|popen|subprocess|child_process|runIn|base64|%x'
+    rf'|\b{_SCRIPT_INTERPRETERS}\b|/dev/|/proc/|`',
     re.ASCII,
 )
 _MODULES_THAT_RUN_STDIN = frozenset({'code', 'pdb', 'asyncio', 'IPython'})
@@ -281,46 +309,63 @@ def _without_heredoc_bodies(command: str) -> str:
     return '\n'.join(kept)
 
 
-def _data_end(interpreter: str, command: str, at: int) -> int:
-    """Where the arguments end that show an interpreter's stdin is surely data.
+def _data_stage_end(command: str, at: int) -> int:
+    """Where an interpreter that only reads the decoded data ends, or -1."""
+    for pattern in _DATA_STAGE_RES:
+        match = pattern.match(command, at)
+        if match is None:
+            continue
+        found = match.groupdict('')
+        if (
+            _RUNS_INPUT_RE.search(found['program'])
+            or found['script'].lstrip('\'"').startswith(('/dev/', '/proc/'))
+            or found.get('module') in _MODULES_THAT_RUN_STDIN
+            or command[match.end() : match.end() + 1] not in '\'" \t\n|>'
+        ):
+            return -1
+        arguments = _PIPELINE_ARGS_RE.match(command, match.end())
+        return arguments.end() if arguments else match.end()
+    return -1
 
-    -1 when they do not, so the interpreter may run what it reads.
+
+def _only_handles_data(command: str) -> bool:
+    """Whether a command is one pipeline that only handles the decoded data.
+
+    It passes the data to an interpreter as its input and ends there. Anything
+    else may still run the data.
     """
-    family = 'sh' if interpreter.endswith('sh') else interpreter.rstrip('0123456789.')
-    match = _STDIN_IS_DATA_RES[family].match(command, at)
-    if match is None:
-        return -1
-    found = match.groupdict('')
-    if (
-        _MAY_RUN_STDIN_RE.search(found['program'])
-        or found['script'].lstrip('\'"').startswith(('/dev/', '/proc/'))
-        or found.get('module') in _MODULES_THAT_RUN_STDIN
-        or _DECODES_AGAIN_RE.match(command, match.end() - 1)
-    ):
-        return -1
-    return match.end() - 1
+    decode = _DECODE_RE.search(command)
+    if decode is None or _GROUP_RE.search(command, 0, decode.start()):
+        return False
+    arguments = _DECODER_ARGS_RE.match(command, decode.end())
+    at = arguments.end() if arguments else decode.end()
+    interpreted = False
+    while command.startswith('|', at):
+        text_filter = _TEXT_FILTER_RE.match(command, at)
+        if text_filter is not None:
+            at = text_filter.end()
+            continue
+        at = _data_stage_end(command, at)
+        if at < 0:
+            return False
+        interpreted = True
+    end = _PIPELINE_END_RE.match(command, at)
+    return (
+        interpreted
+        and end is not None
+        and _SCRIPT_FILE_RE.search(end['file'] or '') is None
+    )
 
 
 def _decodes_a_script(command: str) -> bool:
-    """Whether a line decodes a payload and may run it or save it as a script.
-
-    The rest of the line is not parsed, so only an interpreter whose stdin is
-    surely data is left out.
-    """
+    """Whether a command decodes a payload and may run it or save it as a script."""
     command = _PIPE_LINE_BREAK_RE.sub('| ', command.replace('\\\n', ' '))
     at = 0
     while decode := _DECODE_RE.search(command, at):
-        at = decode.end()
-        line_end = command.find('\n', at) % (len(command) + 1)
-        while sink := _SCRIPT_SINK_RE.search(command, at, line_end):
-            if sink[1] is None or _RUNS_BEFORE_RE.search(command, at, sink.start()):
-                return True
-            at = _data_end(sink[1], command, sink.end())
-            if at < 0:
-                return True
-            # A quoted program may hold line breaks.
-            line_end = command.find('\n', at) % (len(command) + 1)
-        at = max(at, line_end)
+        at = command.find('\n', decode.end())
+        at = len(command) if at < 0 else at
+        if _SCRIPT_SINK_RE.search(command, decode.end(), at):
+            return not _only_handles_data(command)
     return False
 
 
