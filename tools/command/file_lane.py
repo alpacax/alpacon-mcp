@@ -3,7 +3,8 @@
 import json
 import re
 from collections.abc import MutableMapping
-from typing import NamedTuple, TypedDict
+from dataclasses import dataclass, field
+from typing import Literal, NamedTuple, TypedDict
 
 from tools.command.submission import _CommandRecord
 from utils.error_handler import validate_file_path
@@ -131,19 +132,20 @@ _INLINE_PROGRAM_RE = re.compile(
     rf'(?:^|[\s;&|(/\'"]){_SCRIPT_INTERPRETERS}\s+(?:-\w+\s+)*-\w*[ce]\s'
 )
 _DECODE_RE = re.compile(r'base64\s+(?:-d|-D|--decode)\b')
-_PIPE_LINE_BREAK_RE = re.compile(r'\|[ \t]*\n\s*')
-_PIPELINE_END_RE = re.compile(r'[\n;]|&&|\|\|')
-_PIPED_PROGRAM_RE = re.compile(
-    rf'\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?({_SCRIPT_INTERPRETERS})\b', re.ASCII
-)
-#: Decoded output saved to a script file by the decoder, or by a command that
-#: passes the bytes on.
-_SAVED_AS_SCRIPT_RE = re.compile(
-    r'[^|]*(?:\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?(?:cat|tee|gunzip|gzip|zcat|xz)\b[^|]*)*'
-    r'(?:>\s*|\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?tee(?:\s+[^\s|]+)*?\s+)'
-    rf'[^\s|]+{_SCRIPT_SUFFIXES}\b',
-    re.ASCII,
-)
+_INTERPRETER_RE = re.compile(rf'(?:/\S*/)?({_SCRIPT_INTERPRETERS})', re.ASCII)
+_SCRIPT_FILE_RE = re.compile(rf'{_SCRIPT_SUFFIXES}\Z')
+#: Commands that pass the decoded bytes on, so a file they write holds them.
+_PASS_THROUGH = frozenset({'cat', 'tee', 'gunzip', 'gzip', 'zcat', 'xz'})
+
+
+@dataclass
+class _Stage:
+    """One command of a pipeline, as a shell reads it."""
+
+    words: list[str] = field(default_factory=list)
+    decodes: bool = False
+    saves_script: bool = False
+    stdin_replaced: bool = False
 
 
 class _Options(NamedTuple):
@@ -178,8 +180,6 @@ _SYNTAX_CHECK_RE = re.compile(
 _INTERPRETER_NAME_RE = re.compile(_SCRIPT_INTERPRETERS)
 #: Characters that make a command line more than plain words.
 _SHELL_SPECIAL = frozenset('\'"\\`$&|;<>()[]{}*?~#!\n\r')
-#: A one-line -c or -e program is readable as it is, so it is not a script.
-_MIN_INLINE_PROGRAM_NEWLINES = 1
 
 #: Signals the server may name in `script_body_suggestion`.
 _SCRIPT_BODY_SIGNALS = frozenset({'embedded_script'})
@@ -276,86 +276,207 @@ def _without_heredoc_bodies(command: str) -> str:
     return '\n'.join(kept)
 
 
-def _decodes_a_script(command: str) -> bool:
-    """Whether a line decodes a payload and runs it or saves it as a script."""
-    line = _PIPE_LINE_BREAK_RE.sub('| ', command)
-    end = scanned = 0
-    quote = ''
-    while decode := _DECODE_RE.search(line, end):
-        stop = _PIPELINE_END_RE.search(line, decode.end())
-        end = stop.start() if stop else len(line)
-        if _SAVED_AS_SCRIPT_RE.match(line, decode.end(), end):
+def _quote_end(text: str, at: int) -> int:
+    """The index of the quote that closes the one at a position, or -1."""
+    end = text.find(text[at], at + 1)
+    if text[at] == '"':
+        end = at + 1
+        while end < len(text) and text[end] != '"':
+            end += 2 if text[end] == '\\' else 1
+    return end if end < len(text) else -1
+
+
+def _spans_lines(command: str) -> bool:
+    """Whether a command has a line break that does more than wrap a pipe."""
+    at = 0
+    after_pipe = False
+    while at < len(command):
+        char = command[at]
+        if char == '\n' and not after_pipe:
             return True
-        # An interpreter after the first gets its output, not the payload.
-        program = _PIPED_PROGRAM_RE.search(line, decode.end(), end)
-        if program is not None:
-            quote = _open_quote(line[scanned : program.end()], quote)
-            scanned = program.end()
-            words = _argument_words(line, scanned, quote)
-            if words is not None and _program_is_stdin(program[1], words):
+        if char == '#' and command[at - 1 : at].strip() == '':
+            end = command.find('\n', at)
+            if end < 0:
+                return False
+            at = end
+            continue
+        if char in '\'"' and (end := _quote_end(command, at)) > 0:
+            if '\n' in command[at:end]:
                 return True
+            at = end
+        elif command.startswith('||', at):
+            at += 1
+        if not char.isspace():
+            after_pipe = char == '|' and command[at - 1 : at + 1] != '||'
+        at += 1
     return False
 
 
-def _open_quote(text: str, quote: str) -> str:
-    """The quote left open after text that starts inside quote, if any.
-
-    A line break closes it, so an apostrophe in an earlier line has no effect.
-    """
-    for char in text:
-        if char == '\n':
+def _open_quotes(command: str, positions: set[int]) -> dict[int, str]:
+    """The quote open at each position, or an empty string."""
+    # An apostrophe in a heredoc's body opens nothing.
+    per_line = _HEREDOC_RE.search(command) is not None
+    quotes: dict[int, str] = {}
+    quote = ''
+    at = 0
+    while at < len(command):
+        if at in positions:
+            quotes[at] = quote
+        char = command[at]
+        if char == '\\' and quote != "'":
+            at += 1
+        elif char == '\n' and per_line:
             quote = ''
         elif quote:
             quote = '' if char == quote else quote
         elif char in '\'"':
             quote = char
-    return quote
-
-
-def _argument_words(line: str, start: int, outer: str) -> list[str] | None:
-    """The words a shell passes to the program that ends at start.
-
-    outer is the quote open there, as in ssh web '...', which ends the command.
-    Redirections and a comment are left out. None when the program's name goes
-    on, or its stdin is redirected and so is not the decoded payload.
-    """
-    words: list[str] = []
-    word: str | None = None
-    skip_target = False
-    at = start
-    if line[at : at + 1] not in {'', *' \t\r\n|;&<>()\'"`'}:
-        return None
-    while at < len(line):
-        char = line[at]
-        if char in '\'"' and char != outer:
-            close = line.find(char, at + 1)
-            if close < 0:
-                break  # It closes a quote opened on an earlier line.
-            word = (word or '') + line[at + 1 : close]
-            at = close
-        elif char in '<>' or line.startswith('&>', at):
-            if char == '<' and word in {None, '0'}:
-                return None
-            if word is not None and not skip_target and not word.isdigit():
-                words.append(word)
-            word, skip_target = None, True
-            while line[at + 1 : at + 2] in {'>', '&', '|'}:
-                at += 1
-            while line[at + 1 : at + 2] in {' ', '\t'}:
-                at += 1
-        elif char == outer or char in '\n|;&()`' or (char == '#' and word is None):
-            break
-        elif char.isspace():
-            if word is not None and not skip_target:
-                words.append(word)
-            if word is not None:
-                word, skip_target = None, False
-        else:
-            word = (word or '') + char
+        elif char == '#' and command[at - 1 : at].strip() == '':
+            end = command.find('\n', at)
+            at = len(command) if end < 0 else end
+            continue
         at += 1
-    if word is not None and not skip_target:
-        words.append(word)
-    return words
+    return quotes
+
+
+def _pipeline(
+    command: str, start: int, outer: str, decoders: set[int]
+) -> tuple[list[_Stage], set[int]]:
+    """The stages of the pipeline from a decoder on, and the decoders in it.
+
+    outer is the quote open there, as in ssh web '...'. Where it closes, the
+    output goes on to what follows the outer command.
+    """
+    stages = [_Stage()]
+    found: set[int] = set()
+    word: list[str] | None = None
+    #: What the next word is: an argument, stdout's file or another target.
+    target: Literal['', 'stdout', 'other'] = ''
+    closed = False
+
+    def end_word() -> None:
+        nonlocal word, target
+        if word is None:
+            return
+        text = ''.join(word)
+        if not target and not closed:
+            stages[-1].words.append(text)
+        elif target == 'stdout' and _SCRIPT_FILE_RE.search(text):
+            stages[-1].saves_script = True
+        word, target = None, ''
+
+    at = start
+    while at < len(command):
+        char = command[at]
+        if at in decoders:
+            stages[-1].decodes = True
+            found.add(at)
+        if char == '\\':
+            if command[at + 1 : at + 2] == '\n':
+                end_word()
+            else:
+                word = [*(word or []), command[at + 1 : at + 2]]
+            at += 1
+        elif char in '\'"':
+            end = -1 if char == outer else _quote_end(command, at)
+            if end < 0:
+                end_word()
+                closed = True
+                if char == outer:
+                    outer = ''
+            else:
+                word = [*(word or []), command[at + 1 : end]]
+                at = end
+        elif char in '<>' or command.startswith('&>', at):
+            descriptor = ''.join(word or [])
+            if descriptor.isdigit() and not target:
+                word = None
+            else:
+                descriptor = ''
+                end_word()
+            if char == '<' and descriptor in {'', '0'} and not closed:
+                stages[-1].stdin_replaced = True
+            target = 'stdout' if char != '<' and descriptor in {'', '1'} else 'other'
+            while command[at + 1 : at + 2] in {'<', '>'}:
+                at += 1
+            if command[at + 1 : at + 2] in {'&', '|'}:
+                at += 1
+        elif char == '|':
+            end_word()
+            if command[at + 1 : at + 2] == '|':
+                break
+            if command[at + 1 : at + 2] == '&':
+                at += 1
+            stages.append(_Stage())
+            closed = False
+        elif char == '(' and (target or command[at - 1] == '$'):
+            end = command.find(')', at)
+            if end < 0:
+                break
+            word = [*(word or []), command[at : end + 1]]
+            at = end
+        elif char in ';&()`':
+            break
+        elif char == '#' and word is None:
+            at = command.find('\n', at) - 1
+            if at < 0:
+                break
+        elif char == '\n':
+            end_word()
+            # A line break after a pipe only wraps the line.
+            if len(stages) == 1 or stages[-1] != _Stage():
+                break
+        elif char.isspace():
+            end_word()
+        elif word is None:
+            word = [char]
+        else:
+            word.append(char)
+        at += 1
+    end_word()
+    return stages, found
+
+
+def _runs_decoded_script(stages: list[_Stage]) -> bool:
+    """Whether decoded bytes reach an interpreter as its program, or a script file."""
+    decoded = unchanged = False
+    for stage in stages:
+        if stage.decodes:
+            decoded = unchanged = True
+            if stage.saves_script:
+                return True
+            continue
+        words = stage.words[1:] if stage.words[:1] == ['sudo'] else stage.words
+        if not decoded or not words:
+            continue
+        name = words[0].rpartition('/')[2]
+        if name in _PASS_THROUGH:
+            saves = stage.saves_script or (
+                name == 'tee' and any(map(_SCRIPT_FILE_RE.search, words[1:]))
+            )
+            if unchanged and saves:
+                return True
+            continue
+        unchanged = False
+        if (program := _INTERPRETER_RE.fullmatch(words[0])) is not None:
+            if not stage.stdin_replaced and _program_is_stdin(program[1], words[1:]):
+                return True
+            # The next command gets this program's output, not the payload.
+            decoded = False
+    return False
+
+
+def _decodes_a_script(command: str) -> bool:
+    """Whether a line decodes a payload and runs it or saves it as a script."""
+    decoders = {match.start() for match in _DECODE_RE.finditer(command)}
+    quotes = _open_quotes(command, decoders) if decoders else {}
+    for start in sorted(decoders):
+        if start in decoders:
+            stages, found = _pipeline(command, start, quotes.get(start, ''), decoders)
+            if _runs_decoded_script(stages):
+                return True
+            decoders -= found
+    return False
 
 
 def _program_is_stdin(interpreter: str, words: list[str]) -> bool:
@@ -412,12 +533,7 @@ def _script_ran_hint(command: str) -> str | None:
     if (
         _SHEBANG_RE.search(command)
         or _HEREDOC_RE.search(command)
-        or (
-            # A line break after a pipe only wraps the line.
-            _PIPE_LINE_BREAK_RE.sub('| ', command).count('\n')
-            >= _MIN_INLINE_PROGRAM_NEWLINES
-            and _INLINE_PROGRAM_RE.search(command)
-        )
+        or (_spans_lines(command) and _INLINE_PROGRAM_RE.search(command))
     ):
         return _SCRIPT_BODY_RAN_HINT.format(save=_SAVE_WHOLE_LINE) + _SCRIPT_RAN_WHY
     path_hint = _script_path_ran_hint(command)

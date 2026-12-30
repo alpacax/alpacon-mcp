@@ -926,6 +926,11 @@ class TestFinishedScriptPointsAtExecuteFile:
             "echo ZGYgLWg= | base64 -d | python3 -c 'print(input())' | bash",
             "echo ZGYgLWg= | base64 -d |\n  python3 -c 'print(input())'",
             "echo ZGYgLWg= | base64 -d | node -p '\n  read()\n'",
+            'df -h | # disks\n  tail -5',
+            "echo ZGYgLWg= | base64 -d | python3 2>/dev/null -c 'print(input())'",
+            "echo ZGYgLWg= | base64 -d | bash -sc 'tr a-z A-Z'",
+            'echo ZGYgLWg= | base64 -d | node --eval=process.stdin',
+            "echo ZGYgLWg= | base64 -d | grep ';' | python3 render.py",
             'sudo bash /srv/x.sh',
             'cd /srv && bash /srv/x.sh',
             "bash /srv/x.sh 'a b'",
@@ -934,6 +939,26 @@ class TestFinishedScriptPointsAtExecuteFile:
     )
     def test_other_commands_get_no_hint(self, command):
         assert _script_ran_hint(command) is None
+
+    @pytest.mark.parametrize(
+        'command',
+        [
+            "bash -c 'df -h |\n  tail -5'",
+            "bash -c 'test -f /tmp/a ||\n  touch /tmp/a'",
+            "echo ZGYgLWg= | base64 -d | bash -o 'pipefail'",
+            "echo ZGYgLWg= | base64 -d | bash '/dev/stdin'",
+            "echo ZGYgLWg= | base64 -d | python3 -W 'ignore'",
+            'echo ZGYgLWg= | base64 -d | bash>/dev/null',
+            'echo ZGYgLWg= | base64 -d | bash # run',
+            "echo ZGYgLWg= | base64 -d | tr -d ';' | bash",
+            'echo ZGYgLWg= | base64 -d | python3 -c \'print(input().split(":")[1])\' | base64 -d | bash',
+            "bash -c 'base64 -d /tmp/x.b64' | bash",
+            "ssh web 'bash -c \"base64 -d /tmp/x.b64\" | sh' && echo 'ok'",
+            "# don't\necho ZGYgLWg= | base64 -d | tr -d ';' | bash",
+        ],
+    )
+    def test_a_command_that_carries_a_script_gets_the_hint(self, command):
+        assert 'carried a script' in _script_ran_hint(command)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
