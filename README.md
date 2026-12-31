@@ -327,7 +327,7 @@ echo '{
 }' > ~/.alpacon-mcp/token.json
 ```
 
-`alpacon-mcp setup` and `add` keep the pinned URL when they replace the token. They show each distinct address, from the entry's `url` and from the variable below, and ask you to confirm each one, so a script without input stops there.
+`alpacon-mcp setup` and `add` keep the pinned URL when they replace the token. They show the scheme, host and port of each distinct address, from the entry's `url` and from the variable below, and ask you to confirm each one, so a script without input stops there. An address with user information or a query, which can be a credential, stops them too.
 
 Or via environment variable (wins over the config file):
 ```bash

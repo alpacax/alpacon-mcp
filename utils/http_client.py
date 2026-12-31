@@ -111,6 +111,20 @@ def derived_base_url(region: str, workspace: str) -> str:
     return f'https://{workspace}.{region}.alpacon.io'
 
 
+def request_origin(base_url: str) -> str:
+    """Return the scheme, host and port this base URL's requests go to; they drop its
+    path. Raises ValueError, never quoting a URL that may hold a credential."""
+    try:
+        url = httpx.URL(base_url)
+    except (httpx.InvalidURL, ValueError):  # their text quotes parts of the URL
+        raise ValueError('is not a valid URL') from None
+    if url.userinfo or url.query:
+        raise ValueError('holds user information or a query, which can be a credential')
+    if url.scheme not in ('http', 'https') or not url.host:
+        raise ValueError('is not a valid URL')
+    return f'{url.scheme}://{url.netloc.decode("ascii")}'
+
+
 class AlpaconHTTPClient:
     """Pooled async client for the Alpacon API. It never caches a response: reads are
     filtered by the token's permissions, so a hit could outlive a revoked grant."""

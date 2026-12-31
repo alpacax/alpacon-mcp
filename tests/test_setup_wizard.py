@@ -485,3 +485,80 @@ def test_a_first_file_created_during_the_prompts_is_added_to(
 
     saved = json.loads(home_token_file.read_text())
     assert saved == {'ap1': {'other': 'o', 'production': 'new'}}
+
+
+@pytest.mark.parametrize('source', ['entry', 'variable', 'variable-over-entry'])
+@pytest.mark.parametrize(
+    'url',
+    [
+        'https://user:s3cret@api.example.com',
+        'user:s3cret@api.example.com',
+        'https://api.example.com/?key=s3cret',
+        'https://user:s3cret',
+        'ftp://api.example.com/s3cret',
+    ],
+    ids=['user', 'user-without-scheme', 'query', 'invalid-port', 'not-http'],
+)
+@pytest.mark.parametrize(('command', 'answers'), WRITERS)
+def test_an_address_that_may_hold_a_credential_is_refused_unshown(
+    home_token_file, monkeypatch, capsys, command, answers, url, source
+):
+    pinned = 'https://pinned.example.com' if source == 'variable-over-entry' else url
+    entry = 'old' if source == 'variable' else {'token': 'old', 'url': pinned}
+    before = json.dumps({'ap1': {'production': entry}})
+    home_token_file.write_text(before)
+    if source != 'entry':
+        monkeypatch.setenv(ADDRESS_VARIABLE, url)
+
+    with pytest.raises(SystemExit) as exited:
+        _run(command, answers, getpass=lambda prompt: pytest.fail('asked for a token'))
+
+    assert exited.value.code == 1
+    assert home_token_file.read_text() == before
+    output = capsys.readouterr().out
+    assert 's3cret' not in output
+    assert 'pinned to' not in output
+    assert ADDRESS_VARIABLE in output
+
+
+@pytest.mark.parametrize(
+    ('pinned', 'override', 'questions'),
+    [
+        ('https://api.example.com/one', 'https://api.example.com/two', 1),
+        ('https://api.example.com/', 'https://API.example.com:443', 1),
+        ('https://api.example.com', 'http://api.example.com', 2),
+        ('https://api.example.com', 'https://api.example.com:8443', 2),
+    ],
+    ids=['path', 'spelling', 'scheme', 'port'],
+)
+def test_addresses_are_confirmed_once_per_host_requests_go_to(
+    home_token_file, monkeypatch, capsys, pinned, override, questions
+):
+    monkeypatch.setenv(ADDRESS_VARIABLE, override)
+    entry = {'token': 'old', 'url': pinned}
+    home_token_file.write_text(json.dumps({'ap1': {'production': entry}}))
+
+    _run(run_setup_wizard, ['ap1', 'production', *['y'] * questions])
+
+    assert capsys.readouterr().out.count('pinned to') == questions
+    saved = json.loads(home_token_file.read_text())
+    assert saved == {'ap1': {'production': {**entry, 'token': 'new'}}}
+
+
+@pytest.mark.parametrize('override', [None, 'https://env.example.com'])
+@pytest.mark.parametrize(('command', 'answers'), WRITERS)
+def test_the_default_host_is_shown_before_the_token_prompt(
+    home_token_file, monkeypatch, capsys, command, answers, override
+):
+    if override:
+        monkeypatch.setenv(ADDRESS_VARIABLE, override)
+    shown = []
+
+    def read_output_then_answer(prompt):
+        shown.append(capsys.readouterr().out)
+        return 'new'
+
+    _run(command, answers, getpass=read_output_then_answer)
+
+    assert '"https://production.ap1.alpacon.io"' in shown[0]
+    assert (f'Without {ADDRESS_VARIABLE}' in shown[0]) is bool(override)

@@ -230,11 +230,15 @@ def _normalize_base_url(url: str) -> str:
     return url
 
 
+def url_variable(region: str, workspace: str) -> str:
+    return f'ALPACON_MCP_{region.upper()}_{workspace.upper()}_URL'
+
+
 def pinned_urls(region: str, workspace: str, entry: JsonValue) -> list[str]:
     """The base URLs set for the workspace, the one in use first: the variable
     ALPACON_MCP_<REGION>_<WORKSPACE>_URL, then the entry's ``url``."""
     urls = [
-        os.getenv(f'ALPACON_MCP_{region.upper()}_{workspace.upper()}_URL'),
+        os.getenv(url_variable(region, workspace)),
         entry.get('url') if isinstance(entry, dict) else None,
     ]
     return [

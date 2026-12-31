@@ -2,13 +2,14 @@
 
 import asyncio
 import json
+import os
 import sys
 from getpass import getpass
 from pathlib import Path
 from typing import NoReturn
 
 from .error_handler import SERVED_REGIONS, validate_region_format
-from .http_client import AlpaconHTTPClient
+from .http_client import AlpaconHTTPClient, derived_base_url, request_origin
 from .token_manager import (
     TokenFileError,
     TokenFileId,
@@ -19,6 +20,7 @@ from .token_manager import (
     region_workspaces,
     token_file_id,
     token_file_locked,
+    url_variable,
     use_token_file,
     write_token_file,
 )
@@ -87,25 +89,38 @@ def _workspaces(
 
 
 def _confirm_address(region: str, workspace: str, entry: JsonValue) -> str | None:
-    """Show each address set for the workspace, and return the one in use, None for the
+    """Show each host set for the workspace, and return the address in use, None for the
     default. Exits unless every answer is yes; no input to read, as in a script, counts
     as no."""
+    variable = url_variable(region, workspace)
+    fix = (
+        f"Correct or remove the entry's url or the {variable} variable, "
+        'then run the command again.'
+    )
+    default = derived_base_url(region, workspace)
     urls = pinned_urls(region, workspace, entry)
-    for url in dict.fromkeys(urls):
-        # json.dumps escapes control characters and look-alike letters
-        print(f'\n⚠️  This workspace is pinned to {json.dumps(url)}')
+    if not urls:  # json.dumps escapes control characters
+        print(f'\n🌐 The new token will be sent to {json.dumps(default)}')
+        return None
+    try:  # check them all before any is shown
+        origins = [request_origin(url) for url in urls]
+    except ValueError as e:
+        _stop_unsaved(f'an address set for this workspace {e}', fix)
+    if len(urls) == 1 and _is_set(variable) and origins != [default]:
+        print(f'\n⚠️  Without {variable}, a client sends it to {json.dumps(default)}')
+    for origin in dict.fromkeys(origins):
+        print(f'\n⚠️  This workspace is pinned to {json.dumps(origin)}')
         try:
             answer = input('Send the new token to this address? (y/N): ')
         except EOFError:
             answer = ''
         if answer.strip().lower() != 'y':
-            _stop_unsaved(
-                'the pinned address was not confirmed',
-                "Correct or remove the entry's url or the "
-                f'ALPACON_MCP_{region.upper()}_{workspace.upper()}_URL variable, '
-                'then run the command again.',
-            )
-    return urls[0] if urls else None
+            _stop_unsaved('the pinned address was not confirmed', fix)
+    return urls[0]
+
+
+def _is_set(variable: str) -> bool:
+    return bool(os.getenv(variable, '').strip())
 
 
 def _save_token(
@@ -185,13 +200,13 @@ def test_connection(
                 return False
 
         async def _test() -> bool:
-            client = AlpaconHTTPClient()
-            result = await client.get(
-                region=region,
-                workspace=workspace,
-                endpoint='/api/servers/servers/',
-                token=token,
-            )
+            async with AlpaconHTTPClient() as client:
+                result = await client.get(
+                    region=region,
+                    workspace=workspace,
+                    endpoint='/api/servers/servers/',
+                    token=token,
+                )
             # Check if result contains error
             return result is not None and not (
                 isinstance(result, dict) and 'error' in result
