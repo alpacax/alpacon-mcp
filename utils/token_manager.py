@@ -235,11 +235,11 @@ def lock_token_file(path: Path) -> Generator[LockedTokenFile]:
 def store_token(
     tokens: dict[str, JsonValue], region: str, workspace: str, token: str
 ) -> None:
-    """Set the workspace's token in place, keeping the other keys of an object entry,
-    such as a pinned ``url``."""
-    workspaces = tokens.get(region)
-    if not isinstance(workspaces, dict):  # absent, or not an object to add to
-        workspaces = tokens[region] = {}
+    """Set the workspace's token in place, keeping an object entry's other keys, such as
+    a pinned ``url``. Raises TokenFileError if the region holds something else."""
+    workspaces = tokens.setdefault(region, {})
+    if not isinstance(workspaces, dict):
+        raise TokenFileError(f"'{region}' must hold an object of workspaces")
     entry = workspaces.get(workspace)
     workspaces[workspace] = (
         {**entry, 'token': token} if isinstance(entry, dict) else token

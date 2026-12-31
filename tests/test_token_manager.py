@@ -561,6 +561,18 @@ class TestTokenFileOnDisk:
         assert path.read_bytes() == b'{"ap1": {"kept": "tok"}}'
         assert not os.access(path, os.W_OK)
 
+    @pytest.mark.parametrize('value', ['"by hand"', '["x"]', 'null', '0', '""'])
+    def test_a_region_value_that_is_not_an_object_is_not_dropped(self, tmp_path, value):
+        path = tmp_path / 'token.json'
+        content = f'{{"ap1": {value}}}'
+        path.write_text(content)
+        before = path.read_bytes()
+
+        with pytest.raises(TokenFileError, match='must hold an object of workspaces'):
+            TokenManager(config_file=str(path)).set_token('ap1', 'production', 't')
+
+        assert path.read_bytes() == before
+
     def test_a_lock_refused_on_a_read_only_descriptor_names_the_lock_file(
         self, tmp_path, monkeypatch
     ):
