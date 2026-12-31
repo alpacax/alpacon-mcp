@@ -295,14 +295,31 @@ class TestSaving:
         return link
 
     @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX symlinks')
-    @pytest.mark.parametrize('command', ['set_token', 'remove_token', 'setup', 'add'])
-    @pytest.mark.parametrize('when', ['lock', 'read'])
+    @pytest.mark.parametrize(
+        ('command', 'target'),
+        [
+            ('set_token', 'existing'),
+            ('remove_token', 'existing'),
+            ('setup', 'existing'),
+            ('add', 'existing'),
+            ('set_token', 'missing'),
+            ('setup', 'missing'),
+            ('add', 'missing'),
+        ],
+    )
+    @pytest.mark.parametrize('when', ['lock', 'read', 'write'])
     def test_a_link_changed_during_a_save_changes_no_file(
-        self, link, path, tmp_path, monkeypatch, capsys, command, when
+        self, link, path, tmp_path, monkeypatch, capsys, command, target, when
     ):
         """The two entries match, so only the file itself shows the difference."""
         other = tmp_path / 'other.json'
-        files = {file: file.read_bytes() for file in (path, other)}
+        if target == 'missing':
+            path.unlink()
+
+        def contents():
+            return [f.read_bytes() if f.exists() else None for f in (path, other)]
+
+        before = contents()
         manager = TokenManager(config_file=str(link))
         armed: list[bool] = []
         read = token_manager.read_token_file
@@ -320,7 +337,10 @@ class TestSaving:
         def read_changed(name, found=None):
             if armed and when == 'read':
                 change_the_link()
-            return read(name, found)
+            tokens = read(name, found)
+            if armed and when == 'write':
+                change_the_link()
+            return tokens
 
         monkeypatch.setattr(token_manager, 'file_locked', lock)
         monkeypatch.setattr(token_manager, 'read_token_file', read_changed)
@@ -342,7 +362,7 @@ class TestSaving:
                 getattr(manager, command)('ap1', 'production', *args)
 
         assert armed
-        assert {file: file.read_bytes() for file in files} == files
+        assert contents() == before
 
     def test_a_file_deleted_before_the_locked_read_is_not_created_again(
         self, path, monkeypatch

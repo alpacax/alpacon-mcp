@@ -152,10 +152,10 @@ def _overwrite(fd: int, data: bytes) -> None:
     _sync(fd)
 
 
-def _write_in_place(data: bytes, target: str, found: TokenFileId | None) -> None:
+def _write_in_place(data: bytes, path: Path, found: TokenFileId | None) -> None:
     """Write over an existing file, and put the old content back if that fails. Not
     atomic: a crash part way, or a restore that fails too, still loses content."""
-    with open(target, 'r+b', buffering=0) as f:
+    with open(path, 'r+b', buffering=0) as f:
         if found:
             found.check_open_file(f.fileno())
         old = f.read()
@@ -184,18 +184,20 @@ def _remove_inherited_acl(fd: int) -> None:
             libc.acl_free(empty)
 
 
-def _create(data: bytes, target: str) -> None:
-    """Write a new owner-only file, and empty it if that fails: removing it by name could
-    remove a file that replaced it. Raises FileExistsError if another program created the
-    file first."""
+def _create(data: bytes, target: str, path: Path) -> None:
+    """Write a new owner-only file at target, where path leads, and empty it if that
+    fails: removing it by name could remove a file that replaced it. Raises
+    FileExistsError if another program created the file first."""
     fd = os.open(
         target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600
     )
     try:
         try:
+            if not os.path.samestat(os.fstat(fd), os.stat(path)):
+                raise TokenFileReplacedError(os.fspath(path))
             _remove_inherited_acl(fd)
         except BaseException:
-            with suppress(FileNotFoundError):
+            with suppress(OSError):  # Windows does not remove an open file
                 if os.path.samestat(os.fstat(fd), os.stat(target)):
                     os.unlink(target)  # the next save would write under that ACL
             raise
@@ -217,13 +219,11 @@ def write_token_file(
     not the one found raises OSError. Windows ignores the mode, and the folder's ACL
     applies there."""
     data = json.dumps(tokens, indent=2).encode()  # ASCII only
-    # a symlink stays, and its target is written
-    target = found.target if found else os.path.realpath(path)
-    missing = found.file is None if found else not os.path.exists(target)
-    if missing:
-        _create(data, target)
-    else:
-        _write_in_place(data, target, found)
+    missing = found.file is None if found else not os.path.exists(path)
+    if missing:  # O_EXCL refuses a symlink, so create its target
+        _create(data, found.target if found else os.path.realpath(path), path)
+    else:  # by path, not found.target: a symlink can have changed since
+        _write_in_place(data, path, found)
 
 
 def region_workspaces(
