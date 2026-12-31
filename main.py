@@ -39,9 +39,13 @@ def check_token_exists() -> bool:
     return global_path.exists() or local_path.exists()
 
 
-def _require_text_token_file() -> None:
-    """Exit with status 1 if the token file the server reads is not text."""
-    path = get_token_manager().token_file
+def _require_text_token_file(config_file: str | None) -> None:
+    """Exit with status 1 if the token file the server reads is not text: config_file,
+    else the one the shared manager found."""
+    if config_file:
+        path = Path(os.path.expanduser(config_file))
+    else:
+        path = get_token_manager().token_file
     try:
         with open(path) as f:
             f.read()
@@ -158,7 +162,7 @@ Examples:
         print('Restart Claude Desktop and the MCP server will start automatically.')
         return
 
-    _require_text_token_file()
+    _require_text_token_file(args.config_file)
     logger.info('Configuration: config_file=%s', args.config_file)
 
     try:

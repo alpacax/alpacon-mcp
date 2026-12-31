@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+NOT_TEXT = b'\xff\xfe\x00'
 
 # Replaces only the blocking serve loop, then reports the tokens the tools would use.
 PROBE = """
@@ -59,13 +60,15 @@ def home(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _start(home: Path, code: str, *argv: str, **env: str) -> dict[str, object]:
+def _launch(
+    home: Path, code: str, *argv: str, **env: str
+) -> subprocess.CompletedProcess[str]:
     inherited = {
         key: value
         for key, value in os.environ.items()
         if not key.startswith(('ALPACON_', 'AUTH0_'))
     }
-    result = subprocess.run(  # noqa: S603
+    return subprocess.run(  # noqa: S603
         [sys.executable, '-c', code, *argv],
         cwd=REPO_ROOT,
         env={**inherited, 'HOME': str(home), 'USERPROFILE': str(home), **env},
@@ -74,6 +77,10 @@ def _start(home: Path, code: str, *argv: str, **env: str) -> dict[str, object]:
         text=True,
         timeout=120,
     )
+
+
+def _start(home: Path, code: str, *argv: str, **env: str) -> dict[str, object]:
+    result = _launch(home, code, *argv, **env)
     assert result.returncode == 0, result.stderr
     report: dict[str, object] = json.loads(result.stdout)
     return report
@@ -183,3 +190,36 @@ def test_a_missing_or_malformed_named_file_leaves_no_tokens(
         'token_file': str(named),
         'one_manager': True,
     }
+
+
+@pytest.mark.parametrize('from_env', [False, True], ids=['default', 'variable'])
+def test_a_valid_named_file_starts_although_the_discovered_file_is_not_text(
+    home: Path, from_env: bool
+) -> None:
+    named = _write_tokens(home / 'named.json', 'named')
+    broken = home / ('env.json' if from_env else '.alpacon-mcp/token.json')
+    broken.write_bytes(NOT_TEXT)
+    env = {'ALPACON_MCP_CONFIG_FILE': str(broken)} if from_env else {}
+
+    started = _start(home, MAIN, '--config-file', str(named), **env)
+
+    assert started == _uses(named, 'named')
+
+
+@pytest.mark.parametrize('source', ['option', 'variable', 'default'])
+def test_the_server_does_not_start_when_the_file_it_reads_is_not_text(
+    home: Path, source: str
+) -> None:
+    broken = home / (
+        '.alpacon-mcp/token.json' if source == 'default' else 'broken.json'
+    )
+    broken.write_bytes(NOT_TEXT)
+    argv = ['--config-file', str(broken)] if source == 'option' else []
+    env = {'ALPACON_MCP_CONFIG_FILE': str(broken)} if source == 'variable' else {}
+
+    result = _launch(home, MAIN, *argv, **env)
+
+    assert result.returncode == 1
+    assert result.stdout == ''
+    assert f'{broken} is not valid text' in result.stderr
+    assert 'Traceback' not in result.stderr
