@@ -142,19 +142,23 @@ _SAVED_SCRIPT_RE = re.compile(rf'(?:>|\btee\s)\s*[^\s>]+{_SCRIPT_SUFFIXES}\b')
 #: Before the decoder: a group or a substitution, whose output may go to a shell.
 _GROUP_RE = re.compile(r'[(){`]|\b(?:do|then|else|exec)\b')
 _PIPELINE_ARGS = r'(?:2>&1|2>\s*/dev/null|[^|;&<>()`\n])*'
-_DECODER_ARGS_RE = re.compile(r'(?:2>\s*/dev/null|[^|;&<>()`\n]|<{1,3})*', re.ASCII)
+_DECODER_ARGS_RE = re.compile(
+    r'(?:2>&1|2>\s*/dev/null|[^|;&<>()`\n]|<{1,3})*', re.ASCII
+)
 _TEXT_FILTER_RE = re.compile(
     r'\|\s*(?:cat|column|cut|grep|gunzip|head|jq|sort|tail|tr|uniq|wc|zcat)\b'
     + _PIPELINE_ARGS,
     re.ASCII,
 )
-_PIPELINE_ARGS_RE = re.compile(rf'(?:[\'"\s]{_PIPELINE_ARGS})?', re.ASCII)
+_PIPELINE_ARGS_RE = re.compile(rf'(?:[\'" \t]{_PIPELINE_ARGS})?', re.ASCII)
 _PIPELINE_END_RE = re.compile(
-    r'(?:>{1,2}\s*(?P<file>[^\s|;&<>()`]+)(?:\s+2>&1|\s+2>\s*/dev/null)?)?'
+    r'(?:>{1,2}[ \t]*(?P<file>[^\s|;&<>()`]+)(?:[ \t]+2>&1|[ \t]+2>\s*/dev/null)?)?'
     r'[\'"\s]*\Z',
     re.ASCII,
 )
-_SCRIPT_FILE_RE = re.compile(rf'{_SCRIPT_SUFFIXES}\b')
+#: Node files count only in a pipeline that handles data.
+_STAGE_SUFFIXES = rf'(?:{_SCRIPT_SUFFIXES}|\.[cm]?[jt]s)'
+_SCRIPT_FILE_RE = re.compile(rf'{_STAGE_SUFFIXES}\b')
 
 
 _QUOTED = r'\'[^\']*\'|"[^"$`\\]*"'
@@ -178,14 +182,14 @@ def _data_stage(
     """
     word = r'[^\s\'"`$|;&<>()\\]'
     source = (
-        rf'(?:{option})\s*(?P<program>{program})'
-        rf'|(?P<script>[\'"]?/{word}+|[\w.]{word}*{_SCRIPT_SUFFIXES})'
+        rf'(?:{option})[ \t]*(?P<program>{program})'
+        rf'|(?P<script>[\'"]?(?:/{word}+|[\w.]{word}*{_STAGE_SUFFIXES}))'
     )
     if interpreter.startswith('python'):
-        source = rf'-m\s*json\.tool|{source}'
+        source = rf'-m[ \t]*json\.tool|{source}'
     return re.compile(
-        rf'\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?{interpreter}'
-        rf'(?:\s+-[{flags}]+)*\s+(?:{source})',
+        rf'\|\s*(?:sudo[ \t]+)?(?:/[^\s|]*/)?{interpreter}'
+        rf'(?:[ \t]+-[{flags}]+)*[ \t]+(?:{source})',
         re.ASCII,
     )
 
@@ -205,6 +209,11 @@ _RUNS_INPUT_RE = re.compile(
     re.ASCII,
 )
 _PIPE_LINE_BREAK_RE = re.compile(r'\|[ \t]*\n\s*')
+#: A quoted string or an escape, which stays as it is, or a line break between two
+#: steps.
+_QUOTED_OR_LINE_BREAK_RE = re.compile(
+    r'\'[^\']*+\'|"(?:[^"\\]|\\.)*+"|\\.|\|[ \t]*\n\s*', re.DOTALL
+)
 _SHEBANG_RE = re.compile(r'#!\s*/\S')
 #: A shell's -n or -o noexec, which reads a script without running it.
 _SYNTAX_CHECK_RE = re.compile(
@@ -319,14 +328,17 @@ def _data_stage_end(command: str, at: int) -> int:
         if match is None:
             continue
         found = match.groupdict('')
+        arguments = _PIPELINE_ARGS_RE.match(command, match.end())
+        end = arguments.end() if arguments else match.end()
+        # The arguments may hold another -e program.
+        program = found['program'] and command[match.start('program') : end]
         if (
-            _RUNS_INPUT_RE.search(found['program'])
+            _RUNS_INPUT_RE.search(program)
             or found['script'].lstrip('\'"').startswith(('/dev/', '/proc/'))
             or command[match.end() : match.end() + 1] not in '\'" \t\n|>'
         ):
             return -1
-        arguments = _PIPELINE_ARGS_RE.match(command, match.end())
-        return arguments.end() if arguments else match.end()
+        return end
     return -1
 
 
@@ -371,6 +383,23 @@ def _decodes_a_script(command: str) -> bool:
     return False
 
 
+def _newlines(command: str) -> int:
+    """How many line breaks a command has.
+
+    In a pipeline that only handles data, one between two steps does not count.
+    """
+
+    def join(match: re.Match[str]) -> str:
+        if match[0] == '\\\n':
+            return ' '
+        return '| ' if match[0].startswith('|') else match[0]
+
+    joined = _QUOTED_OR_LINE_BREAK_RE.sub(join, command)
+    if _only_handles_data(joined):
+        command = joined.strip()
+    return command.count('\n')
+
+
 def _only_checks_syntax(command: str) -> bool:
     """Whether a command checks a script's syntax and pipes no decoded one to a shell."""
     if _SYNTAX_CHECK_RE.search(command) is None:
@@ -392,8 +421,8 @@ def _script_ran_hint(command: str) -> str | None:
         _SHEBANG_RE.search(command)
         or _HEREDOC_RE.search(command)
         or (
-            command.count('\n') >= _MIN_INLINE_PROGRAM_NEWLINES
-            and _INLINE_PROGRAM_RE.search(command)
+            _INLINE_PROGRAM_RE.search(command)
+            and _newlines(command) >= _MIN_INLINE_PROGRAM_NEWLINES
         )
     ):
         return _SCRIPT_BODY_RAN_HINT.format(save=_SAVE_WHOLE_LINE) + _SCRIPT_RAN_WHY
