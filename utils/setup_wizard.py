@@ -45,8 +45,7 @@ def _region_accepted(region: str) -> bool:
 
 
 def _workspace_accepted(workspace: str) -> bool:
-    """True if the workspace validator accepts it; otherwise print an error and return
-    False. The name becomes part of the host that receives the token."""
+    """The workspace name becomes part of the host that receives the token."""
     if not workspace:
         print('❌ Error: Workspace name is required')
         return False
