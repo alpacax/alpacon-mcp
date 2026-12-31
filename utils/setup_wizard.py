@@ -17,6 +17,7 @@ from .http_client import AlpaconHTTPClient, derived_base_url, request_origin
 from .token_manager import (
     TokenFileError,
     TokenFileId,
+    TokenFileReplacedError,
     TokenManager,
     entry_with_token,
     pinned_urls,
@@ -72,10 +73,12 @@ def get_local_config_path() -> Path:
     return config_dir / 'token.json'
 
 
-def load_existing_config(config_path: Path) -> dict[str, JsonValue]:
+def load_existing_config(
+    config_path: Path, found: TokenFileId | None = None
+) -> dict[str, JsonValue]:
     """Load a token.json; a missing file in an existing directory is empty. Raises
     TokenFileError for a file that cannot be read as a JSON object."""
-    return read_token_file(config_path)
+    return read_token_file(config_path, found)
 
 
 def _stop_unsaved(cause: str, fix: str) -> NoReturn:
@@ -85,11 +88,13 @@ def _stop_unsaved(cause: str, fix: str) -> NoReturn:
     sys.exit(1)
 
 
-def _load_config_to_update(config_path: Path) -> dict[str, JsonValue]:
+def _load_config_to_update(
+    config_path: Path, found: TokenFileId | None = None
+) -> dict[str, JsonValue]:
     """Load the token.json a command is about to rewrite. Exits with status 1 if it is
     unusable, because saving would discard the tokens it may still hold."""
     try:
-        return load_existing_config(config_path)
+        return load_existing_config(config_path, found)
     except TokenFileError as e:
         _stop_unsaved(
             str(e),
@@ -150,15 +155,10 @@ def _save_token(
     replaced: JsonValue,
     seen: TokenFileId,
 ) -> None:
-    """Store the token in the file as it is now, since it may have changed while the
-    prompts were open. Exits if the file or the entry is no longer the one seen."""
-    with token_file_locked(config_path) as found:
-        if found.replaced_since(seen):
-            _stop_unsaved(
-                f'{config_path} or its directory was replaced while you were answering',
-                'Check that it is the file you want, then run the command again.',
-            )
-        config = _load_config_to_update(config_path)
+    """Store the token in the file as it is now. Exits if the entry is no longer the one
+    the user saw; raises TokenFileReplacedError if the file is no longer the one seen."""
+    with token_file_locked(config_path, seen) as found:
+        config = _load_config_to_update(config_path, found)
         workspaces = _workspaces(config, region, config_path)
         # As text, since True == 1 in Python
         if json.dumps(workspaces.get(workspace), sort_keys=True) != json.dumps(
@@ -176,6 +176,12 @@ def _save_token(
                 f'{config_path} was created while this command was saving',
                 'Run the command again to add to it.',
             )
+
+
+def _stop_replaced(error: TokenFileReplacedError) -> NoReturn:
+    _stop_unsaved(
+        str(error), 'Check that it is the file you want, then run the command again.'
+    )
 
 
 def _load_config_to_list(config_path: Path) -> dict[str, dict[str, JsonValue]]:
@@ -300,6 +306,8 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
         _save_token(config_path, region, workspace, token, entry, seen)
         print('\n✅ Configuration saved!')
         print(f'   📁 Location: {config_path}')
+    except TokenFileReplacedError as e:
+        _stop_replaced(e)
     except Exception as e:
         print(f'\n❌ Error saving configuration: {e}')
         sys.exit(1)
@@ -414,6 +422,8 @@ def add_workspace() -> None:
             print('✅ Connection test successful!')
         else:
             print('⚠️  Connection test failed. Please verify your credentials.')
+    except TokenFileReplacedError as e:
+        _stop_replaced(e)
     except Exception as e:
         print(f'\n❌ Error saving configuration: {e}')
 

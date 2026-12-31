@@ -34,36 +34,11 @@ class TokenFileError(Exception):
     """A token file that exists but holds no usable token object; names the cause."""
 
 
-def read_token_file(path: Path) -> dict[str, JsonValue]:
-    """Return the file's token object, {} if it is empty or missing from an existing
-    directory. Raises TokenFileError otherwise, so it is not overwritten."""
-    try:
-        with open(path) as f:
-            text = f.read()
-        if not text.strip():
-            return {}
-        tokens: JsonValue = json.loads(text)
-    except FileNotFoundError:
-        # Follow links as the system does: realpath, which a save uses, drops a missing
-        # directory before '..' and so could reach a file that this path does not
-        target = os.fspath(path)
-        while os.path.islink(target):
-            target = os.path.join(os.path.dirname(target), os.readlink(target))
-        if not os.path.isdir(os.path.dirname(target) or '.'):
-            raise TokenFileError(f'{path} goes through a missing directory') from None
-        return {}
-    except json.JSONDecodeError as e:
-        raise TokenFileError(f'JSON decode error in {path}: {e}') from e
-    except UnicodeDecodeError as e:
-        raise TokenFileError(f'{path} is not valid text: {e}') from e
-    except OSError as e:
-        raise TokenFileError(f'IO error reading {path}: {e}') from e
+class TokenFileReplacedError(OSError):
+    """The path no longer leads to the token file that this save started from."""
 
-    if not isinstance(tokens, dict):  # an array or scalar parses too
-        raise TokenFileError(
-            f'{path} must hold a JSON object of regions, found {type(tokens).__name__}'
-        )
-    return tokens
+    def __init__(self, path: str) -> None:
+        super().__init__(f'{path} or its directory was replaced by another program')
 
 
 class TokenFileId(NamedTuple):
@@ -77,6 +52,11 @@ class TokenFileId(NamedTuple):
         """Whether the path now leads elsewhere. A file created in the same directory
         where there was none is not a replacement."""
         return self[:2] != earlier[:2] or earlier.file not in (None, self.file)
+
+    def check_open_file(self, fd: int) -> None:
+        """Raise TokenFileReplacedError unless the descriptor is of this file."""
+        if _device_and_inode(os.fstat(fd)) != self.file:
+            raise TokenFileReplacedError(self.target)
 
 
 def _device_and_inode(status: os.stat_result) -> tuple[int, int]:
@@ -94,21 +74,64 @@ def token_file_id(path: Path) -> TokenFileId:
     return TokenFileId(target, identify(os.path.dirname(target)), identify(target))
 
 
+def read_token_file(
+    path: Path, found: TokenFileId | None = None
+) -> dict[str, JsonValue]:
+    """Return the file's token object, {} if empty or missing from an existing directory.
+    Raises TokenFileError otherwise, TokenFileReplacedError if it is not ``found``."""
+    try:
+        with open(path) as f:
+            if found:
+                found.check_open_file(f.fileno())
+            text = f.read()
+        if not text.strip():
+            return {}
+        tokens: JsonValue = json.loads(text)
+    except TokenFileReplacedError:
+        raise
+    except FileNotFoundError:
+        # Follow links as the system does: realpath, which a save uses, drops a missing
+        # directory before '..' and so could reach a file that this path does not
+        target = os.fspath(path)
+        while os.path.islink(target):
+            target = os.path.join(os.path.dirname(target), os.readlink(target))
+        if not os.path.isdir(os.path.dirname(target) or '.'):
+            raise TokenFileError(f'{path} goes through a missing directory') from None
+        if found and found.file:
+            raise TokenFileReplacedError(found.target) from None
+        return {}
+    except json.JSONDecodeError as e:
+        raise TokenFileError(f'JSON decode error in {path}: {e}') from e
+    except UnicodeDecodeError as e:
+        raise TokenFileError(f'{path} is not valid text: {e}') from e
+    except OSError as e:
+        raise TokenFileError(f'IO error reading {path}: {e}') from e
+
+    if not isinstance(tokens, dict):  # an array or scalar parses too
+        raise TokenFileError(
+            f'{path} must hold a JSON object of regions, found {type(tokens).__name__}'
+        )
+    return tokens
+
+
 @contextmanager
-def token_file_locked(path: Path) -> Generator[TokenFileId]:
-    """Hold the lock on a sidecar ``.lock`` file from reading the tokens to saving them,
-    so a save cannot drop another one's. Without lock support it only warns. Yields
-    the file found, for the save to write that one or create a missing one."""
+def token_file_locked(
+    path: Path, seen: TokenFileId | None = None
+) -> Generator[TokenFileId]:
+    """Hold the sidecar ``.lock`` from the read to the save; only warns if it cannot.
+    Yields the file to use, or raises TokenFileReplacedError if it is not ``seen``."""
+    seen = seen or token_file_id(path)
     with ExitStack() as stack:
         try:
-            fd = os.open(
-                os.path.realpath(path) + '.lock', os.O_RDWR | os.O_CREAT, 0o600
-            )
+            fd = os.open(seen.target + '.lock', os.O_RDWR | os.O_CREAT, 0o600)
             stack.callback(os.close, fd)
             stack.enter_context(file_locked(fd))
         except OSError as e:
             logger.warning('Updating %s without a lock: %s', path, e)
-        yield token_file_id(path)
+        found = token_file_id(path)
+        if found.replaced_since(seen):
+            raise TokenFileReplacedError(os.fspath(path))
+        yield found
 
 
 def _sync(fd: int) -> None:
@@ -133,8 +156,8 @@ def _write_in_place(data: bytes, target: str, found: TokenFileId | None) -> None
     """Write over an existing file, and put the old content back if that fails. Not
     atomic: a crash part way, or a restore that fails too, still loses content."""
     with open(target, 'r+b', buffering=0) as f:
-        if found and _device_and_inode(os.fstat(f.fileno())) != found.file:
-            raise OSError(f'{target} was replaced by another program during the save')
+        if found:
+            found.check_open_file(f.fileno())
         old = f.read()
         try:
             _overwrite(f.fileno(), data)
@@ -313,7 +336,7 @@ class TokenManager:
         value is unusable, which leaves the file unchanged."""
         with token_file_locked(self.token_file) as found:
             try:
-                tokens = read_token_file(self.token_file)
+                tokens = read_token_file(self.token_file, found)
                 workspaces = region_workspaces(tokens, region, self.token_file)
             except TokenFileError as e:
                 return {'status': 'error', 'message': str(e)}
@@ -410,7 +433,7 @@ class TokenManager:
         or the file cannot be read, which leaves the file unchanged."""
         with token_file_locked(self.token_file) as found:
             try:
-                tokens = read_token_file(self.token_file)
+                tokens = read_token_file(self.token_file, found)
             except TokenFileError as e:
                 return {'status': 'error', 'message': str(e)}
 

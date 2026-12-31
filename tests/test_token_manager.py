@@ -16,7 +16,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from utils import setup_wizard, token_manager
+from utils import logger, setup_wizard, token_manager
 from utils.setup_wizard import save_config
 from utils.token_manager import TokenManager, token_file_id
 from utils.types import JsonValue
@@ -265,8 +265,8 @@ class TestSaving:
         manager = TokenManager(config_file=str(path))
         read = token_manager.read_token_file
 
-        def read_then_replace(name):
-            tokens = read(name)
+        def read_then_replace(name, found):
+            tokens = read(name, found)
             other = tmp_path / 'other'
             other.mkdir()
             (other / path.name).write_text(self.BEFORE)
@@ -286,11 +286,87 @@ class TestSaving:
         assert path.read_text() == self.BEFORE
         assert manager.get_token('ap1', 'production') == 'old'
 
+    @pytest.fixture
+    def link(self, path, tmp_path):
+        """A link to path, and a second file with the same entry for ap1/production."""
+        (tmp_path / 'other.json').write_text('{"ap1": {"production": "old", "o": "o"}}')
+        link = tmp_path / 'link.json'
+        link.symlink_to(path)
+        return link
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX symlinks')
+    @pytest.mark.parametrize('command', ['set_token', 'remove_token', 'setup', 'add'])
+    @pytest.mark.parametrize('when', ['lock', 'read'])
+    def test_a_link_changed_during_a_save_changes_no_file(
+        self, link, path, tmp_path, monkeypatch, capsys, command, when
+    ):
+        """The two entries match, so only the file itself shows the difference."""
+        other = tmp_path / 'other.json'
+        files = {file: file.read_bytes() for file in (path, other)}
+        manager = TokenManager(config_file=str(link))
+        armed: list[bool] = []
+        read = token_manager.read_token_file
+
+        def change_the_link():
+            link.unlink()
+            link.symlink_to(other)
+
+        def lock(fd):
+            if when == 'lock':
+                change_the_link()
+            armed.append(True)
+            return logger.file_locked(fd)
+
+        def read_changed(name, found=None):
+            if armed and when == 'read':
+                change_the_link()
+            return read(name, found)
+
+        monkeypatch.setattr(token_manager, 'file_locked', lock)
+        monkeypatch.setattr(token_manager, 'read_token_file', read_changed)
+        monkeypatch.setattr(setup_wizard, 'read_token_file', read_changed)
+        monkeypatch.setattr(setup_wizard, 'get_global_config_path', lambda: link)
+        monkeypatch.setattr(setup_wizard, 'getpass', lambda prompt: 'new')
+        answers = iter([*(['1'] if command == 'add' else []), 'ap1', 'production', 'y'])
+        monkeypatch.setattr('builtins.input', lambda prompt: next(answers))
+
+        if command in ('setup', 'add'):
+            run = {'setup': 'run_setup_wizard', 'add': 'add_workspace'}[command]
+            with pytest.raises(SystemExit) as exited:
+                getattr(setup_wizard, run)()
+            assert exited.value.code == 1
+            assert 'was replaced by another program' in capsys.readouterr().out
+        else:
+            args = ('new',) if command == 'set_token' else ()
+            with pytest.raises(OSError, match='was replaced by another program'):
+                getattr(manager, command)('ap1', 'production', *args)
+
+        assert armed
+        assert {file: file.read_bytes() for file in files} == files
+
+    def test_a_file_deleted_before_the_locked_read_is_not_created_again(
+        self, path, monkeypatch
+    ):
+        manager = TokenManager(config_file=str(path))
+        read = token_manager.read_token_file
+
+        def delete_then_read(name, found):
+            path.unlink()
+            return read(name, found)
+
+        monkeypatch.setattr(token_manager, 'read_token_file', delete_then_read)
+
+        with pytest.raises(OSError, match='was replaced by another program'):
+            manager.set_token('ap1', 'production', 'new')
+
+        assert not path.exists()
+        assert manager.get_token('ap1', 'staging') == 's'
+
     def test_a_file_created_after_the_last_read_is_kept(self, tmp_path, monkeypatch):
         path = tmp_path / 'token.json'
         manager = TokenManager(config_file=str(path))
 
-        def read_then_create(name):
+        def read_then_create(name, found):
             path.write_text(self.BEFORE)
             return {}
 
@@ -496,6 +572,7 @@ class TestConcurrentSaves:
 class TestConfigFileVariable:
     def test_a_blank_value_falls_back_to_the_global_file(self, tmp_path, monkeypatch):
         monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+        monkeypatch.chdir(tmp_path)
         monkeypatch.setenv('ALPACON_MCP_CONFIG_FILE', '  ')
 
         assert TokenManager().token_file == tmp_path / '.alpacon-mcp' / 'token.json'

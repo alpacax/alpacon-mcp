@@ -451,7 +451,7 @@ def test_a_directory_replaced_during_the_prompts_gets_no_token(
         _run(command, answers, getpass=replace_then_answer)
 
     assert exited.value.code == 1
-    assert 'was replaced while you were answering' in capsys.readouterr().out
+    assert 'was replaced by another program' in capsys.readouterr().out
     for path in (home_token_file, moved / 'token.json'):
         assert (path.read_text() if path.exists() else None) == content
 
