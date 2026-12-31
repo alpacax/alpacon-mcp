@@ -141,7 +141,6 @@ def test_connection(host: str, token: str) -> bool:
 
 
 def print_mcp_config(env: dict[str, JsonValue] | None = None) -> None:
-    """Print the client configuration, with the variables the client has to set."""
     server: dict[str, JsonValue] = {'command': 'uvx', 'args': ['alpacon-mcp']}
     if env:
         server['env'] = env
@@ -213,7 +212,6 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
     print('\n✅ Configuration saved!')
     print(f'   📁 Location: {config_path}')
 
-    # Test connection
     print('\n🔍 Testing connection...')
     if test_connection(host, token):
         print('✅ Connection test successful!')
@@ -320,7 +318,6 @@ def add_workspace() -> None:
     print(f"\n✅ Workspace '{workspace}' added!")
     print(f'   📁 Location: {config_path}')
 
-    # Test connection
     print('\n🔍 Testing connection...')
     if test_connection(host, token):
         print('✅ Connection test successful!')
