@@ -208,6 +208,7 @@ _RUNS_INPUT_RE = re.compile(
     rf'|\b{_SCRIPT_INTERPRETERS}\b|/dev/|/proc/|`',
     re.ASCII,
 )
+_DEV_NULL_RE = re.compile(r'2>\s*/dev/null')
 _PIPE_LINE_BREAK_RE = re.compile(r'\|[ \t]*\n\s*')
 #: A quoted string or an escape, which stays as it is, or a line break between two
 #: steps.
@@ -330,8 +331,10 @@ def _data_stage_end(command: str, at: int) -> int:
         found = match.groupdict('')
         arguments = _PIPELINE_ARGS_RE.match(command, match.end())
         end = arguments.end() if arguments else match.end()
-        # The arguments may hold another -e program.
-        program = found['program'] and command[match.start('program') : end]
+        # The arguments may hold another -e program. Dropping errors runs nothing.
+        program = found['program'] and _DEV_NULL_RE.sub(
+            '', command[match.start('program') : end]
+        )
         if (
             _RUNS_INPUT_RE.search(program)
             or found['script'].lstrip('\'"').startswith(('/dev/', '/proc/'))
