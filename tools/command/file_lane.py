@@ -150,7 +150,9 @@ _TEXT_FILTER_RE = re.compile(
 )
 _PIPELINE_ARGS_RE = re.compile(rf'(?:[\'"\s]{_PIPELINE_ARGS})?', re.ASCII)
 _PIPELINE_END_RE = re.compile(
-    r'(?:>{1,2}\s*(?P<file>[^\s|;&<>()`]+))?[\'"\s]*\Z', re.ASCII
+    r'(?:>{1,2}\s*(?P<file>[^\s|;&<>()`]+)(?:\s+2>&1|\s+2>\s*/dev/null)?)?'
+    r'[\'"\s]*\Z',
+    re.ASCII,
 )
 _SCRIPT_FILE_RE = re.compile(rf'{_SCRIPT_SUFFIXES}\b')
 
@@ -171,8 +173,8 @@ def _data_stage(
 ) -> re.Pattern[str]:
     """Match an interpreter whose arguments show that its stdin is input.
 
-    They are options without a value, then a quoted program, a Python module or
-    a script file.
+    They are options without a value, then a quoted program, `-m json.tool`
+    or a script file.
     """
     word = r'[^\s\'"`$|;&<>()\\]'
     source = (
@@ -180,7 +182,7 @@ def _data_stage(
         rf'|(?P<script>[\'"]?/{word}+|[\w.]{word}*{_SCRIPT_SUFFIXES})'
     )
     if interpreter.startswith('python'):
-        source = rf'-m\s*(?P<module>\w[\w.]*)|{source}'
+        source = rf'-m\s*json\.tool|{source}'
     return re.compile(
         rf'\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?{interpreter}'
         rf'(?:\s+-[{flags}]+)*\s+(?:{source})',
@@ -320,7 +322,6 @@ def _data_stage_end(command: str, at: int) -> int:
         if (
             _RUNS_INPUT_RE.search(found['program'])
             or found['script'].lstrip('\'"').startswith(('/dev/', '/proc/'))
-            or found.get('module', '') not in ('', 'json.tool')
             or command[match.end() : match.end() + 1] not in '\'" \t\n|>'
         ):
             return -1

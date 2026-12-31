@@ -906,6 +906,9 @@ class TestFinishedScriptPointsAtExecuteFile:
             'base64 -d a | python3 load.py 2>&1',
             'base64 -d data > /tmp/x.sh && bash -n /tmp/x.sh',
             'base64 -d data | bash -o noexec',
+            'base64 -d a | python3 load.py > /tmp/out.log 2>&1',
+            'base64 -d a | python3 load.py >/dev/null 2>&1',
+            'base64 -d a | python3 -m json.tool > out.json 2>/dev/null',
             'sudo bash /srv/x.sh',
             'cd /srv && bash /srv/x.sh',
             "bash /srv/x.sh 'a b'",
@@ -979,6 +982,9 @@ class TestFinishedScriptPointsAtExecuteFile:
             'base64 -d data | python3 -m trace --trace /dev/stdin',
             'bash -o noexec x.sh && base64 -d data | bash',
             "echo 'bash -n'; base64 -d data | bash",
+            'base64 -d a | python3 -m json.tool > /tmp/x.sh 2>&1',
+            'base64 -d a | python3 -m json.tool > run 2>&1 && bash run',
+            'base64 -d a | python3 -m json.toolx',
         ],
     )
     def test_a_command_that_carries_a_script_gets_the_hint(self, command):
