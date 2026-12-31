@@ -85,7 +85,7 @@ _DISK_IO_DEVICE_DESCRIPTION = (
 )
 _MAX_SUMMARY_HOURS = 12  # the server clamps a realtime `start` older than this
 _SUMMARY_HOURS_DESCRIPTION = (
-    f'Hours back to read, {_MAX_SUMMARY_HOURS} by default and capped at '
+    f'Hours back to read, at least 1, {_MAX_SUMMARY_HOURS} by default and capped at '
     f'{_MAX_SUMMARY_HOURS}, the window the realtime endpoints keep.'
 )
 
@@ -1109,7 +1109,7 @@ async def get_server_metrics_summary(
     Args:
         server_id: Server ID to get metrics for
         workspace: Workspace name. Required parameter
-        hours: Hours back to read (default and max: 12, all the realtime endpoints keep)
+        hours: Hours back to read (min: 1; default and max: 12, all the realtime endpoints keep)
         region: Region (ap1, us1). Auto-detected if not provided
 
     Returns:
