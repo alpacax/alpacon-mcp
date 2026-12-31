@@ -469,6 +469,11 @@ _ERROR_CODE_HINT: dict[str, str] = {
     **ENABLED_EXTENSIONS_REFUSAL_HINTS,
     'workspace_extension_plan_required': WORKSPACE_EXTENSION_PLAN_REQUIRED_HINT,
     'workspace_extension_not_enabled': WORKSPACE_EXTENSION_NOT_ENABLED_HINT,
+    'work_session_execution_plan_carried_steps_mismatch': (
+        'Start execution_plan with {"carried": <order>} for exactly the orders in '
+        'details.carried_steps, in that order, or with no carried item when it is '
+        'empty. Then list the new steps and preview again.'
+    ),
     'work_session_execution_plan_not_running': (
         "Nothing was stopped: that revision is not the session's running plan. It "
         'waits for approval, was rejected or replaced, or there is no plan. Check '

@@ -6,7 +6,7 @@ from http import HTTPStatus
 from typing import Annotated, NotRequired, TypedDict
 
 from mcp.types import ToolAnnotations
-from pydantic import Field, StrictBool
+from pydantic import ConfigDict, Field, StrictBool, with_config
 
 from utils import approval_wait
 from utils import work_session_sudo as sudo
@@ -173,7 +173,15 @@ _EXECUTION_PLAN_DESCRIPTION = (
     "The plan to preview, in the order its steps run: a step's place in the list "
     'is its order, counted from 0, which evidence_steps name. Each step runs on '
     'one server as one account, either as an exact command line (line) or as a '
-    'file run (file), never both.'
+    'file run (file), never both. When the session already had an approved plan, '
+    'stopped or not, the list starts with {"carried": <order>}, and no other key, '
+    'for each step of the last approved plan that completed or is still running, '
+    'in order. Those steps are not run again. The new steps follow, at least one; '
+    'a step that failed or never ran goes there in full if it is still needed. '
+    'Carried steps count in the order too, so evidence_steps may name them and the '
+    'first new step after two carried ones is 2. Any other start is refused with '
+    'work_session_execution_plan_carried_steps_mismatch, and '
+    'details.carried_steps lists the orders to carry.'
 )
 
 _PLAN_REVISION_DESCRIPTION = (
@@ -285,6 +293,34 @@ class ExecutionPlanStepInput(TypedDict):
             ),
         ]
     ]
+
+
+# Without extra='allow' another key would be dropped here, and the server could not
+# refuse it.
+@with_config(ConfigDict(extra='allow'))
+class ExecutionPlanCarriedStepInput(TypedDict):
+    """A step taken over from the last approved plan, sent as given."""
+
+    # Strict, or true would go out as order 1.
+    carried: Annotated[
+        int,
+        Field(
+            strict=True,
+            description=(
+                "The step's order in the session's last approved plan, counted from "
+                '0. The server copies the rest of the step.'
+            ),
+        ),
+    ]
+
+
+#: Tried in this order, so a full step that also names ``carried`` keeps the key and
+#: the server refuses it. The other way round the key is dropped and the step goes out
+#: as a new one.
+type ExecutionPlanItemInput = Annotated[
+    ExecutionPlanCarriedStepInput | ExecutionPlanStepInput,
+    Field(union_mode='left_to_right'),
+]
 
 
 class SudoPolicyInput(TypedDict):
@@ -881,7 +917,7 @@ async def work_session_update(
         'submitting: a submission with any gap left is refused with '
         'work_session_execution_plan_sudo_not_covered, and a gap whose pattern is '
         'null needs its step rewritten. A plan or change the evaluation refuses is '
-        'refused here with the error_code the submission would get; a 400 '
+        'refused here with the error_code the submission would get; a 400 or 409 '
         "refusal also carries the server's whole body in details, such as the "
         'refused steps, reason_class and next_step. A preview does not check who may '
         'approve the change, so a submission can still be refused when nobody else '
@@ -903,7 +939,7 @@ async def work_session_preview_update(
     session_id: SessionId,
     workspace: str,
     execution_plan: Annotated[
-        list[ExecutionPlanStepInput], Field(description=_EXECUTION_PLAN_DESCRIPTION)
+        list[ExecutionPlanItemInput], Field(description=_EXECUTION_PLAN_DESCRIPTION)
     ],
     title: Annotated[str | None, Field(description=_TITLE_DESCRIPTION)] = None,
     description: Annotated[str | None, Field(description=_SESSION_DESCRIPTION)] = None,
@@ -948,9 +984,9 @@ async def work_session_preview_update(
         region=region,
         workspace=workspace,
     ):
-        # The shared reader keeps a 400's code alone, but a plan refusal's body
-        # names the refused steps and why, so it rides along whole.
-        if (body := _bad_request_body(result)) is not None:
+        # The shared reader keeps the code alone, but a plan refusal's body names
+        # the refused steps and why, or the steps to carry, so it rides along whole.
+        if (body := _plan_refusal_body(result)) is not None:
             err['details'] = body
         if err.get('outcome_unknown') is True:
             err['next_action'] = _PREVIEW_UNANSWERED_NEXT_ACTION
@@ -961,11 +997,11 @@ async def work_session_preview_update(
     )
 
 
-def _bad_request_body(result: JsonValue) -> dict[str, JsonValue] | None:
-    """The JSON object a 400 answered with, or None for anything else."""
-    if (
-        not isinstance(result, dict)
-        or result.get('status_code') != HTTPStatus.BAD_REQUEST
+def _plan_refusal_body(result: JsonValue) -> dict[str, JsonValue] | None:
+    """The JSON object a 400 or 409 answered with, or None for anything else."""
+    if not isinstance(result, dict) or result.get('status_code') not in (
+        HTTPStatus.BAD_REQUEST,
+        HTTPStatus.CONFLICT,
     ):
         return None
     raw = result.get('response')
