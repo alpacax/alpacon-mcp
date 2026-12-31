@@ -16,6 +16,7 @@ logs
 .mypy_cache
 .ruff_cache
 config/token.json
+config/token.json.lock
 .env
 .mcp.json
 plugins

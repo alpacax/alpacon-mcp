@@ -928,10 +928,40 @@ class RefusalRendering(NamedTuple):
     typed_message: str | None = None
     command_acl_delete: bool = False
     command_acl_save: bool = False
+    work_session_write: bool = False
 
 
 DEFAULT_REFUSAL_RENDERING = RefusalRendering()
 LEGACY_REFUSAL_RENDERING = RefusalRendering(read_outcome=False)
+
+
+def _change_info_hint(code: str | None, fields: JsonValue) -> str | None:
+    if code == 'work_session_recovery_required':
+        return (
+            'A change needs a recovery plan with visible text. Set recovery to what '
+            'you will do if it goes wrong: undo it, or restore the service another way. '
+            'No approver was asked about this change.'
+        )
+    if code == 'work_session_change_info_locked':
+        return (
+            "The approved session's change information can't be edited. "
+            'Open a new session for different work.'
+        )
+    if not isinstance(fields, dict):
+        return None
+
+    # Field messages can echo input. Give guidance only for known paths.
+    hints = []
+    if fields.get('change_info.kind'):
+        hints.append('Set kind to read, change or emergency_change.')
+    if fields.get('change_info.recovery'):
+        hints.append('Keep recovery to 500 characters or fewer.')
+    if fields.get('change_info.reference'):
+        hints.append(
+            'Keep reference on one line of at most 128 characters. '
+            'Remove control characters, bidirectional formatting and invisible characters.'
+        )
+    return ' '.join(hints) or None
 
 
 def _command_rule_errors(fields: JsonValue) -> dict[str, list[dict[str, str]]]:
@@ -1125,6 +1155,12 @@ def unwrap_http_result(
             hint = _ERROR_CODE_HINT.get(code)
             if code == 'command_acl_moved' and serves_ledger_tools():
                 hint = COMMAND_ACL_MOVED_STDIO_HINT
+    if (
+        hint is None
+        and rendering.work_session_write
+        and status_code == HTTPStatus.BAD_REQUEST
+    ):
+        hint = _change_info_hint(code, body.get('field_errors') if body else None)
     if hint is None and not server_reason and not has_call:
         hint = refusal_hint(refusal.get('gate'), refusal.get('missing'))
     message = _with_refusal_hint(message, hint)
@@ -1154,8 +1190,23 @@ _OUTCOME_STATUS_CODES = (
     HTTPStatus.PAYMENT_REQUIRED,
     HTTPStatus.FORBIDDEN,
     HTTPStatus.METHOD_NOT_ALLOWED,
+    HTTPStatus.CONFLICT,
     HTTPStatus.TOO_MANY_REQUESTS,
 )
+
+
+def _outcome_identifier(body: Mapping[str, JsonValue], name: str) -> str | None:
+    value = body.get(name)
+    if isinstance(value, str) and _OUTCOME_IDENTIFIER.fullmatch(value):
+        return value
+    return None
+
+
+def _carries_outcome(body: Mapping[str, JsonValue], status_code: object) -> bool:
+    # Other conflicts are plain errors; only a 409 with a reason class is typed.
+    if status_code == HTTPStatus.CONFLICT:
+        return _outcome_identifier(body, 'reason_class') is not None
+    return status_code in _OUTCOME_STATUS_CODES
 
 
 def _refusal_outcome(
@@ -1168,14 +1219,14 @@ def _refusal_outcome(
         body is None
         or not code
         or body.get('code') != code
-        or status_code not in _OUTCOME_STATUS_CODES
+        or not _carries_outcome(body, status_code)
     ):
         return {}
 
     outcome: dict[str, JsonValue] = {}
-    reason_class = body.get('reason_class')
-    if isinstance(reason_class, str) and _OUTCOME_IDENTIFIER.fullmatch(reason_class):
-        outcome['reason_class'] = reason_class
+    for name in ('reason_class', 'decision'):
+        if (value := _outcome_identifier(body, name)) is not None:
+            outcome[name] = value
 
     step = body.get('next_step')
     if not isinstance(step, dict):
@@ -1234,10 +1285,12 @@ def has_refusal_outcome_fields(result: Mapping[str, object]) -> bool:
     """Whether a refusal says what happens next; a block does by its code alone."""
     if _is_agent_block(result.get('status_code'), http_error_code(result)):
         return True
-    if result.get('status_code') not in _OUTCOME_STATUS_CODES:
-        return False
     body = _parse_error_body(result)
-    return body is not None and not _OUTCOME_FIELD_NAMES.isdisjoint(body)
+    return (
+        body is not None
+        and _carries_outcome(body, result.get('status_code'))
+        and not _OUTCOME_FIELD_NAMES.isdisjoint(body)
+    )
 
 
 def legacy_command_poll_details(result: dict[str, JsonValue]) -> dict[str, JsonValue]:
