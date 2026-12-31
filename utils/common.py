@@ -474,6 +474,10 @@ _ERROR_CODE_HINT: dict[str, str] = {
         'details.carried_steps, in that order, or with no carried item when it is '
         'empty. Then list the new steps and preview again.'
     ),
+    'work_session_execution_plan_rerun_running': (
+        'The steps in details.steps are still running, so they cannot be proposed '
+        'to run again yet. Preview again once they end, or leave rerun out of them.'
+    ),
     'work_session_execution_plan_not_running': (
         "Nothing was stopped: that revision is not the session's running plan. It "
         'waits for approval, was rejected or replaced, or there is no plan. Check '

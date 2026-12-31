@@ -6,7 +6,7 @@ from http import HTTPStatus
 from typing import Annotated, NotRequired, TypedDict
 
 from mcp.types import ToolAnnotations
-from pydantic import ConfigDict, Field, StrictBool, with_config
+from pydantic import ConfigDict, Field, SkipValidation, StrictBool, with_config
 
 from utils import approval_wait
 from utils import work_session_sudo as sudo
@@ -174,14 +174,21 @@ _EXECUTION_PLAN_DESCRIPTION = (
     'is its order, counted from 0, which evidence_steps name. Each step runs on '
     'one server as one account, either as an exact command line (line) or as a '
     'file run (file), never both. When the session already had an approved plan, '
-    'stopped or not, the list starts with {"carried": <order>}, and no other key, '
+    'stopped or not, the list starts with {"carried": <order>} '
     'for each step of the last approved plan that completed or is still running, '
     'in order. Those steps are not run again. The new steps follow, at least one; '
     'a step that failed or never ran goes there in full if it is still needed. '
     'Carried steps count in the order too, so evidence_steps may name them and the '
     'first new step after two carried ones is 2. Any other start is refused with '
     'work_session_execution_plan_carried_steps_mismatch, and '
-    'details.carried_steps lists the orders to carry.'
+    'details.carried_steps lists the orders to carry. To propose running a '
+    'completed step again in its own place, add "rerun": true to its carried '
+    'item, the only other key one takes; false is refused, so leave the key out '
+    'otherwise. Every approver who votes has to select the step, or it stays '
+    'done. A plan of carried items alone is refused, reruns included. A step that '
+    'still runs is refused with work_session_execution_plan_rerun_running, and '
+    'details.steps lists the orders; send the plan again once those steps end. '
+    'rerun requires an Alpacon server release that accepts it.'
 )
 
 _PLAN_REVISION_DESCRIPTION = (
@@ -311,6 +318,20 @@ class ExecutionPlanCarriedStepInput(TypedDict):
                 '0. The server copies the rest of the step.'
             ),
         ),
+    ]
+    # Not validated, so a value the server refuses reaches it as written: "true"
+    # would go out as true, and a refusal here would let a full step that also names
+    # carried match the other item and go out as a new one.
+    rerun: NotRequired[
+        Annotated[
+            SkipValidation[bool],
+            Field(
+                description=(
+                    'true proposes to run this completed step again in its own '
+                    'place. Omit it otherwise; false is refused.'
+                )
+            ),
+        ]
     ]
 
 
