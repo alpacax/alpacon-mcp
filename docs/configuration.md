@@ -446,6 +446,9 @@ export ALPACON_MCP_LOG_LEVEL=ERROR
 ### Token security
 
 #### File permissions
+
+`alpacon-mcp setup` and `add` create a new `token.json` readable by its owner only (mode 600) on macOS and Linux. They keep the mode of an existing file, so run these commands for a file you wrote by hand or created with an earlier version:
+
 ```bash
 # Secure token files
 chmod 600 config/token.json

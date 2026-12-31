@@ -90,7 +90,7 @@ python -c "import mcp; print(mcp.__version__)"
 ls -la ~/.alpacon-mcp/token.json
 ls -la config/token.json
 
-# Check file permissions
+# Restrict a file you wrote by hand (setup and add create new ones this way)
 chmod 600 config/token.json
 
 # Validate JSON format
@@ -480,7 +480,7 @@ which python3
 
 **Permission issues:**
 ```bash
-# Fix permissions on config directory
+# Fix permissions on the config directory and an existing token file
 chmod 700 ~/.alpacon-mcp/
 chmod 600 ~/.alpacon-mcp/token.json
 ```
