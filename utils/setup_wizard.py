@@ -11,6 +11,7 @@ from urllib.parse import urljoin
 from .error_handler import SERVED_REGIONS, validate_region_format
 from .http_client import AlpaconHTTPClient, derived_base_url
 from .token_manager import (
+    LockedTokenFile,
     TokenFileError,
     TokenManager,
     base_url_override,
@@ -18,7 +19,6 @@ from .token_manager import (
     read_token_file,
     store_token,
     url_variable,
-    write_token_file,
 )
 from .types import JsonValue
 
@@ -56,17 +56,8 @@ def load_existing_config(config_path: Path) -> dict[str, JsonValue] | None:
         return None
 
 
-def save_config(config: dict[str, JsonValue], config_path: Path) -> None:
-    write_token_file(config, config_path)
-
-
-def _unchanged(config: dict[str, JsonValue], config_path: Path) -> bool:
-    """False, after printing why, when the file no longer holds what was loaded."""
-    if load_existing_config(config_path) == config:
-        return True
-    print(f'❌ Error: {config_path} changed while you were answering.')
-    print('   Nothing was saved. Run the command again.')
-    return False
+def save_config(config: dict[str, JsonValue], locked: LockedTokenFile) -> None:
+    locked.write(config)
 
 
 def _save_token(
@@ -79,11 +70,13 @@ def _save_token(
     """Add the token to the loaded configuration and save it. False, after printing
     why, when the file changed since it was loaded or cannot be written."""
     try:
-        with lock_token_file(config_path) as locked_path:
-            if not _unchanged(config, locked_path):
+        with lock_token_file(config_path) as locked:
+            if locked.read() != config:
+                print(f'❌ Error: {config_path} changed while you were answering.')
+                print('   Nothing was saved. Run the command again.')
                 return False
             store_token(config, region, workspace, token)
-            save_config(config, locked_path)
+            save_config(config, locked)
     except Exception as e:
         print(f'\n❌ Error saving configuration: {e}')
         return False

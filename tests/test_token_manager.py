@@ -6,10 +6,12 @@ import errno
 import json
 import logging
 import os
+import re
 import stat
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from pkgutil import resolve_name
 
 import pytest
 
@@ -17,7 +19,6 @@ from utils.token_manager import (
     TokenFileError,
     TokenManager,
     lock_token_file,
-    write_token_file,
 )
 
 
@@ -223,16 +224,19 @@ class TestTokenFileOnDisk:
         path = tmp_path / 'token.json'
         path.write_text('{"ap1": {"kept": "tok"}}')
 
-        def _disk_full(*_args):
+        def _disk_full(*_args, **_kwargs):
             raise OSError('No space left on device')
 
         monkeypatch.setattr('utils.token_manager.os.replace', _disk_full)
 
         with pytest.raises(OSError, match='No space left'):
-            write_token_file({'ap1': {'new': 't'}}, path)
+            TokenManager(config_file=str(path)).set_token('ap1', 'new', 't')
 
         assert path.read_text() == '{"ap1": {"kept": "tok"}}'
-        assert list(tmp_path.iterdir()) == [path]
+        assert {entry.name for entry in tmp_path.iterdir()} == {
+            'token.json',
+            'token.json.lock',
+        }
 
     @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX file modes and symlinks')
     def test_saving_keeps_the_mode_and_a_symlink(self, tmp_path):
@@ -333,20 +337,229 @@ class TestTokenFileOnDisk:
         assert json.loads(path.read_text()) == {'ap1': {'production': 't'}}
 
     @pytest.mark.skipif(sys.platform == 'win32', reason='symlinks')
-    def test_a_target_swapped_for_a_link_under_the_lock_leaves_the_other_file(
-        self, tmp_path
-    ):
+    def test_a_target_swapped_for_a_link_under_the_lock_stops_the_save(self, tmp_path):
         path, other = tmp_path / 'token.json', tmp_path / 'other.json'
         path.write_text('{}')
+        path.chmod(0o600)
         other.write_text('{"ap1": {"two": "t"}}')
+        other.chmod(0o644)
 
-        with lock_token_file(path) as target:
-            path.unlink()
+        with lock_token_file(path) as locked:
+            original = path.rename(tmp_path / 'original.json')
             path.symlink_to(other)
-            write_token_file({'ap1': {'new': 't'}}, target)
+            with pytest.raises(OSError, match='changed by another program'):
+                locked.write({'ap1': {'new': 't'}})
 
+        assert path.is_symlink()
         assert json.loads(other.read_text()) == {'ap1': {'two': 't'}}
-        assert json.loads(path.read_text()) == {'ap1': {'new': 't'}}
+        assert original.read_text() == '{}'
+        assert stat.S_IMODE(original.stat().st_mode) == 0o600
+        assert {entry.name for entry in tmp_path.iterdir()} == {
+            'original.json',
+            'other.json',
+            'token.json',
+            'token.json.lock',
+        }
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='symlinks')
+    @pytest.mark.parametrize('as_link', [True, False])
+    @pytest.mark.parametrize('exists', [True, False])
+    def test_a_directory_swapped_under_the_lock_leaves_both_files(
+        self, tmp_path, as_link, exists
+    ):
+        directory, other = tmp_path / 'config', tmp_path / 'other'
+        directory.mkdir()
+        other.mkdir()
+        if exists:
+            (directory / 'token.json').write_text('{"ap1": {"one": "t"}}')
+            (other / 'token.json').write_text('{"ap1": {"two": "t"}}')
+
+        with lock_token_file(directory / 'token.json') as locked:
+            moved = directory.rename(tmp_path / 'moved')
+            if as_link:
+                directory.symlink_to(other)
+            else:
+                other.rename(directory)
+            with pytest.raises(OSError, match='changed by another program'):
+                locked.write({'ap1': {'new': 't'}})
+
+        assert {entry.name for entry in directory.iterdir()} <= {'token.json'}
+        if exists:
+            assert (moved / 'token.json').read_text() == '{"ap1": {"one": "t"}}'
+            assert (directory / 'token.json').read_text() == '{"ap1": {"two": "t"}}'
+        else:
+            assert not (moved / 'token.json').exists()
+            assert not (directory / 'token.json').exists()
+
+    @pytest.mark.skipif(
+        os.open not in os.supports_dir_fd, reason='needs directory descriptors'
+    )
+    @pytest.mark.parametrize('step', ['read_token_file', 'os.chmod', 'os.replace'])
+    def test_a_directory_swapped_during_a_save_leaves_the_other_one(
+        self, tmp_path, monkeypatch, step
+    ):
+        directory, other = tmp_path / 'config', tmp_path / 'other'
+        moved = tmp_path / 'moved'
+        for each, workspace in ((directory, 'one'), (other, 'two')):
+            each.mkdir()
+            (each / 'token.json').write_text(f'{{"ap1": {{"{workspace}": "t"}}}}')
+        tm = TokenManager(config_file=str(directory / 'token.json'))
+        real = resolve_name(f'utils.token_manager.{step}')
+
+        def _swap_first(*args, **kwargs):
+            directory.rename(moved)
+            other.rename(directory)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(f'utils.token_manager.{step}', _swap_first)
+
+        if step == 'os.replace':  # past the last check: saved where the lock is held
+            tm.set_token('ap1', 'new', 't')
+        else:
+            with pytest.raises(OSError, match='changed by another program'):
+                tm.set_token('ap1', 'new', 't')
+
+        saved = json.loads((moved / 'token.json').read_text())
+        assert saved == {
+            'ap1': {'one': 't', 'new': 't'} if step == 'os.replace' else {'one': 't'}
+        }
+        assert [entry.name for entry in directory.iterdir()] == ['token.json']
+        assert json.loads((directory / 'token.json').read_text()) == {
+            'ap1': {'two': 't'}
+        }
+        assert {entry.name for entry in moved.iterdir()} == {
+            'token.json',
+            'token.json.lock',
+        }
+
+    @pytest.mark.parametrize('change', ['set', 'remove'])
+    def test_a_file_missing_only_while_it_is_read_keeps_its_tokens(
+        self, token_file, tmp_path, monkeypatch, change
+    ):
+        tm = token_file({'ap1': {'kept': 'old'}})
+        path, away = tmp_path / 'token.json', tmp_path / 'away.json'
+        real = resolve_name('utils.token_manager.read_token_file')
+
+        def _read_while_away(*args):
+            path.rename(away)
+            try:
+                return real(*args)
+            finally:
+                away.rename(path)
+
+        monkeypatch.setattr('utils.token_manager.read_token_file', _read_while_away)
+
+        with pytest.raises(OSError, match='changed by another program'):
+            if change == 'set':
+                tm.set_token('ap1', 'new', 't')
+            else:
+                tm.remove_token('ap1', 'kept')
+
+        assert json.loads(path.read_text()) == {'ap1': {'kept': 'old'}}
+        assert tm.get_token('ap1', 'kept') == 'old'
+
+    @pytest.mark.skipif(
+        os.open not in os.supports_dir_fd, reason='needs directory descriptors'
+    )
+    def test_a_file_that_cannot_be_checked_is_closed(self, tmp_path, monkeypatch):
+        path = tmp_path / 'token.json'
+        path.write_text('{}')
+        opened = []
+
+        def _fail(descriptor):
+            opened.append(descriptor)
+            raise OSError(errno.EIO, 'Input/output error')
+
+        with lock_token_file(path) as locked:
+            with monkeypatch.context() as patched:
+                patched.setattr('utils.token_manager.os.fstat', _fail)
+                with pytest.raises(OSError, match='Input/output error'):
+                    locked.read()
+            with pytest.raises(OSError, match='Bad file descriptor'):
+                os.fstat(opened[0])
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX file modes')
+    @pytest.mark.skipif(
+        hasattr(os, 'geteuid') and os.geteuid() == 0, reason='root ignores modes'
+    )
+    def test_a_directory_that_cannot_be_listed_still_saves(self, tmp_path):
+        directory = tmp_path / 'config'
+        directory.mkdir()
+        path = directory / 'token.json'
+        path.write_text('{"ap1": {"kept": "tok"}}')
+        directory.chmod(0o300)
+
+        try:
+            TokenManager(config_file=str(path)).set_token('ap1', 'new', 't')
+        finally:
+            directory.chmod(0o700)
+
+        assert json.loads(path.read_text()) == {'ap1': {'kept': 'tok', 'new': 't'}}
+
+    @pytest.mark.parametrize('change', ['set', 'remove'])
+    def test_a_failed_save_keeps_the_tokens_in_memory(
+        self, token_file, monkeypatch, change
+    ):
+        tm = token_file({'ap1': {'production': 'old'}})
+
+        def _fail(*_args, **_kwargs):
+            raise OSError('No space left on device')
+
+        monkeypatch.setattr('utils.token_manager.os.replace', _fail)
+
+        with pytest.raises(OSError, match='No space left'):
+            if change == 'set':
+                tm.set_token('ap1', 'production', 'new')
+            else:
+                tm.remove_token('ap1', 'production')
+
+        assert tm.get_token('ap1', 'production') == 'old'
+
+    def test_a_failed_cleanup_does_not_hide_why_the_save_failed(
+        self, token_file, monkeypatch
+    ):
+        tm = token_file({})
+
+        def _fail(message):
+            def _raise(*_args, **_kwargs):
+                raise OSError(message)
+
+            return _raise
+
+        monkeypatch.setattr('utils.token_manager.os.replace', _fail('No space left'))
+        monkeypatch.setattr('utils.token_manager.os.unlink', _fail('cleanup'))
+
+        with pytest.raises(OSError, match='No space left'):
+            tm.set_token('ap1', 'production', 't')
+
+    @pytest.mark.parametrize('content', [None, '{}', '{"ap1": {"before": "t"}}'])
+    def test_an_edit_by_another_program_under_the_lock_is_kept(self, tmp_path, content):
+        path = tmp_path / 'token.json'
+        edited = '{"ap1": {"edited": "t"}}'  # as long as the last content above
+        if content is not None:
+            path.write_text(content)
+            os.utime(path, (1, 1))
+
+        with lock_token_file(path) as locked:
+            path.write_text(edited)
+            with pytest.raises(OSError, match='changed by another program'):
+                locked.write({'ap1': {'new': 't'}})
+
+        assert path.read_text() == edited
+
+    @pytest.mark.skipif(
+        hasattr(os, 'geteuid') and os.geteuid() == 0, reason='root ignores modes'
+    )
+    def test_a_read_only_file_is_not_replaced(self, tmp_path):
+        path = tmp_path / 'token.json'
+        path.write_text('{"ap1": {"kept": "tok"}}')
+        path.chmod(0o400)
+
+        with pytest.raises(PermissionError, match=re.escape(repr(str(path)))):
+            TokenManager(config_file=str(path)).set_token('ap1', 'new', 't')
+
+        assert path.read_bytes() == b'{"ap1": {"kept": "tok"}}'
+        assert not os.access(path, os.W_OK)
 
     def test_a_lock_refused_on_a_read_only_descriptor_names_the_lock_file(
         self, tmp_path, monkeypatch

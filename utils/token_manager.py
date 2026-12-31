@@ -3,9 +3,9 @@
 import errno
 import json
 import os
-import shutil
-import tempfile
-from collections.abc import Generator
+import secrets
+import stat
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TypedDict
@@ -34,11 +34,14 @@ class TokenFileError(ValueError):
     """A token file that was read but does not hold a JSON object of regions."""
 
 
-def read_token_file(path: Path) -> dict[str, JsonValue]:
+def read_token_file(
+    path: Path, opener: Callable[[str, int], int] | None = None
+) -> dict[str, JsonValue]:
     """Return the file's token object. Raises TokenFileError on unusable content and
     OSError on a file that cannot be read."""
     try:
-        content = path.read_text(encoding='utf-8-sig')
+        with open(path, encoding='utf-8-sig', opener=opener) as f:
+            content = f.read()
         tokens = json.loads(content) if content.strip() else {}
     except ValueError as e:  # not JSON, or not UTF-8
         raise TokenFileError(f'JSON decode error in {path}: {e}') from e
@@ -49,49 +52,184 @@ def read_token_file(path: Path) -> dict[str, JsonValue]:
     return tokens
 
 
+class LockedTokenFile:
+    """A token file whose lock is held. Where the OS allows, every access goes through
+    the open directory, so moving that directory cannot redirect a read or a save."""
+
+    def __init__(self, path: Path, directory: int | None) -> None:
+        self.path = path
+        self._directory = directory  # descriptor; None on Windows, which has no dir_fd
+        self._parent = path.parent.stat() if directory is None else os.fstat(directory)
+        self._file = self._stat()
+
+    def _at(self, name: str) -> str:
+        return name if self._directory is not None else str(self.path.with_name(name))
+
+    def _stat(self) -> os.stat_result | None:
+        try:
+            return os.stat(
+                self._at(self.path.name),
+                dir_fd=self._directory,
+                follow_symlinks=False,
+            )
+        except FileNotFoundError:
+            return None
+
+    def _changed(self) -> OSError:
+        return OSError(f'{self.path} was changed by another program during the save')
+
+    def _check_unchanged(self) -> None:
+        try:
+            parent = self.path.parent.stat()
+        except FileNotFoundError:
+            raise self._changed() from None
+        if not os.path.samestat(parent, self._parent) or _identity(
+            self._stat()
+        ) != _identity(self._file):
+            raise self._changed()
+
+    def _open(self, _path: str, flags: int) -> int:
+        descriptor = os.open(
+            self._at(self.path.name),
+            flags | getattr(os, 'O_NOFOLLOW', 0),
+            dir_fd=self._directory,
+        )
+        try:
+            if self._directory is not None and (
+                self._file is None
+                or not os.path.samestat(os.fstat(descriptor), self._file)
+            ):
+                raise self._changed()
+        except BaseException:
+            os.close(descriptor)
+            raise
+        return descriptor
+
+    def read(self) -> dict[str, JsonValue]:
+        """Return the file's token object, {} if there was no file at the lock. Raises
+        as read_token_file does."""
+        try:
+            return read_token_file(self.path, self._open)
+        except FileNotFoundError:
+            if self._file is not None:  # moved away, and may be back before the save
+                raise self._changed() from None
+            return {}
+
+    def write(self, tokens: dict[str, JsonValue]) -> None:
+        """Replace the file whole. OSError if it is not writable or was seen to change
+        since the lock. Keeps its mode and owner; a new file gets mode 0600."""
+        content = json.dumps(tokens, indent=2)
+        self._check_unchanged()
+        current = self._file
+        if current is not None:  # replacing a file does not need write access to it
+            os.close(self._open(str(self.path), os.O_RDWR))
+        name = f'{self.path.name}.{secrets.token_hex(8)}.tmp'
+        temporary = self._at(name)
+        descriptor = os.open(
+            temporary,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+            0o600,
+            dir_fd=self._directory,
+        )
+        try:
+            with open(descriptor, 'w', encoding='utf-8') as f:
+                f.write(content)
+                new = os.fstat(descriptor)
+            if current is not None:
+                if (current.st_uid, current.st_gid) != (new.st_uid, new.st_gid):
+                    os.chown(
+                        temporary,
+                        current.st_uid,
+                        current.st_gid,
+                        dir_fd=self._directory,
+                    )
+                os.chmod(
+                    temporary, stat.S_IMODE(current.st_mode), dir_fd=self._directory
+                )
+            self._check_unchanged()
+            os.replace(
+                temporary,
+                self._at(self.path.name),
+                src_dir_fd=self._directory,
+                dst_dir_fd=self._directory,
+            )
+        except BaseException:
+            try:
+                os.unlink(temporary, dir_fd=self._directory)
+            except OSError as e:  # must not hide why the save failed
+                logger.warning('Could not delete %s: %s', self.path.with_name(name), e)
+            raise
+
+
+def _identity(file: os.stat_result | None) -> tuple[int, ...] | None:
+    return file and (
+        file.st_dev,
+        file.st_ino,
+        file.st_mode,
+        file.st_uid,
+        file.st_gid,
+        file.st_size,
+        file.st_mtime_ns,
+    )
+
+
 @contextmanager
-def lock_token_file(path: Path) -> Generator[Path]:
-    """Hold the lock that every writer of this token file takes, creating its directory.
-    Yields that file, symlinks resolved; OSError if ``path`` led elsewhere by then."""
-    target = path.resolve()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = f'{target}.lock'
-    try:  # NFS grants an exclusive lock only on a writable descriptor
-        descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o666)
-    except PermissionError:  # another user created it
-        descriptor = os.open(lock_path, os.O_RDONLY)
+def _open_directory(path: Path) -> Generator[int | None]:
+    """Yield a descriptor for dir_fd arguments, or None where the OS has none."""
+    if os.open not in os.supports_dir_fd:
+        yield None
+        return
+    # Linux and macOS flags that do not need read permission on the directory
+    search = getattr(os, 'O_PATH', getattr(os, 'O_SEARCH', os.O_RDONLY))
+    descriptor = os.open(path, search | os.O_DIRECTORY)
     try:
-        with file_locked(descriptor):
-            if path.resolve() != target:  # the lock held is another file's
-                raise OSError(f'{path} changed to another file before it was locked')
-            yield target
-    except OSError as e:
-        if e.errno == errno.EBADF:  # opened read-only, on NFS
-            raise PermissionError(f'{lock_path} must be writable to lock it') from e
-        raise
+        yield descriptor
     finally:
         os.close(descriptor)
 
 
-def write_token_file(tokens: dict[str, JsonValue], target: Path) -> None:
-    """Replace ``target``, the path lock_token_file yields, whole or not at all. A new
-    file is readable by its owner only; an existing one keeps its mode and owner."""
-    content = json.dumps(tokens, indent=2)
-    descriptor, temporary = tempfile.mkstemp(
-        dir=target.parent, prefix=f'{target.name}.'
-    )  # mode 0600
+@contextmanager
+def _full_paths(directory: Path) -> Generator[None]:
+    """Name the whole path in an OSError from a call that was given only a file name."""
     try:
-        with open(descriptor, 'w', encoding='utf-8') as f:
-            f.write(content)
-        if target.exists():
-            current, new = target.stat(), os.stat(temporary)
-            if (current.st_uid, current.st_gid) != (new.st_uid, new.st_gid):
-                os.chown(temporary, current.st_uid, current.st_gid)
-            shutil.copymode(target, temporary)
-        os.replace(temporary, target)
-    except BaseException:
-        os.unlink(temporary)
+        yield
+    except OSError as e:
+        if isinstance(e.filename, str):
+            e.filename = str(directory / e.filename)
+        if isinstance(e.filename2, str):
+            e.filename2 = str(directory / e.filename2)
         raise
+
+
+@contextmanager
+def lock_token_file(path: Path) -> Generator[LockedTokenFile]:
+    """Hold the lock that every writer of this token file takes, creating its directory.
+    OSError if ``path`` led to another file by the time the lock was taken."""
+    target = path.resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = f'{target}.lock'
+    with _open_directory(target.parent) as directory, _full_paths(target.parent):
+        lock_name = lock_path if directory is None else f'{target.name}.lock'
+        try:  # NFS grants an exclusive lock only on a writable descriptor
+            descriptor = os.open(
+                lock_name, os.O_RDWR | os.O_CREAT, 0o666, dir_fd=directory
+            )
+        except PermissionError:  # another user created it
+            descriptor = os.open(lock_name, os.O_RDONLY, dir_fd=directory)
+        try:
+            with file_locked(descriptor):
+                locked = LockedTokenFile(target, directory)
+                if path.resolve() != target:  # the lock held is another file's
+                    raise OSError(
+                        f'{path} changed to another file before it was locked'
+                    )
+                yield locked
+        except OSError as e:
+            if e.errno == errno.EBADF:  # opened read-only, on NFS
+                raise PermissionError(f'{lock_path} must be writable to lock it') from e
+            raise
+        finally:
+            os.close(descriptor)
 
 
 def store_token(
@@ -200,21 +338,14 @@ class TokenManager:
         logger.info('Loaded tokens from %s: %s regions', self.token_file, len(tokens))
         return tokens
 
-    def _reload_tokens(self, path: Path) -> None:
-        """Read the file again before a change, so that the save keeps what another
-        process stored. Raises when the file cannot be read."""
-        try:
-            self.tokens = read_token_file(path)
-        except FileNotFoundError:
-            self.tokens = {}
-
     def set_token(self, region: str, workspace: str, token: str) -> dict[str, str]:
         """Store the token under region and workspace, persisting to the config file.
-        Raises when the existing file cannot be read, leaving it as it is."""
-        with lock_token_file(self.token_file) as path:
-            self._reload_tokens(path)
-            store_token(self.tokens, region, workspace, token)
-            write_token_file(self.tokens, path)
+        Raises when the existing file cannot be read or written, leaving it as it is."""
+        with lock_token_file(self.token_file) as locked:
+            tokens = locked.read()  # keeps what another process stored
+            store_token(tokens, region, workspace, token)
+            locked.write(tokens)
+            self.tokens = tokens
 
         return {
             'status': 'success',
@@ -297,19 +428,21 @@ class TokenManager:
 
     def remove_token(self, region: str, workspace: str) -> dict[str, str]:
         """Delete the token, dropping an emptied region; an error dict if absent.
-        Raises when the existing file cannot be read."""
-        with lock_token_file(self.token_file) as path:
-            self._reload_tokens(path)
-            workspaces = self.tokens.get(region)
+        Raises when the existing file cannot be read or written."""
+        with lock_token_file(self.token_file) as locked:
+            tokens = locked.read()
+            workspaces = tokens.get(region)
             if not isinstance(workspaces, dict) or workspace not in workspaces:
+                self.tokens = tokens
                 return {
                     'status': 'error',
                     'message': f'No token found for {workspace}.{region}',
                 }
             del workspaces[workspace]
             if not workspaces:
-                del self.tokens[region]
-            write_token_file(self.tokens, path)
+                del tokens[region]
+            locked.write(tokens)
+            self.tokens = tokens
 
         return {
             'status': 'success',
