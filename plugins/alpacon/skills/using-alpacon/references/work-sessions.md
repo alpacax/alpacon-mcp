@@ -7,6 +7,8 @@ A Work Session is the approved window an agent works inside: which servers, whic
 - Reuse the session that already covers the task. Find it with `work_session_list` and pass its id as `work_session_id` on every command and transfer.
 - Never open a second session while one is pending; the result says so in `next_action`, and the second request only waits beside the first.
 - Ask `work_session_create` for what the whole task needs: every target server, the `scopes`, an `expires_at` long enough for the work, and a `description` the approver can judge.
+- State `kind="read"` if nothing will change, `kind="change"` for planned work such as a deployment, or `kind="emergency_change"` for an incident or urgent vulnerability. Include the ticket or incident ID in `reference` if you have one. For a planned change, explain in `recovery` how to undo it or restore service another way.
+- If the result includes `advice` about a missing kind, keep following the approval wait for this session. If a `warning` says the approver missed the change information, tell the user.
 - If the task changes system files, packages or system services or reads protected files or logs, open the session with `scopes=["command","sudo"]`. You can request the scope before you know the exact commands. If you know them, name them in `sudo_commands`. Adding sudo later usually asks a person a second time. If your account can do the whole task itself, such as editing its own files or restarting its own user service, `scopes=["command"]` is enough.
 - If you need sudo later, use `work_session_update` on the same active session. Pass the full commands in `sudo_commands`. Leave out `sudo` and its options. If the session lacks `sudo`, include every scope to keep plus `sudo`. A person approves the commands in the web console.
 - Scopes: `command` runs `execute_command` and `execute_file`, `webftp` moves files, `tunnel` forwards ports, and `sudo` elevates. `execute_file` with `write_file` or `read_from_server` also moves the file, so it needs `webftp` as well as `command`. Interactive Websh access is not available to an agent; asking for the `websh` scope is refused with `work_session_scope_not_allowed`.
@@ -34,6 +36,7 @@ Never close, recreate or reword a session to change its rating. `data.ai_suggest
 
 ## Changing a session
 
+- While pending, pass only the change information you want to edit to `work_session_update`. An edit can start approval over. When the server reports `data.approval_restarted: true`, use the new `data.approval_request_id`.
 - Use `sudo_commands` to add commands or `sudo_policies` to replace the list. Choose one per call.
 - `work_session_update` with `servers` replaces the whole list, and so do `scopes` and `sudo_policies`. Pass every server, scope and sudo policy the session keeps, not only the new one; keep a sudo policy by sending its `id` with the fields `work_session_get` shows, `session_authorized` included, since an omitted `session_authorized` turns it off.
 - On an approved or active session, widening it may wait for approval (`category="WORK_SESSION_MOD_PENDING"`); narrowing can apply at once. What waits does not apply until it is decided. Follow `next_tool_call` for `pending_modification_request`, then check the session shows the change. For sudo commands, check `data.sudo_policies`. A refusal clears the pending request too.

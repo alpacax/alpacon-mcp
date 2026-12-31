@@ -63,7 +63,7 @@ Tell the user which change is still waiting. Share `approval_request_id` and `re
 }
 ```
 
-> **Note**: This is the shape of a generic HTTP error. On a 4xx, `message` is the tool's own guidance, not the raw HTTP line. A 5xx, a timeout, or an `outcome_unknown` error keeps the client's message instead, such as `Server error after N attempts`. Either way, branch on `status_code` and `error_code` rather than matching the text. Work Session gate codes take a different shape: `work_session_not_active` returns `"status": "pending_approval"` with `"category": "WORK_SESSION_PENDING"` while the session waits, or `"status": "error"` with the code in `code` once a follow-up session read shows it was decided, and every other gate code returns `"status": "error"` with the code in `code`, not `error_code`, plus `next_action`. `work_session_not_active` stays `pending_approval` when the server does not report `risk_band_pending` or that read fails, unless the read needs MFA or a new sign-in: see [`work_session_create`](#work_session_create).
+> **Note**: This is the shape of a generic HTTP error. On a 4xx, `message` is the tool's own guidance, not the raw HTTP line. A 5xx, a timeout, or an `outcome_unknown` error keeps the client's message instead, such as `Server error after N attempts`. Either way, branch on `status_code` and `error_code` rather than matching the text. Work Session gate codes take a different shape: `work_session_not_active` returns `"status": "pending_approval"` with `"category": "WORK_SESSION_PENDING"` while the session waits, or `"status": "error"` with the code in `code` once a follow-up session read shows it was decided, and every other gate code returns `"status": "error"` with the code in `code`, not `error_code`, plus `next_action`. `work_session_not_active` stays `pending_approval` when the server does not report `risk_band_pending` or that read fails, unless the read needs MFA or a new sign-in: see [`work_session_create`](#work_session_create). A command held for the previous step of a Work Session's execution plan returns `"status": "held"`, also with `code`; see Held plan step under Command API tools.
 
 When a person has blocked this AI agent, every tool returns the refusal with `status_code: 403` and `error_code: "agent_blocked"`, or `"workspace_agents_blocked"` when every AI agent in the workspace is blocked. `execute_command_multi_server` returns it in the entry of each refused server under `deploy_shell_results`. The result carries the server's `hint`, `gate: "block"`, `missing: "unblock"`, `reason_class` and `next_step: {"kind": "stop"}`, and no `recovery_hints`. Stop and tell the person you are working for: no tool can lift the block, and calling again returns the same refusal.
 
@@ -530,6 +530,37 @@ The read uses your existing access. It makes no changes and does not imply that
 the refused submission will run. An incomplete or unsupported step keeps the
 existing hint-based guidance. Batch results report the step on the affected server
 entry. Servers that omit these fields return the existing response shapes.
+A 409 refusal carries these fields only with a valid `reason_class`; any other
+409 keeps its plain error. A refusal may also carry the server's `decision`.
+
+**Held plan step.** A command sent as the next step of a Work Session's approved
+execution plan while the previous step's command has not finished is not created.
+The server answers HTTP 409 with `code` `command_execution_plan_step_waiting`,
+`decision: "held"`, and a `wait_for_command` step that names the previous command.
+The server holds only a shell command this way, not an `execute_file` run.
+`execute_command` then returns `status: "held"`, not an error,
+with that `code`, the typed fields above, and `previous_command`. It reads the
+previous command for up to 60 seconds, or `timeout` if shorter, slow reads
+included, and stops once it finishes, ends without running, or waits for its
+purpose or a person's approval, or once its Work Session is paused or has ended.
+`previous_command` holds its `command_id`, its `status`, `finished`, and
+`exit_code` once it has finished; only `command_id` is present when it could not
+be read. A command that was denied, rejected or cancelled never ran, so its
+`finished` is `false`. `next_action` says what to do in that state: when the
+previous step failed or never ran, it is to tell the user, not to send the next
+step. While that step is unfinished or could not be read, `next_action` says to
+send the command again only if the step succeeds, and to tell the user if it
+fails or never runs. A previous command that the session's assignee must confirm also carries
+`approval_lane: "assignee"`. A paused or ended session adds `work_session_status`
+and the other pause fields described above to the held result, also when the
+previous command has finished or never ran. `next_tool_call` is present only
+while reading the previous command again is the next move, so it is left out once
+that command finished or never ran, waits for its purpose, or its session is
+paused or has ended. With `wait: false`
+on `execute_command`, and in an `execute_command_multi_server` entry, the held
+result returns at once with only `command_id`; a batch counts the entry in
+`failed_count`, since the command was not accepted. The tool never resends the command: decide what to send next.
+A 409 without `decision: "held"` and a valid step stays an error.
 
 ### `execute_command`
 Execute a command on a server and wait for the result, or with `wait: false` return its `command_id` at once.
@@ -1177,9 +1208,21 @@ A Work Session is the unit of authorized work: a scope, a set of servers, an exp
 
 If the task changes system files, packages or system services or reads protected files or logs, open the session with `scopes=["command","sudo"]`. You can request the scope before you know the exact commands. If you know them, name them in `sudo_commands`. Adding sudo later usually asks a person a second time. If your account can do the whole task itself, such as editing its own files or restarting its own user service, `scopes=["command"]` is enough.
 
-Open a session. **Parameters:** `workspace`, `scopes` (array; agents may request `command` for `execute_command` and `execute_file`, `webftp` for file transfers, `tunnel` for port forwarding, and `sudo` for privilege elevation), `servers` (array of UUIDs), `expires_at` (ISO 8601), `description`, `title` (optional), `target_account_username` (optional; the OS account commands will run as, such as `root`—set it when you intend to run as another account so it is approved with the session, then pass the same account as `username` to `execute_command` and `execute_file`; running directly as `root` is declared here, while the `sudo` scope is for elevation from another account; sent only when given), `sudo_commands` (optional list of full commands, one per item), `sudo_reason` (optional text explaining why they need root), `region` (`ap1` or `us1`, optional). Leave out `sudo` and its options. Naming commands adds the `sudo` scope. Use wildcards only when the task requires them. A person approves named commands in the web console.
+Open a session. **Parameters:** `workspace`, `scopes` (array; agents may request `command` for `execute_command` and `execute_file`, `webftp` for file transfers, `tunnel` for port forwarding, and `sudo` for privilege elevation), `servers` (array of UUIDs), `expires_at` (ISO 8601), `description`, `kind` (optional), `recovery` (optional), `reference` (optional), `title` (optional), `target_account_username` (optional; the OS account commands will run as, such as `root`—set it when you intend to run as another account so it is approved with the session, then pass the same account as `username` to `execute_command` and `execute_file`; running directly as `root` is declared here, while the `sudo` scope is for elevation from another account; sent only when given), `sudo_commands` (optional list of full commands, one per item), `sudo_reason` (optional text explaining why they need root), `region` (`ap1` or `us1`, optional). Leave out `sudo` and its options. Naming commands adds the `sudo` scope. Use wildcards only when the task requires them. A person approves named commands in the web console.
 
 `description` is prose for the human who approves the session. It is not a command list and nothing in it is executed; commands run via `execute_command` once the session is active. Be specific: name the targets, the action, and what will not be touched, since a bare word like "maintenance" gives the approver nothing to decide on. Markdown is supported.
+
+Tell the approver what you plan to do. These optional arguments supplement the required `description` and grant no access.
+
+| Argument | What to send |
+|---|---|
+| `kind` | Use `read` if nothing on the server will change, `change` for planned work such as a deployment, or `emergency_change` to fix an incident or an urgent vulnerability now. |
+| `recovery` | Say how you will undo the change or restore service another way, in up to 500 characters. Alpacon requires visible text for `change`. Recovery is optional for `read` and `emergency_change`. |
+| `reference` | Give the ticket or incident ID if you have one. Use at most 128 characters on one line and omit control characters, bidirectional formatting, and invisible characters. |
+
+Both create and update send only the supplied values under `change_info`. The result preserves `data.change_info` when present. A create without `kind` adds top-level `advice` for future requests only if the server returns `change_info`. With an older server that omits `change_info`, calls that use the existing arguments produce the same result. If you send change information to that server, the result includes a top-level `warning` that the approver did not see it. Follow the approval wait for the session you just created.
+
+On HTTP 400, check `error_code` and `message`. For `work_session_recovery_required`, add `recovery` and try again. No approver was asked. For a field validation error, the message names the change information to correct.
 
 A session that needs human approval comes back with `status="pending_approval"`, and no command or file transfer runs in it until a human approves it in the Alpacon web console or Slack. Sessions with named sudo commands require approval in the web console. Surface it to a person once, then follow `next_tool_call` with `work_session_get` and proceed once `data.status` is `active`; stop if it is `rejected`, `cancelled`, `expired`, `revoked`, or `completed`, since those never become active.
 
@@ -1246,7 +1289,11 @@ A caller who manages the session (its assignee, the owner of its token, the dire
 
 ### `work_session_update`
 
-**Parameters:** `session_id`, `title` (optional), `description` (optional), `scopes` (optional), `servers` (optional), `expires_at` (optional), `sudo_policies` (optional), `sudo_commands` (optional), `sudo_reason` (optional)
+**Parameters:** `session_id`, `title` (optional), `description` (optional), `scopes` (optional), `servers` (optional), `expires_at` (optional), `sudo_policies` (optional), `sudo_commands` (optional), `sudo_reason` (optional), `kind` (optional), `recovery` (optional), `reference` (optional)
+
+While the session is pending, send just the [change information](#work_session_create) you want to edit. For example, send only `reference="OPS-482"` to correct a ticket. Use an empty string to clear the ticket or recovery text. A planned change still needs a recovery plan.
+
+An edit can start approval over. When the server sends `data.approval_restarted: true`, `advice` says “Approvers are asked again. Votes start over.” Use the new `data.approval_request_id`. After approval, a change to `kind`, `recovery`, or `reference` returns HTTP 400 with `error_code="work_session_change_info_locked"`. Open a new session for different work.
 
 If you need sudo later, use `work_session_update` on the same active session. Pass the full commands in `sudo_commands`. Leave out `sudo` and its options. If the session lacks `sudo`, include every scope to keep plus `sudo`. A person approves the commands in the web console. The tool reads the session first and adds one policy, keeping existing policies. Wait for any pending change before adding more commands. Repeating a request after a decision can add another policy. When `pending_modification_request` clears, check `data.sudo_policies` with `work_session_get`. If the commands are missing, the change was refused or cancelled.
 

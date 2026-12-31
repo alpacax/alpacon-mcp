@@ -189,7 +189,7 @@ else:
 
 
 @contextmanager
-def _file_locked(fd: int) -> Generator[None]:
+def file_locked(fd: int) -> Generator[None]:
     _lock_file(fd)
     try:
         yield
@@ -212,7 +212,7 @@ class SharedRotatingFileHandler(logging.handlers.RotatingFileHandler):
         try:
             if self._lock_fd is None:
                 self._lock_fd = os.open(self._lock_path, os.O_RDWR | os.O_CREAT, 0o666)
-            with _file_locked(self._lock_fd):
+            with file_locked(self._lock_fd):
                 try:
                     super().emit(record)
                 finally:

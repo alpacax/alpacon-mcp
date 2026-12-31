@@ -327,6 +327,8 @@ echo '{
 }' > ~/.alpacon-mcp/token.json
 ```
 
+`alpacon-mcp setup` and `add` keep the pinned URL when they replace the token. They show each distinct address, from the entry's `url` and from the variable below, and ask you to confirm each one, so a script without input stops there.
+
 Or via environment variable (wins over the config file):
 ```bash
 export ALPACON_MCP_US1_PRODUCTION_URL="https://production.us1.alpacon.io"
@@ -472,6 +474,8 @@ Install the MCP extension and add to settings:
 - **work_session_timeline**: Chronological record of commands, transfers, and sudo grants, read by cursor over up to 10 requests; check `pagination.complete` before treating it as the whole session
 - **work_session_records**: One page of one websh terminal recording in the session, keyed by the `id` of a `websh_session` item on the timeline; follow `data.next` as `cursor`, since a short page is not the end
 - **work_session_close** / **work_session_analyze**: Close a session and run AI security analysis
+
+Use `work_session_create` to tell the approver the kind of work, the ticket, and how you would recover. Use `work_session_update` to edit those details while the session is pending. An edit can start approval over. The result says so when the server reports it.
 
 Personal API tokens and OAuth/browser callers use an active, approved Work Session for command execution and REST file-transfer creation. Service tokens retain their endpoint-specific authorization rules. Ordinary reads and Work Session requests keep their existing permissions; a Work Session does not grant interactive channel access to a token.
 
@@ -630,8 +634,10 @@ uvx alpacon-mcp
 # Build and run with Docker
 docker build -t alpacon-mcp .
 # The default command is main_http.py (needs AUTH0_*); this runs the stdio server
-# from the mounted token instead, which the container's uid 200 must be able to read
-docker run -i -v $(pwd)/config:/app/config:ro \
+# from the mounted token instead, as your own user so that it can read the file.
+# Do not combine --user with the "chown -R 200:200 config/" step in docs/.
+docker run -i --user "$(id -u):$(id -g)" --tmpfs /app/logs:mode=1777 \
+  -v "$(pwd)/config:/app/config:ro" \
   -e ALPACON_MCP_CONFIG_FILE=/app/config/token.json alpacon-mcp python main.py
 ```
 

@@ -1,10 +1,14 @@
-"""Tests for the setup wizard's region validation."""
+"""Tests for the setup wizard: region validation, the token file and the connection test."""
 
+import json
+import locale
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from utils.setup_wizard import add_workspace, run_setup_wizard
+from utils import setup_wizard, token_manager
+from utils.setup_wizard import add_workspace, list_workspaces, run_setup_wizard
 from utils.setup_wizard import test_connection as run_test_connection
 from utils.setup_wizard import test_credentials as run_test_credentials
 
@@ -95,3 +99,329 @@ class TestConnectionResponseShape:
                 ),
             ):
                 assert run_test_connection('ap1', 'myws', 'tok') is expected
+
+
+REAL_GET_TOKEN_MANAGER = token_manager.get_token_manager  # conftest mocks it per test
+
+
+@pytest.fixture
+def home_token_file(tmp_path, monkeypatch):
+    """The global token.json path under a temporary home and working directory."""
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(token_manager, '_global_token_manager', None)
+    path = tmp_path / '.alpacon-mcp' / 'token.json'
+    path.parent.mkdir()
+    return path
+
+
+# Each command's answers for ap1/production, with yes to every confirmation.
+WRITERS = [
+    pytest.param(run_setup_wizard, ['ap1', 'production', 'y'], id='setup'),
+    pytest.param(add_workspace, ['1', 'ap1', 'production', 'y', 'y'], id='add'),
+]
+
+
+def _run(command, answers, getpass=lambda prompt: 'new'):
+    with (
+        patch('builtins.input', side_effect=answers),
+        patch('utils.setup_wizard.getpass', getpass),
+        patch('utils.setup_wizard.test_connection', return_value=True),
+    ):
+        command()
+
+
+class TestUnusableTokenFile:
+    """A token.json that cannot be read as an object may still hold tokens."""
+
+    @pytest.mark.parametrize(
+        ('content', 'cause'),
+        [
+            (b'{"ap1": {"production": "old"},}', 'JSON decode error'),
+            pytest.param(
+                b'{"ap1": {"production": "old\xff"}}',
+                'not valid text',
+                marks=pytest.mark.skipif(
+                    locale.getencoding().lower() != 'utf-8',
+                    reason='the byte is valid text in this locale',
+                ),
+            ),
+            (b'[]', 'must hold a JSON object of regions, found list'),
+        ],
+    )
+    @pytest.mark.parametrize(('command', 'answers'), WRITERS)
+    def test_a_writer_stops_and_leaves_the_file_unchanged(
+        self, home_token_file, capsys, command, answers, content, cause
+    ):
+        home_token_file.write_bytes(content)
+
+        with pytest.raises(SystemExit) as exited:
+            _run(command, answers)
+
+        assert exited.value.code == 1
+        assert home_token_file.read_bytes() == content
+        output = capsys.readouterr().out
+        assert cause in output
+        assert str(home_token_file) in output
+        assert 'run the command again' in output
+
+    @pytest.mark.parametrize(('command', 'answers'), WRITERS)
+    def test_a_file_broken_during_the_prompts_is_left_unchanged(
+        self, home_token_file, command, answers
+    ):
+        home_token_file.write_text('{"ap1": {"production": "old"}}')
+
+        def edit_then_answer(prompt):
+            home_token_file.write_text('{oops')
+            return 'new'
+
+        with pytest.raises(SystemExit) as exited:
+            _run(command, answers, getpass=edit_then_answer)
+
+        assert exited.value.code == 1
+        assert home_token_file.read_text() == '{oops'
+
+    @pytest.mark.parametrize(('command', 'answers'), WRITERS)
+    def test_a_token_added_during_the_prompts_is_kept(
+        self, home_token_file, command, answers
+    ):
+        home_token_file.write_text('{"ap1": {"production": "old"}}')
+
+        def edit_then_answer(prompt):
+            home_token_file.write_text('{"ap1": {"production": "old", "dr": "d"}}')
+            return 'new'
+
+        _run(command, answers, getpass=edit_then_answer)
+
+        saved = json.loads(home_token_file.read_text())
+        assert saved == {'ap1': {'production': 'new', 'dr': 'd'}}
+
+    def test_list_names_the_cause_and_still_lists_the_other_file(
+        self, home_token_file, tmp_path, capsys
+    ):
+        home_token_file.write_text('["ap1"]')
+        (tmp_path / 'config').mkdir()
+        (tmp_path / 'config' / 'token.json').write_text('{"us1": {"staging": "t"}}')
+
+        list_workspaces()
+
+        output = capsys.readouterr().out
+        assert 'must hold a JSON object of regions, found list' in output
+        assert '- staging' in output
+
+
+@pytest.mark.parametrize(('command', 'answers'), WRITERS)
+def test_replacing_a_token_keeps_the_rest_of_the_file(
+    home_token_file, command, answers
+):
+    """The pinned url decides the API host, so a new token must not drop it."""
+    entry = {'token': 'old', 'url': 'https://pinned.example.com', 'note': 'kept'}
+    home_token_file.write_text(
+        json.dumps({'ap1': {'production': entry, 'staging': 's'}, 'us1': {'dr': 'd'}})
+    )
+
+    _run(command, answers)
+
+    assert json.loads(home_token_file.read_text()) == {
+        'ap1': {'production': {**entry, 'token': 'new'}, 'staging': 's'},
+        'us1': {'dr': 'd'},
+    }
+
+
+@pytest.mark.parametrize(('command', 'answers'), WRITERS)
+def test_a_bare_token_entry_stays_a_string(home_token_file, command, answers):
+    home_token_file.write_text('{"ap1": {"production": "old"}}')
+
+    _run(command, answers)
+
+    assert json.loads(home_token_file.read_text()) == {'ap1': {'production': 'new'}}
+
+
+PINNED = (
+    '{"ap1": {"production": {"token": "old", "url": "https://pinned.example.com"}}}'
+)
+
+
+@pytest.mark.parametrize(
+    ('command', 'answers'),
+    [
+        pytest.param(run_setup_wizard, ['ap1', 'production'], id='setup'),
+        pytest.param(add_workspace, ['1', 'ap1', 'production', 'y'], id='add'),
+    ],
+)
+@pytest.mark.parametrize('last', ['n', '', EOFError], ids=['no', 'default', 'no-input'])
+def test_a_pinned_url_is_shown_and_needs_a_yes(
+    home_token_file, capsys, command, answers, last
+):
+    home_token_file.write_text(PINNED)
+
+    with pytest.raises(SystemExit) as exited:
+        _run(command, [*answers, last])
+
+    assert exited.value.code == 1
+    assert home_token_file.read_text() == PINNED
+    shown = '⚠️  This workspace is pinned to "https://pinned.example.com"'
+    assert shown in capsys.readouterr().out.splitlines()
+
+
+@pytest.mark.parametrize(('command', 'answers'), WRITERS)
+@pytest.mark.parametrize('before', ['{}', PINNED], ids=['added', 'changed'])
+def test_an_entry_changed_during_the_prompts_is_kept(
+    home_token_file, command, answers, before
+):
+    home_token_file.write_text(before)
+    after = '{"ap1": {"production": "other"}}'
+
+    def edit_then_answer(prompt):
+        home_token_file.write_text(after)
+        return 'new'
+
+    with pytest.raises(SystemExit) as exited:
+        _run(command, answers, getpass=edit_then_answer)
+
+    assert exited.value.code == 1
+    assert home_token_file.read_text() == after
+
+
+@pytest.mark.parametrize(('command', 'answers'), WRITERS)
+def test_a_file_created_after_the_last_read_is_kept(
+    home_token_file, monkeypatch, capsys, command, answers
+):
+    home_token_file.unlink(missing_ok=True)
+    other = '{"ap1": {"other": "tok"}}'
+    entry_with_token = token_manager.entry_with_token
+
+    def create_then_continue(entry, token):  # runs between the last read and the save
+        home_token_file.write_text(other)
+        return entry_with_token(entry, token)
+
+    monkeypatch.setattr(setup_wizard, 'entry_with_token', create_then_continue)
+
+    with pytest.raises(SystemExit) as exited:
+        _run(command, answers)
+
+    assert exited.value.code == 1
+    assert home_token_file.read_text() == other
+    assert 'was created while this command was saving' in capsys.readouterr().out
+
+
+def test_a_field_changed_from_true_to_1_during_the_prompts_is_kept(home_token_file):
+    """The two are equal in Python, but not in the file."""
+    entry = '{"ap1": {"production": {"token": "old", "extra": %s}}}'
+    home_token_file.write_text(entry % 'true')
+
+    def edit_then_answer(prompt):
+        home_token_file.write_text(entry % '1')
+        return 'new'
+
+    with pytest.raises(SystemExit) as exited:
+        _run(run_setup_wizard, ['ap1', 'production'], getpass=edit_then_answer)
+
+    assert exited.value.code == 1
+    assert home_token_file.read_text() == entry % '1'
+
+
+def test_the_connection_test_uses_the_file_just_saved(
+    home_token_file, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(token_manager, 'get_token_manager', REAL_GET_TOKEN_MANAGER)
+    home_token_file.write_text(PINNED)
+    request = AsyncMock(return_value={'results': []})
+
+    with (
+        patch('builtins.input', side_effect=['ap1', 'production']),
+        patch('utils.setup_wizard.getpass', return_value='new'),
+        patch('utils.setup_wizard.AlpaconHTTPClient.request', request),
+    ):
+        run_setup_wizard(custom_path=str(tmp_path / 'other.json'))
+
+    assert (
+        request.call_args.kwargs['url']
+        == 'https://production.ap1.alpacon.io/api/servers/servers/'
+    )
+
+
+ADDRESS_VARIABLE = 'ALPACON_MCP_AP1_PRODUCTION_URL'
+
+
+@pytest.mark.parametrize(
+    ('content', 'shown'),
+    [
+        ('{}', ['https://env.example.com']),
+        (PINNED, ['https://env.example.com', 'https://pinned.example.com']),
+    ],
+    ids=['new', 'pinned'],
+)
+def test_an_address_from_the_environment_is_confirmed_too(
+    home_token_file, capsys, monkeypatch, content, shown
+):
+    monkeypatch.setenv(ADDRESS_VARIABLE, 'https://env.example.com')
+    home_token_file.write_text(content)
+
+    _run(run_setup_wizard, ['ap1', 'production', *('y' for _ in shown)])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if 'pinned to' in line] == [
+        f'⚠️  This workspace is pinned to "{address}"' for address in shown
+    ]
+
+
+def test_an_unconfirmed_environment_address_stops_the_command(
+    home_token_file, monkeypatch
+):
+    monkeypatch.setenv(ADDRESS_VARIABLE, 'https://env.example.com')
+    home_token_file.write_text('{}')
+
+    with pytest.raises(SystemExit) as exited:
+        _run(run_setup_wizard, ['ap1', 'production', 'n'])
+
+    assert exited.value.code == 1
+    assert home_token_file.read_text() == '{}'
+
+
+@pytest.mark.parametrize('before', ['{}', PINNED], ids=['none', 'pinned'])
+def test_the_connection_test_sends_nothing_to_another_address(
+    home_token_file, monkeypatch, before
+):
+    monkeypatch.setattr(token_manager, 'get_token_manager', REAL_GET_TOKEN_MANAGER)
+    home_token_file.write_text(before)
+    request = AsyncMock(return_value={'results': []})
+
+    def save_then_edit(config, path, create):
+        path.write_text(PINNED.replace('pinned', 'other'))
+
+    with (
+        patch('builtins.input', side_effect=['ap1', 'production', 'y']),
+        patch('utils.setup_wizard.getpass', return_value='new'),
+        patch('utils.setup_wizard.save_config', save_then_edit),
+        patch('utils.setup_wizard.AlpaconHTTPClient.request', request),
+    ):
+        run_setup_wizard()
+
+    request.assert_not_called()
+
+
+def test_list_skips_a_value_that_is_not_a_region(home_token_file, tmp_path, capsys):
+    home_token_file.write_text('{"ap1": {"production": "t"}, "_comment": "mine"}')
+    (tmp_path / 'config').mkdir()
+    (tmp_path / 'config' / 'token.json').write_text('{"us1": {"staging": "t"}}')
+
+    list_workspaces()
+
+    output = capsys.readouterr().out
+    assert '- production' in output
+    assert '- staging' in output
+
+
+@pytest.mark.parametrize(('command', 'answers'), WRITERS)
+def test_a_region_that_is_not_an_object_stops_the_command(
+    home_token_file, capsys, command, answers
+):
+    home_token_file.write_text('{"ap1": "production"}')
+
+    with pytest.raises(SystemExit) as exited:
+        _run(command, answers)
+
+    assert exited.value.code == 1
+    assert home_token_file.read_text() == '{"ap1": "production"}'
+    assert "'ap1'" in capsys.readouterr().out
