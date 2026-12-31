@@ -503,10 +503,10 @@ cp config/token.json "config/token.json.backup.$(date +%Y%m%d_%H%M%S)"
 # Recovery script
 #!/bin/bash
 # Restore from backup
-cp config/token.json.backup config/token.json
+cp config/token.json.backup config/token.json || exit 1
 
 # Verify configuration
-python -c "from pathlib import Path; from utils.token_manager import read_token_file; read_token_file(Path('config/token.json')); print('Config OK')" || exit 1
+python -c "import sys; from pathlib import Path; from utils.token_manager import read_token_file; read_token_file(Path('config/token.json')) or sys.exit('config/token.json holds no tokens'); print('Config OK')" || exit 1
 
 # Restart service
 python main.py
