@@ -140,10 +140,8 @@ _SCRIPT_SINK_RE = re.compile(
 # not match keeps the hint.
 #: Before the decoder: a group or a substitution, whose output may go to a shell.
 _GROUP_RE = re.compile(r'[(){`]|\b(?:do|then|else|exec)\b')
-_PIPELINE_ARGS = r'(?:[^|;&<>()`\n]|2>&1|2>\s*[^\s|;&<>()`]+)*'
-_DECODER_ARGS_RE = re.compile(
-    r'(?:[^|;&<>()`\n]|2>\s*[^\s|;&<>()`]+|<{1,3})*', re.ASCII
-)
+_PIPELINE_ARGS = r'(?:2>&1|2>\s*/dev/null|[^|;&<>()`\n])*'
+_DECODER_ARGS_RE = re.compile(r'(?:2>\s*/dev/null|[^|;&<>()`\n]|<{1,3})*', re.ASCII)
 _TEXT_FILTER_RE = re.compile(
     r'\|\s*(?:cat|column|cut|grep|gunzip|head|jq|sort|tail|tr|uniq|wc|zcat)\b'
     + _PIPELINE_ARGS,
@@ -197,6 +195,7 @@ _DATA_STAGE_RES = (
 #: What lets an inline program run the text it reads.
 _RUNS_INPUT_RE = re.compile(
     r'exec|eval|compile|system|spawn|popen|subprocess|child_process|runIn|base64|%x'
+    r'|\bFunction\b|Open3'
     rf'|\b{_SCRIPT_INTERPRETERS}\b|/dev/|/proc/|`',
     re.ASCII,
 )

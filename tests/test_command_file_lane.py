@@ -900,6 +900,9 @@ class TestFinishedScriptPointsAtExecuteFile:
             'cd /srv && base64 -d "$f" | gunzip | python3 -m json.tool | head -5',
             "base64 -d /tmp/x.b64 | perl -pe 's/\\r$//' > /tmp/out.csv",
             'base64 -d /tmp/x.b64 | bash -ec \'read x; echo "$x"\'',
+            'base64 -d a 2>/dev/null | python3 -m json.tool',
+            'base64 -d a | python3 -m json.tool 2>&1 | head',
+            'base64 -d a | python3 load.py 2>&1',
             'sudo bash /srv/x.sh',
             'cd /srv && bash /srv/x.sh',
             "bash /srv/x.sh 'a b'",
@@ -966,6 +969,9 @@ class TestFinishedScriptPointsAtExecuteFile:
             'base64 -d /tmp/x.b64 | node -e \'require("child_process").execSync(require("fs").readFileSync(0,"utf8"))\'',
             "base64 -d /tmp/x.b64 | bash -c 'read x\n$x'",
             "base64 -d /tmp/x.b64 | bash -c 'read x; echo $x | sh'",
+            "base64 -d a | perl -ne 'print STDERR $_' 2>/tmp/x.sh",
+            'base64 -d a | node -e \'new Function(require("fs").readFileSync(0,"utf8"))()\'',
+            'base64 -d a | ruby -e \'require "open3"; puts Open3.capture2(STDIN.read)\'',
         ],
     )
     def test_a_command_that_carries_a_script_gets_the_hint(self, command):
