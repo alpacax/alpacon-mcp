@@ -992,6 +992,92 @@ def _command_rule_errors(fields: JsonValue) -> dict[str, list[dict[str, str]]]:
     return errors
 
 
+# DRF's default text, sent by servers before the named refusals; it explains nothing.
+_DRF_DEFAULT_MESSAGE = 'Invalid input.'
+
+
+def _is_explanation(text: JsonValue) -> TypeGuard[str]:
+    return isinstance(text, str) and bool(text) and text != _DRF_DEFAULT_MESSAGE
+
+
+def _non_field_messages(body: Mapping[str, JsonValue]) -> list[str]:
+    """The sentences in the body's ``field_errors.non_field_errors``, minus DRF's default."""
+    fields = body.get('field_errors')
+    entries = fields.get('non_field_errors') if isinstance(fields, dict) else None
+    if not isinstance(entries, list):
+        return []
+    return [
+        text
+        for entry in entries
+        if isinstance(entry, dict) and _is_explanation(text := entry.get('message'))
+    ]
+
+
+def _are_env_names(names: JsonValue) -> bool:
+    return isinstance(names, list) and all(
+        isinstance(name, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name)
+        for name in names
+    )
+
+
+def _work_session_message(
+    code: WorkSessionGateCode,
+    body: Mapping[str, JsonValue] | None,
+    refusal: Mapping[str, JsonValue],
+    default: str,
+    *,
+    has_call: bool,
+) -> str | None:
+    """The message replacing a gate response's ``default``, or None to keep it."""
+    hint = refusal.get('hint')
+    if has_call:
+        if code == 'work_session_not_active':
+            default = f'{_WORK_SESSION_NOT_ACTIVE_MESSAGE}.'
+        return _with_refusal_hint(default, hint)
+    if code != 'work_session_required' or body is None:
+        return None
+    message = ' '.join(_non_field_messages(body))
+    for text in (body.get('detail'), body.get('message'), default):
+        if not message and _is_explanation(text):
+            message = text
+    if isinstance(hint, str) and hint not in message:
+        message = f'{message} {hint}'
+    return message
+
+
+def _message_hint(
+    code: str | None,
+    refusal: Mapping[str, JsonValue],
+    rendering: RefusalRendering,
+    *,
+    explained: bool,
+    change_info_hint: str | None,
+) -> JsonValue:
+    """The advice appended to a refusal's message. The server's own hint comes first;
+    ``explained`` (message says what to do) falls back to ``change_info_hint`` only."""
+    hint = refusal.get('hint')
+    if explained:
+        return change_info_hint if hint is None else hint
+    if code == 'command_acl_moved' and rendering.command_acl_delete:
+        # The shared server hint says where ACL writes moved. Add the
+        # operation the caller needs to perform there.
+        return _with_refusal_hint(
+            hint
+            if isinstance(hint, str)
+            else 'Command ACLs are now managed on the command pre-approval ledger.',
+            f'{command_acl_revoke_handoff(serves_ledger_tools())} Do not retry this call.',
+        )
+    if hint is not None:
+        return hint
+    if code == 'command_acl_moved' and serves_ledger_tools():
+        return COMMAND_ACL_MOVED_STDIO_HINT
+    if code is not None and code in _ERROR_CODE_HINT:
+        return _ERROR_CODE_HINT[code]
+    if change_info_hint is not None:
+        return change_info_hint
+    return refusal_hint(refusal.get('gate'), refusal.get('missing'))
+
+
 def unwrap_http_result(
     result: object,
     rendering: RefusalRendering = DEFAULT_REFUSAL_RENDERING,
@@ -1031,43 +1117,10 @@ def unwrap_http_result(
 
     if code is not None and is_work_session_gate_code(code):
         response = work_session_gate_response(code, **error_kwargs)
-        if has_call:
-            message = (
-                f'{_WORK_SESSION_NOT_ACTIVE_MESSAGE}.'
-                if code == 'work_session_not_active'
-                else response['message']
-            )
-            response['message'] = _with_refusal_hint(message, refusal.get('hint'))
-        elif code == 'work_session_required' and body is not None:
-            fields = body.get('field_errors')
-            entries = (
-                fields.get('non_field_errors') if isinstance(fields, dict) else None
-            )
-            messages = (
-                [
-                    text
-                    for entry in entries
-                    if isinstance(entry, dict)
-                    and isinstance(text := entry.get('message'), str)
-                    and text
-                    and text != 'Invalid input.'
-                ]
-                if isinstance(entries, list)
-                else []
-            )
-            explanations = [*messages, body.get('detail'), body.get('message')]
-            explanation = next(
-                (
-                    text
-                    for text in explanations
-                    if isinstance(text, str) and text and text != 'Invalid input.'
-                ),
-                None,
-            )
-            if explanation:
-                response['message'] = ' '.join(messages) if messages else explanation
-            if (hint := refusal.get('hint')) and hint not in response['message']:
-                response['message'] = f'{response["message"]} {hint}'
+        if message := _work_session_message(
+            code, body, refusal, response['message'], has_call=has_call
+        ):
+            response['message'] = message
         return remember_console_link(_apply_refusal_outcome(response, outcome), body)
 
     # A plan-limit refusal gets its own actionable result, ahead of the
@@ -1093,76 +1146,39 @@ def unwrap_http_result(
 
     message = result.get('message', default_message)
     if code in TRANSFER_MESSAGES:
-        if result.get('outcome_unknown') is True:
-            if code == 'webftp_storage_unavailable':
-                message = f'Storage is temporarily unavailable. {message}'
-        else:
+        if result.get('outcome_unknown') is not True:
             message = TRANSFER_MESSAGES[code]
-    server_reason = False
+        elif code == 'webftp_storage_unavailable':
+            message = f'Storage is temporarily unavailable. {message}'
+    explained = has_call  # the message already says what to do: no generic hint
     if has_call:
         message = rendering.typed_message or default_message
     elif rendering.typed_message and _is_agent_block(status_code, code):
         # The default may name a next call, and a block leaves none to make.
         message = rendering.typed_message
     elif code in COMMAND_ENV_REFUSAL_HINTS and body is not None:
-        names = body.get('refused_keys')
-        if (
-            status_code == HTTPStatus.BAD_REQUEST
-            and isinstance(names, list)
-            and all(
-                isinstance(name, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name)
-                for name in names
-            )
+        if status_code == HTTPStatus.BAD_REQUEST and _are_env_names(
+            names := body.get('refused_keys')
         ):
             error_kwargs['refused_keys'] = names
         # These policy messages name keys and reasons, never submitted values.
-        fields = body.get('field_errors')
-        entries = fields.get('non_field_errors') if isinstance(fields, dict) else None
-        if isinstance(entries, list):
-            messages = [
-                text
-                for entry in entries
-                if isinstance(entry, dict)
-                and isinstance(text := entry.get('message'), str)
-                and text
-                # Servers before the named refusal send DRF's default text.
-                and text != 'Invalid input.'
-            ]
-            if messages:
-                message = f'{message}: {" ".join(messages)}'
-                server_reason = True
-    hint = refusal.get('hint')
+        if reasons := _non_field_messages(body):
+            message = f'{message}: {" ".join(reasons)}'
+            explained = True
     if code is not None:
         error_kwargs['error_code'] = code
-        # The server's sentence already says what to do; the hint is the fallback.
-        if (
-            code == 'command_acl_moved'
-            and rendering.command_acl_delete
-            and not has_call
-        ):
-            # The shared server hint says where ACL writes moved. Add the
-            # operation the caller needs to perform there.
-            reason = (
-                hint
-                if isinstance(hint, str)
-                else 'Command ACLs are now managed on the command pre-approval ledger.'
-            )
-            hint = _with_refusal_hint(
-                reason,
-                f'{command_acl_revoke_handoff(serves_ledger_tools())} Do not retry this call.',
-            )
-        elif hint is None and not server_reason and not has_call:
-            hint = _ERROR_CODE_HINT.get(code)
-            if code == 'command_acl_moved' and serves_ledger_tools():
-                hint = COMMAND_ACL_MOVED_STDIO_HINT
-    if (
-        hint is None
-        and rendering.work_session_write
-        and status_code == HTTPStatus.BAD_REQUEST
-    ):
-        hint = _change_info_hint(code, body.get('field_errors') if body else None)
-    if hint is None and not server_reason and not has_call:
-        hint = refusal_hint(refusal.get('gate'), refusal.get('missing'))
+    change_info_hint = None
+    if rendering.work_session_write and status_code == HTTPStatus.BAD_REQUEST:
+        change_info_hint = _change_info_hint(
+            code, body.get('field_errors') if body else None
+        )
+    hint = _message_hint(
+        code,
+        refusal,
+        rendering,
+        explained=explained,
+        change_info_hint=change_info_hint,
+    )
     message = _with_refusal_hint(message, hint)
     if code in PAUSE_DENIAL_CODES and body is not None:
         # Only a person resumes a paused session; the console link stays with

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+from dataclasses import dataclass
 from http import HTTPStatus
 from types import TracebackType
 from typing import Self
@@ -75,12 +76,20 @@ def _error_body_for_log(response: httpx.Response) -> object:
         return redact_for_log(response.text)
 
 
+def _error_code_field(code: str | None) -> dict[str, JsonValue]:
+    return {'error_code': code} if code else {}
+
+
+def _is_idempotent(method: str) -> bool:
+    return method.upper() not in _NON_IDEMPOTENT_METHODS
+
+
 def _may_act_twice(
-    idempotent: bool, error: httpx.HTTPError, code: str | None = None
+    method: str, error: httpx.HTTPError, code: str | None = None
 ) -> bool:
     """Whether resending after `error` could repeat what the server already did;
     ``code`` is the 5xx body's error code, already parsed by the caller."""
-    if idempotent or isinstance(error, _NEVER_SENT_ERRORS):
+    if _is_idempotent(method) or isinstance(error, _NEVER_SENT_ERRORS):
         return False
     if isinstance(error, httpx.HTTPStatusError):
         return code not in _REJECTED_BEFORE_VIEW_CODES
@@ -99,6 +108,34 @@ def _outcome_unknown(
         ),
         'outcome_unknown': True,
     }
+
+
+@dataclass
+class _Backoff:
+    """The retry budget of one request: attempts made and the next delay."""
+
+    max_retries: int
+    delay: float
+    max_delay: float
+    multiplier: float
+    attempts: int = 0
+
+    async def wait(self, reason: str) -> bool:
+        """Count a failed attempt and sleep; False when no retry is left."""
+        self.attempts += 1
+        if self.attempts >= self.max_retries:
+            # Check before the log: no retry follows, and the caller logs the exhaustion.
+            return False
+        logger.warning(
+            '%s, retrying (%s/%s) in %ss',
+            reason,
+            self.attempts,
+            self.max_retries,
+            self.delay,
+        )
+        await asyncio.sleep(self.delay)
+        self.delay = min(self.delay * self.multiplier, self.max_delay)
+        return True
 
 
 async def _refuse_before_send(event: str, info: dict[str, object]) -> None:
@@ -209,63 +246,18 @@ class AlpaconHTTPClient:
         """Send with retry, but never resend a POST or PATCH that may have reached the
         server. Raises UpstreamAuthError on a 401 in remote JWT mode unless
         `reauth_on_401` is off, for a JWT that is not the session's own."""
-        # Prepare headers. No Content-Type here: httpx sets it when json_data is
-        # sent, and a proxy may refuse a bodyless request that declares one.
-        request_headers = {
-            'Accept': 'application/json',
-            'User-Agent': MCP_USER_AGENT,
-            # The agent behind this request, as it reported itself (#317).
-            **declared_agent_headers(),
-        }
-
-        if token:
-            if self._is_jwt(token):
-                request_headers['Authorization'] = f'Bearer {token}'
-            else:
-                request_headers['Authorization'] = f'token={token}'
-
-        if headers:
-            request_headers.update(headers)
-
-        # Set timeout
+        request_headers = self._request_headers(token, headers)
         request_timeout = httpx.Timeout(timeout or 10.0, connect=5.0)
-        idempotent = method.upper() not in _NON_IDEMPOTENT_METHODS
-
-        # Retry logic
-        retry_count = 0
-        retry_delay = self.retry_delay
-
-        async def backoff(reason: str) -> bool:
-            nonlocal retry_count, retry_delay
-            retry_count += 1
-            if retry_count >= self.max_retries:
-                # Check before the log: no retry follows, and the caller logs the exhaustion.
-                return False
-            logger.warning(
-                '%s, retrying (%s/%s) in %ss',
-                reason,
-                retry_count,
-                self.max_retries,
-                retry_delay,
-            )
-            await asyncio.sleep(retry_delay)
-            retry_delay = min(
-                retry_delay * self.backoff_multiplier, self.max_retry_delay
-            )
-            return True
-
+        backoff = _Backoff(
+            max_retries=self.max_retries,
+            delay=self.retry_delay,
+            max_delay=self.max_retry_delay,
+            multiplier=self.backoff_multiplier,
+        )
         has_policies = json_data is not None and 'sudo_policies' in json_data
-        logger.info('HTTP %s request to %s', method, url)
-        # Names and sizes only: a body carries the command a call runs, and
-        # the params the text a caller filtered by.
-        if logger.isEnabledFor(logging.DEBUG):
-            logger.debug('Request headers: %s', sorted(request_headers))
-            if params:
-                logger.debug('Request params: %s', redact_for_log(params))
-            if json_data:
-                logger.debug('Request body: %s', redact_for_log(json_data))
+        self._log_request(method, url, request_headers, params, json_data)
 
-        while retry_count < self.max_retries:
+        while backoff.attempts < self.max_retries:
             mfa_step_up.refuse_if_recorded()  # a refused call adds no side effects
             try:
                 client = await self._get_client()
@@ -278,124 +270,19 @@ class AlpaconHTTPClient:
                     timeout=request_timeout,
                     extensions={'trace': _refuse_before_send},
                 )
-
-                # Check for success
                 response.raise_for_status()
-                response_warning.record(response.headers)
-                if not idempotent:
-                    mfa_step_up.note_sent(f'{method.upper()} {urlsplit(url).path}')
-
-                # Log successful response
-                logger.info(
-                    'HTTP %s success - Status: %s, Content-Length: %s',
-                    method,
-                    response.status_code,
-                    len(response.content),
-                )
-                if logger.isEnabledFor(logging.DEBUG):
-                    logger.debug('Response headers: %s', sorted(response.headers))
-
-                # Return JSON response
-                if response.content:
-                    result: JsonValue = response.json()
-                    if logger.isEnabledFor(logging.DEBUG):
-                        logger.debug('Response body: %s', redact_for_log(result))
-                    if (
-                        response.status_code == HTTPStatus.ACCEPTED
-                        and method.upper() != 'GET'
-                        and isinstance(result, dict)
-                    ):
-                        return AcceptedWrite(result)
-                    return result
-                else:
-                    result = {'status': 'success', 'status_code': response.status_code}
-                    logger.debug('Empty response, returning: %s', result)
-                    return result
+                return self._read_success(method, url, response)
 
             except httpx.HTTPStatusError as e:
-                # Handle HTTP errors (4xx, 5xx)
-                logger.error(
-                    'HTTP %s error - Status: %s, URL: %s',
-                    method,
-                    e.response.status_code,
-                    url,
-                )
-                # Field names only, never the text: an upstream error can
-                # echo back what the request sent. A 401 logs nothing here.
-                if e.response.status_code != HTTPStatus.UNAUTHORIZED:
-                    logger.error('Response body: %s', _error_body_for_log(e.response))
-
-                # Let the bounded approval read honor Retry-After before any retry.
-                if (
-                    method == 'GET'
-                    and approval_wait.active()
-                    and e.response.status_code
-                    in (HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.SERVICE_UNAVAILABLE)
-                ):
-                    return {
-                        'error': _ERR_HTTP,
-                        'status_code': e.response.status_code,
-                        'retry_after': e.response.headers.get('Retry-After'),
-                    }
-                if e.response.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR:
-                    code = _error_code_of(e.response.text)
-                    code_field: dict[str, JsonValue] = (
-                        {'error_code': code} if code else {}
-                    )
-                    if _may_act_twice(idempotent, e, code):  # already logged above
-                        return _outcome_unknown(
-                            method,
-                            f'Server error {e.response.status_code}',
-                            error=_ERR_HTTP,
-                            status_code=e.response.status_code,
-                            **code_field,
-                        )
-
-                    # The WebFTP status poll owns the retry deadline. A second
-                    # backoff here would outlive that budget.
-                    if (
-                        method == 'GET'
-                        and e.response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
-                        and code == 'webftp_storage_unavailable'
-                        and urlsplit(url).path.endswith('/status/')
-                    ):
-                        return {
-                            'error': _ERR_HTTP,
-                            'status_code': e.response.status_code,
-                            **code_field,
-                        }
-
-                    # Server error - retry
-                    if await backoff('Server error'):
-                        continue
-
-                    error_response: dict[str, JsonValue] = {
-                        'error': _ERR_MAX_RETRIES,
-                        'status_code': e.response.status_code,
-                        'message': f'Server error after {self.max_retries} attempts',
-                        **code_field,
-                    }
-                    logger.error('Server error after all retries: %s', error_response)
-                    return error_response
-                else:
-                    # Client error - don't retry
-                    if (
-                        e.response.status_code == HTTPStatus.UNAUTHORIZED
-                        and reauth_on_401
-                    ):
-                        return self._handle_upstream_401(e, token=token)
-
-                    # No message: httpx's line would mask the tool's default_message.
-                    error_response = {
-                        'error': _ERR_HTTP,
-                        'status_code': e.response.status_code,
-                        'response': e.response.text,
-                    }
-                    logger.error(
-                        'Client error, not retrying - Status: %s',
-                        e.response.status_code,
-                    )
-                    return error_response
+                self._log_status_error(method, url, e.response)
+                if e.response.status_code == HTTPStatus.UNAUTHORIZED and reauth_on_401:
+                    return self._handle_upstream_401(e, token=token)
+                final = self._final_status_error(method, url, e)
+                if final is not None:
+                    return final
+                if await backoff.wait('Server error'):
+                    continue
+                return self._server_error_exhausted(e.response)
 
             except httpx.RequestError as e:
                 timed_out = isinstance(e, httpx.TimeoutException)
@@ -403,33 +290,20 @@ class AlpaconHTTPClient:
                 reason = (
                     'Request timed out' if timed_out else f'Network error: {detail}'
                 )
-                if _may_act_twice(idempotent, e):
+                if _may_act_twice(method, e):
                     logger.error('%s: %s, not resending', method, reason)
                     return _outcome_unknown(
                         method,
                         reason,
                         error=_ERR_TIMEOUT if timed_out else _ERR_REQUEST,
                     )
-
-                # Timeout or network error - retry
-                if await backoff(reason):
+                if await backoff.wait(reason):
                     continue
-
                 if timed_out:
-                    error_response = {
-                        'error': _ERR_TIMEOUT,
-                        'message': f'Request timed out after {self.max_retries} retries',
-                    }
-                    logger.error(
-                        'Request timeout after all retries: %s', error_response
-                    )
+                    logger.error('Request timeout after all retries')
                 else:
-                    error_response = {'error': _ERR_REQUEST, 'message': str(e)}
-                    logger.error(
-                        'Network error after all retries: %s',
-                        detail if has_policies else error_response,
-                    )
-                return error_response
+                    logger.error('Network error after all retries: %s', detail)
+                return self._network_error_exhausted(e)
 
             except MfaStepUpRequired:
                 raise  # raised before the request was sent
@@ -441,19 +315,174 @@ class AlpaconHTTPClient:
                 else:
                     logger.exception('Unexpected error: %s', e)
                 # It may have run: a 2xx whose body failed to parse lands here.
-                if not idempotent:
+                if not _is_idempotent(method):
                     return _outcome_unknown(
                         method, f'Unexpected error: {e}', error=_ERR_UNEXPECTED
                     )
                 return {'error': _ERR_UNEXPECTED, 'message': str(e)}
 
         # Every branch above returns, so this is only reached when max_retries <= 0
-        error_response = {
+        logger.error('Loop never ran - max_retries is %s', self.max_retries)
+        return {
             'error': _ERR_MAX_RETRIES,
             'message': f'Failed after {self.max_retries} attempts',
         }
-        logger.error('Loop never ran - max_retries is %s', self.max_retries)
+
+    @staticmethod
+    def _request_headers(
+        token: str | None, extra: dict[str, str] | None
+    ) -> dict[str, str]:
+        # No Content-Type here: httpx sets it when a JSON body is sent, and a
+        # proxy may refuse a bodyless request that declares one.
+        request_headers = {
+            'Accept': 'application/json',
+            'User-Agent': MCP_USER_AGENT,
+            # The agent behind this request, as it reported itself.
+            **declared_agent_headers(),
+        }
+        if token:
+            request_headers['Authorization'] = (
+                f'Bearer {token}'
+                if AlpaconHTTPClient._is_jwt(token)
+                else f'token={token}'
+            )
+        return {**request_headers, **(extra or {})}
+
+    @staticmethod
+    def _log_request(
+        method: str,
+        url: str,
+        headers: dict[str, str],
+        params: QueryParams | None,
+        json_data: RequestBody | None,
+    ) -> None:
+        logger.info('HTTP %s request to %s', method, url)
+        # Names and sizes only: a body carries the command a call runs, and
+        # the params the text a caller filtered by.
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug('Request headers: %s', sorted(headers))
+            if params:
+                logger.debug('Request params: %s', redact_for_log(params))
+            if json_data:
+                logger.debug('Request body: %s', redact_for_log(json_data))
+
+    @staticmethod
+    def _read_success(method: str, url: str, response: httpx.Response) -> JsonValue:
+        """The body of a 2xx, after recording its warnings and what was sent."""
+        response_warning.record(response.headers)
+        if not _is_idempotent(method):
+            mfa_step_up.note_sent(f'{method.upper()} {urlsplit(url).path}')
+        logger.info(
+            'HTTP %s success - Status: %s, Content-Length: %s',
+            method,
+            response.status_code,
+            len(response.content),
+        )
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug('Response headers: %s', sorted(response.headers))
+
+        if not response.content:
+            empty: JsonValue = {
+                'status': 'success',
+                'status_code': response.status_code,
+            }
+            logger.debug('Empty response, returning: %s', empty)
+            return empty
+
+        result: JsonValue = response.json()
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug('Response body: %s', redact_for_log(result))
+        accepted_write = (
+            response.status_code == HTTPStatus.ACCEPTED and method.upper() != 'GET'
+        )
+        if accepted_write and isinstance(result, dict):
+            return AcceptedWrite(result)
+        return result
+
+    @staticmethod
+    def _log_status_error(method: str, url: str, response: httpx.Response) -> None:
+        logger.error(
+            'HTTP %s error - Status: %s, URL: %s', method, response.status_code, url
+        )
+        # Field names only, never the text: an upstream error can
+        # echo back what the request sent. A 401 logs nothing here.
+        if response.status_code != HTTPStatus.UNAUTHORIZED:
+            logger.error('Response body: %s', _error_body_for_log(response))
+
+    @staticmethod
+    def _final_status_error(
+        method: str, url: str, error: httpx.HTTPStatusError
+    ) -> dict[str, JsonValue] | None:
+        """The error dict for a 4xx or 5xx that must not be retried here; None for a
+        server error that may be."""
+        response = error.response
+        status = response.status_code
+
+        # Let the bounded approval read honor Retry-After before any retry.
+        if (
+            method == 'GET'
+            and approval_wait.active()
+            and status in (HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.SERVICE_UNAVAILABLE)
+        ):
+            return {
+                'error': _ERR_HTTP,
+                'status_code': status,
+                'retry_after': response.headers.get('Retry-After'),
+            }
+
+        if status < HTTPStatus.INTERNAL_SERVER_ERROR:
+            logger.error('Client error, not retrying - Status: %s', status)
+            # No message: httpx's line would mask the tool's default_message.
+            return {
+                'error': _ERR_HTTP,
+                'status_code': status,
+                'response': response.text,
+            }
+
+        code = _error_code_of(response.text)
+        if _may_act_twice(method, error, code):
+            return _outcome_unknown(
+                method,
+                f'Server error {status}',
+                error=_ERR_HTTP,
+                status_code=status,
+                **_error_code_field(code),
+            )
+
+        # The WebFTP status poll owns the retry deadline. A second
+        # backoff here would outlive that budget.
+        if (
+            method == 'GET'
+            and status == HTTPStatus.SERVICE_UNAVAILABLE
+            and code == 'webftp_storage_unavailable'
+            and urlsplit(url).path.endswith('/status/')
+        ):
+            return {
+                'error': _ERR_HTTP,
+                'status_code': status,
+                **_error_code_field(code),
+            }
+        return None
+
+    def _server_error_exhausted(self, response: httpx.Response) -> dict[str, JsonValue]:
+        error_response: dict[str, JsonValue] = {
+            'error': _ERR_MAX_RETRIES,
+            'status_code': response.status_code,
+            'message': f'Server error after {self.max_retries} attempts',
+            **_error_code_field(_error_code_of(response.text)),
+        }
+        logger.error('Server error after all retries: %s', error_response)
         return error_response
+
+    def _network_error_exhausted(
+        self, error: httpx.RequestError
+    ) -> dict[str, JsonValue]:
+        if isinstance(error, httpx.TimeoutException):
+            return {
+                'error': _ERR_TIMEOUT,
+                'message': f'Request timed out after {self.max_retries} retries',
+            }
+        return {'error': _ERR_REQUEST, 'message': str(error)}
 
     async def get(
         self,
