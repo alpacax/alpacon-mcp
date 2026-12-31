@@ -18,7 +18,7 @@ import pytest
 
 from utils import setup_wizard, token_manager
 from utils.setup_wizard import save_config
-from utils.token_manager import TokenManager
+from utils.token_manager import TokenManager, token_file_id
 from utils.types import JsonValue
 
 LOCK_NAME = 'token.json.lock'
@@ -114,6 +114,18 @@ class TestUnusableFileIsNotOverwritten:
 
         assert result['status'] == 'error'
         assert path.read_text() == '{oops'
+
+    @pytest.mark.parametrize('value', [None, False, 0, '', [], ['kept'], 'note'])
+    def test_set_token_keeps_a_region_that_is_not_an_object(
+        self, token_file, tmp_path, value
+    ):
+        tm = token_file({'ap1': value})
+
+        result = tm.set_token('ap1', 'production', 'new')
+
+        assert result['status'] == 'error'
+        assert "'ap1'" in result['message']
+        assert json.loads((tmp_path / 'token.json').read_text()) == {'ap1': value}
 
 
 @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX file modes')
@@ -243,6 +255,36 @@ class TestSaving:
             other.name,
             LOCK_NAME,
         }
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='the lock file is open there')
+    @pytest.mark.parametrize('method', ['set_token', 'remove_token'])
+    @pytest.mark.parametrize('replaced', ['file', 'directory'])
+    def test_a_replacement_put_in_place_after_the_last_read_is_kept(
+        self, path, tmp_path, monkeypatch, method, replaced
+    ):
+        manager = TokenManager(config_file=str(path))
+        read = token_manager.read_token_file
+
+        def read_then_replace(name):
+            tokens = read(name)
+            other = tmp_path / 'other'
+            other.mkdir()
+            (other / path.name).write_text(self.BEFORE)
+            if replaced == 'file':
+                (other / path.name).replace(path)
+            else:
+                path.parent.rename(tmp_path / 'moved')
+                other.rename(path.parent)
+            return tokens
+
+        monkeypatch.setattr(token_manager, 'read_token_file', read_then_replace)
+        args = ('new',) if method == 'set_token' else ()
+
+        with pytest.raises(OSError, match='was replaced by another program'):
+            getattr(manager, method)('ap1', 'production', *args)
+
+        assert path.read_text() == self.BEFORE
+        assert manager.get_token('ap1', 'production') == 'old'
 
     def test_a_file_created_after_the_last_read_is_kept(self, tmp_path, monkeypatch):
         path = tmp_path / 'token.json'
@@ -429,7 +471,8 @@ class TestConcurrentSaves:
             setup_wizard, 'write_token_file', write_after_the_second_started
         )
         if first == 'wizard':
-            setup_wizard._save_token(path, 'ap1', 'first', '1', None)
+            seen = token_file_id(path)
+            setup_wizard._save_token(path, 'ap1', 'first', '1', None, seen)
         else:
             manager.set_token('ap1', 'first', '1')
         second.join()

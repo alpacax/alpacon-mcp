@@ -425,3 +425,63 @@ def test_a_region_that_is_not_an_object_stops_the_command(
     assert exited.value.code == 1
     assert home_token_file.read_text() == '{"ap1": "production"}'
     assert "'ap1'" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(('command', 'answers'), WRITERS)
+@pytest.mark.parametrize('content', ['{}', None], ids=['same-content', 'no-file'])
+def test_a_directory_replaced_during_the_prompts_gets_no_token(
+    home_token_file, tmp_path, capsys, command, answers, content
+):
+    directory, other, moved = home_token_file.parent, tmp_path / 'b', tmp_path / 'a'
+    other.mkdir()
+    if content is not None:
+        home_token_file.write_text(content)
+        (other / 'token.json').write_text(content)
+
+    def replace_then_answer(prompt):
+        directory.rename(moved)
+        other.rename(directory)
+        return 'new'
+
+    with pytest.raises(SystemExit) as exited:
+        _run(command, answers, getpass=replace_then_answer)
+
+    assert exited.value.code == 1
+    assert 'was replaced while you were answering' in capsys.readouterr().out
+    for path in (home_token_file, moved / 'token.json'):
+        assert (path.read_text() if path.exists() else None) == content
+
+
+@pytest.mark.parametrize(('command', 'answers'), WRITERS)
+def test_a_file_replaced_during_the_prompts_gets_no_token(
+    home_token_file, tmp_path, command, answers
+):
+    home_token_file.write_text('{}')
+    other = tmp_path / 'other.json'
+    other.write_text('{}')
+
+    def replace_then_answer(prompt):
+        other.replace(home_token_file)
+        return 'new'
+
+    with pytest.raises(SystemExit) as exited:
+        _run(command, answers, getpass=replace_then_answer)
+
+    assert exited.value.code == 1
+    assert home_token_file.read_text() == '{}'
+
+
+@pytest.mark.parametrize(('command', 'answers'), WRITERS)
+def test_a_first_file_created_during_the_prompts_is_added_to(
+    home_token_file, command, answers
+):
+    """As when two commands start before there is a token.json."""
+
+    def create_then_answer(prompt):
+        home_token_file.write_text('{"ap1": {"other": "o"}}')
+        return 'new'
+
+    _run(command, answers, getpass=create_then_answer)
+
+    saved = json.loads(home_token_file.read_text())
+    assert saved == {'ap1': {'other': 'o', 'production': 'new'}}

@@ -11,10 +11,13 @@ from .error_handler import SERVED_REGIONS, validate_region_format
 from .http_client import AlpaconHTTPClient
 from .token_manager import (
     TokenFileError,
+    TokenFileId,
     TokenManager,
     entry_with_token,
     pinned_urls,
     read_token_file,
+    region_workspaces,
+    token_file_id,
     token_file_locked,
     use_token_file,
     write_token_file,
@@ -77,13 +80,10 @@ def _workspaces(
     config: dict[str, JsonValue], region: str, config_path: Path
 ) -> dict[str, JsonValue]:
     """The region's workspaces, added to config if absent. Exits if not an object."""
-    workspaces = config.setdefault(region, {})
-    if not isinstance(workspaces, dict):
-        _stop_unsaved(
-            f"'{region}' in {config_path} must hold a JSON object of workspaces",
-            'Fix it, then run the command again.',
-        )
-    return workspaces
+    try:
+        return region_workspaces(config, region, config_path)
+    except TokenFileError as e:
+        _stop_unsaved(str(e), 'Fix it, then run the command again.')
 
 
 def _confirm_address(region: str, workspace: str, entry: JsonValue) -> str | None:
@@ -109,11 +109,21 @@ def _confirm_address(region: str, workspace: str, entry: JsonValue) -> str | Non
 
 
 def _save_token(
-    config_path: Path, region: str, workspace: str, token: str, replaced: JsonValue
+    config_path: Path,
+    region: str,
+    workspace: str,
+    token: str,
+    replaced: JsonValue,
+    seen: TokenFileId,
 ) -> None:
     """Store the token in the file as it is now, since it may have changed while the
-    prompts were open. Exits if the entry is no longer the one the user saw."""
-    with token_file_locked(config_path) as missing:
+    prompts were open. Exits if the file or the entry is no longer the one seen."""
+    with token_file_locked(config_path) as found:
+        if found.replaced_since(seen):
+            _stop_unsaved(
+                f'{config_path} or its directory was replaced while you were answering',
+                'Check that it is the file you want, then run the command again.',
+            )
         config = _load_config_to_update(config_path)
         workspaces = _workspaces(config, region, config_path)
         # As text, since True == 1 in Python
@@ -126,7 +136,7 @@ def _save_token(
             )
         workspaces[workspace] = entry_with_token(replaced, token)
         try:
-            save_config(config, config_path, create=missing)
+            save_config(config, config_path, found)
         except FileExistsError:
             _stop_unsaved(
                 f'{config_path} was created while this command was saving',
@@ -150,9 +160,9 @@ def _load_config_to_list(config_path: Path) -> dict[str, dict[str, JsonValue]]:
 
 
 def save_config(
-    config: dict[str, JsonValue], config_path: Path, create: bool = False
+    config: dict[str, JsonValue], config_path: Path, found: TokenFileId | None = None
 ) -> None:
-    write_token_file(config, config_path, create)
+    write_token_file(config, config_path, found)
 
 
 def test_connection(
@@ -230,6 +240,7 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
         print(f'📁 Using global config: {config_path}')
 
     # Load existing config
+    seen = token_file_id(config_path)
     config = _load_config_to_update(config_path)
 
     # Get region
@@ -255,7 +266,7 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
 
     # Save config
     try:
-        _save_token(config_path, region, workspace, token, entry)
+        _save_token(config_path, region, workspace, token, entry, seen)
         print('\n✅ Configuration saved!')
         print(f'   📁 Location: {config_path}')
     except Exception as e:
@@ -325,6 +336,7 @@ def add_workspace() -> None:
     force_local = choice == '2'
     config_path = get_local_config_path() if force_local else get_global_config_path()
 
+    seen = token_file_id(config_path)
     config = _load_config_to_update(config_path)
 
     region = input('\nEnter region (default: ap1): ').strip() or 'ap1'
@@ -356,7 +368,7 @@ def add_workspace() -> None:
         return
 
     try:
-        _save_token(config_path, region, workspace, token, entry)
+        _save_token(config_path, region, workspace, token, entry, seen)
         print(f"\n✅ Workspace '{workspace}' added!")
         print(f'   📁 Location: {config_path}')
 
