@@ -63,6 +63,51 @@ def _is_plain_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _is_timezone_name(value: object) -> bool:
+    if not isinstance(value, str) or not value or len(value) > 64:
+        return False
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError):
+        return False
+    return True
+
+
+def _is_weekday_list(value: object) -> bool:
+    return (
+        isinstance(value, list)
+        and bool(value)
+        and all(_is_plain_int(day) and 0 <= day <= 6 for day in value)
+        and len(set(value)) == len(value)
+    )
+
+
+def _validate_rollout_window(window: object) -> str | None:
+    """Check the policy's `window`; returns an error message, or None."""
+    prefix = 'agent_rollout_policy.window'
+    if not isinstance(window, dict) or not set(window) <= _ROLLOUT_WINDOW_KEYS:
+        return (
+            f'{prefix} must be an object with only '
+            "'days', 'start_hour', 'length_hours', 'timezone' keys."
+        )
+    if 'days' in window and not _is_weekday_list(window['days']):
+        return (
+            f'{prefix}.days must be a non-empty '
+            'list of distinct integers 0-6 (Monday is 0).'
+        )
+    if 'start_hour' in window:
+        start_hour = window['start_hour']
+        if not _is_plain_int(start_hour) or not 0 <= start_hour <= 23:
+            return f'{prefix}.start_hour must be an integer 0-23.'
+    if 'length_hours' in window:
+        length_hours = window['length_hours']
+        if not _is_plain_int(length_hours) or not 1 <= length_hours <= 24:
+            return f'{prefix}.length_hours must be an integer 1-24.'
+    if 'timezone' in window and not _is_timezone_name(window['timezone']):
+        return f'{prefix}.timezone must be a valid IANA timezone name.'
+    return None
+
+
 def _validate_rollout_policy(policy: object) -> str | None:
     """Check an `agent_rollout_policy` write locally; returns an error message, or None.
     The server can still refuse a valid shape by state, e.g. `n_minus_1`."""
@@ -82,52 +127,7 @@ def _validate_rollout_policy(policy: object) -> str | None:
             "or 'manual'."
         )
     if 'window' in policy:
-        window = policy['window']
-        if not isinstance(window, dict) or not set(window) <= _ROLLOUT_WINDOW_KEYS:
-            return (
-                'agent_rollout_policy.window must be an object with only '
-                "'days', 'start_hour', 'length_hours', 'timezone' keys."
-            )
-        if 'days' in window:
-            days = window['days']
-            if (
-                not isinstance(days, list)
-                or not days
-                or not all(_is_plain_int(day) and 0 <= day <= 6 for day in days)
-                or len(set(days)) != len(days)
-            ):
-                return (
-                    'agent_rollout_policy.window.days must be a non-empty '
-                    'list of distinct integers 0-6 (Monday is 0).'
-                )
-        if 'start_hour' in window:
-            start_hour = window['start_hour']
-            if not _is_plain_int(start_hour) or not 0 <= start_hour <= 23:
-                return 'agent_rollout_policy.window.start_hour must be an integer 0-23.'
-        if 'length_hours' in window:
-            length_hours = window['length_hours']
-            if not _is_plain_int(length_hours) or not 1 <= length_hours <= 24:
-                return (
-                    'agent_rollout_policy.window.length_hours must be an integer 1-24.'
-                )
-        if 'timezone' in window:
-            timezone_name = window['timezone']
-            if (
-                not isinstance(timezone_name, str)
-                or not timezone_name
-                or len(timezone_name) > 64
-            ):
-                return (
-                    'agent_rollout_policy.window.timezone must be a valid '
-                    'IANA timezone name.'
-                )
-            try:
-                ZoneInfo(timezone_name)
-            except (ZoneInfoNotFoundError, ValueError):
-                return (
-                    'agent_rollout_policy.window.timezone must be a valid '
-                    'IANA timezone name.'
-                )
+        return _validate_rollout_window(policy['window'])
     return None
 
 

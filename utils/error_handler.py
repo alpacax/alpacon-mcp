@@ -67,7 +67,7 @@ def validate_region_format(region: object) -> TypeGuard[Region]:
     return region in VALID_REGIONS
 
 
-def validate_uuid_format(value: str) -> bool:
+def validate_uuid_format(value: object) -> bool:
     if not value or not isinstance(value, str):
         return False
 

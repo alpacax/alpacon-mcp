@@ -370,6 +370,58 @@ def _published_region(
     )
 
 
+def _argument_error(arguments: Mapping[str, object]) -> ToolErrorResponse | None:
+    """The first invalid identifier or pagination argument's error, or None. An
+    omitted optional argument is None and passes."""
+    server_id = arguments.get('server_id')
+    if server_id is not None and not validate_uuid_format(server_id):
+        return format_validation_error('server_id', server_id)
+
+    # 'servers' carries server UUIDs sent in request bodies.
+    # Tuple order is the reporting order when both are invalid.
+    for field in ('server_ids', 'servers'):
+        value = arguments.get(field)
+        if value is not None and (error := _validate_uuid_list(field, value)):
+            return error
+
+    # session_id is interpolated into URL paths, so reject non-UUID values that could retarget the request.
+    session_id = arguments.get('session_id')
+    if session_id is not None and not validate_uuid_format(session_id):
+        return format_validation_error('session_id', session_id)
+
+    # Every other *_id may be interpolated into an endpoint path. Not all are
+    # UUIDs upstream, so reject only what escapes the path segment.
+    checked_elsewhere = _UUID_IDENTIFIERS | _EXEMPT_IDENTIFIERS
+    for field, value in arguments.items():
+        if value is None or field in checked_elsewhere or not field.endswith('_id'):
+            continue
+        if error := validate_path_identifier(field, value):
+            return error
+
+    for field in _PAGINATION_FIELDS:
+        value = arguments.get(field)
+        if value is not None and (error := _validate_positive_int(field, value)):
+            return error
+    return None
+
+
+def _published_signature(
+    signature: inspect.Signature, requires_workspace: bool
+) -> inspect.Signature:
+    """The signature clients see: no catch-all, which the SDK would publish as a
+    required field, and the served rules on region and workspace."""
+    published = []
+    for param in signature.parameters.values():
+        if param.kind is inspect.Parameter.VAR_KEYWORD:
+            continue
+        if param.name == 'region':
+            param = _published_region(param, requires_workspace)
+        elif param.name == 'workspace' and requires_workspace:
+            param = _published_workspace(param)
+        published.append(param)
+    return signature.replace(parameters=published)
+
+
 def with_token_validation[**P, R](
     func: Callable[P, Awaitable[R]], requires_workspace: bool = True
 ) -> Callable[P, Awaitable[ToolResult[R]]]:
@@ -456,49 +508,8 @@ def with_token_validation[**P, R](
         if region and not validate_region_format(region):
             return format_validation_error('region', region)
 
-        # Validate server_id format if present
-        server_id = arguments.get('server_id')
-        if server_id is not None and not validate_uuid_format(server_id):
-            return format_validation_error('server_id', server_id)
-
-        # 'servers' carries server UUIDs sent in request bodies.
-        # Tuple order is the reporting order when both are invalid.
-        for field in ('server_ids', 'servers'):
-            value = arguments.get(field)
-            if value is not None:
-                validation_error = _validate_uuid_list(field, value)
-                if validation_error:
-                    return validation_error
-
-        # session_id is interpolated into URL paths, so reject non-UUID values that could retarget the request.
-        session_id = arguments.get('session_id')
-        if session_id is not None and not validate_uuid_format(session_id):
-            return format_validation_error('session_id', session_id)
-
-        # Every other *_id may be interpolated into an endpoint path. Their
-        # upstream format is not always a UUID, so reject only what escapes the
-        # path segment rather than requiring one.
-        for field, value in arguments.items():
-            if (
-                field in _UUID_IDENTIFIERS
-                or field in _EXEMPT_IDENTIFIERS
-                or not field.endswith('_id')
-            ):
-                continue
-            # None is an omitted optional argument, not a bad type.
-            if value is None:
-                continue
-            path_error = validate_path_identifier(field, value)
-            if path_error:
-                return path_error
-
-        for field in _PAGINATION_FIELDS:
-            value = arguments.get(field)
-            if value is None:
-                continue
-            pagination_error = _validate_positive_int(field, value)
-            if pagination_error:
-                return pagination_error
+        if invalid := _argument_error(arguments):
+            return invalid
 
         extra_kwargs = bound_args.arguments.get(catch_all, {})
 
@@ -526,17 +537,9 @@ def with_token_validation[**P, R](
         # bound_args carries a positional or keyword region alike
         return await func(*bound_args.args, **bound_args.kwargs)
 
-    # The SDK publishes a VAR_KEYWORD as a required field, not a catch-all.
-    new_params = []
-    for p in original_sig.parameters.values():
-        if p.name == catch_all:
-            continue
-        if p.name == 'region':
-            p = _published_region(p, requires_workspace)
-        elif p.name == 'workspace' and requires_workspace:
-            p = _published_workspace(p)
-        new_params.append(p)
-    wrapper.__signature__ = original_sig.replace(parameters=new_params)  # type: ignore[attr-defined]
+    wrapper.__signature__ = _published_signature(  # type: ignore[attr-defined]
+        original_sig, requires_workspace
+    )
 
     return wrapper
 
