@@ -1294,7 +1294,7 @@ Preview a session modification that carries an execution plan, without applying 
 
 Each step of `execution_plan` runs on one `server` (UUID) as one `username`, with an optional `groupname`. A step is either an exact `line`, with an optional `shell` (`system`, the default and the only shell a plan step may name), or a `file` run (`interpreter`, `path`, `content` and optional `args`), never both. `proposed_class` is `read`, `write` or `destructive`. `expected_result` says what the step shows when it works, and `evidence_steps` lists the earlier steps it relies on, ascending; a step's order is its place in the list, counted from 0. The steps are sent as given: this MCP server checks none of them, and Alpacon decides.
 
-When the session already had an approved plan, stopped or not, the new one takes over what that plan ran. The list starts with `{"carried": <order>}`, and no other key, for each step of the last approved plan that completed or is still running, in order; `<order>` is the step's order in that plan. Those steps are not run again, and Alpacon copies the rest of each one. The new steps follow, at least one, with a step that failed or never ran written in full if it is still needed. Carried steps count in the order, so `evidence_steps` may name them:
+When the session already had an approved plan, stopped or not, the new one takes over what that plan ran. The list starts with `{"carried": <order>}` for each step of the last approved plan that completed or is still running, in order; `<order>` is the step's order in that plan. Those steps are not run again, and Alpacon copies the rest of each one. The new steps follow, at least one, with a step that failed or never ran written in full if it is still needed. Carried steps count in the order, so `evidence_steps` may name them:
 
 ```json
 [
@@ -1305,6 +1305,18 @@ When the session already had an approved plan, stopped or not, the new one takes
 ```
 
 A list that starts any other way is refused with `error_code: work_session_execution_plan_carried_steps_mismatch` (409), and `details.carried_steps` lists the orders to carry, empty when there are none. This **requires an Alpacon server release that accepts carried steps**.
+
+A carried item may also hold `"rerun": true`, and no other key. It proposes to run that completed step again in its own place, as it was approved:
+
+```json
+[
+  {"carried": 0},
+  {"carried": 1, "rerun": true},
+  {"server": "<uuid>", "username": "deploy", "line": "sudo systemctl restart nginx", "proposed_class": "write", "evidence_steps": [1]}
+]
+```
+
+Every approver who votes has to select the step, or it stays done. `false` is refused, so leave the key out of a step that should not run again. A plan of carried items alone is refused, reruns included: at least one new step has to follow. A step that still runs is refused with `error_code: work_session_execution_plan_rerun_running` (409), and `details.steps` lists the orders of those steps; send the plan again once they end. This **requires an Alpacon server release that accepts `rerun`**.
 
 Nothing is applied or stored: the session keeps its fields, no approval request is opened and no evaluation is recorded. Every call evaluates each step again and counts toward the workspace's AI usage, so preview after changing the plan or the session, not to poll. Alpacon answers once it has evaluated every step, so the tool waits up to 100 seconds. If no answer arrives, the error carries `outcome_unknown: true` and a `next_action`: nothing was applied, but previewing again counts toward the AI usage again. `data` is the server's answer unchanged:
 

@@ -306,6 +306,79 @@ class TestWorkSessionPreviewUpdate:
         assert 'details.carried_steps' in str(body['message'])
         assert len(sent) == 1
 
+    @pytest.mark.parametrize(
+        'item',
+        [
+            pytest.param({'carried': 1, 'rerun': True}, id='proposed'),
+            pytest.param({'carried': 1}, id='left-out'),
+            # Alpacon refuses these, so they have to reach it as written.
+            pytest.param({'carried': 1, 'rerun': False}, id='false'),
+            pytest.param({'carried': 1, 'rerun': 'true'}, id='text'),
+            pytest.param({'carried': 1, 'rerun': None}, id='null'),
+            pytest.param(
+                {'carried': 1, 'rerun': 'true', **_PLAN[0]}, id='text-on-a-whole-step'
+            ),
+        ],
+    )
+    async def test_a_proposed_rerun_goes_out_as_given(
+        self, patched_http_client, mock_token_for_integration, item
+    ) -> None:
+        answer = {'decision': 'allowed', 'sudo_gaps': [], 'advice': []}
+        sent: list[dict[str, object]] = []
+        patched_http_client.set_handler(_preview_handler(HTTPStatus.OK, answer, sent))
+        plan = [{'carried': 0}, item, _PLAN[1]]
+
+        result = await mcp.call_tool(
+            _TOOL,
+            {
+                'session_id': _SESSION_ID,
+                'workspace': 'testworkspace',
+                'region': 'ap1',
+                'execution_plan': plan,
+            },
+        )
+
+        assert _structured(result) == {**_SUCCESS_CONTEXT, 'data': answer}
+        assert sent == [{'execution_plan': plan}]
+
+    async def test_the_carried_item_publishes_an_optional_rerun(self) -> None:
+        (tool,) = [t for t in await mcp.list_tools() if t.name == _TOOL]
+        item = tool.input_schema['$defs']['ExecutionPlanCarriedStepInput']
+
+        assert item['properties']['rerun']['type'] == 'boolean'
+        assert item['properties']['rerun']['description']
+        assert item['required'] == ['carried']
+
+    async def test_a_rerun_of_a_running_step_names_the_step(
+        self, patched_http_client, mock_token_for_integration
+    ) -> None:
+        refusal = {
+            'code': 'work_session_execution_plan_rerun_running',
+            'steps': [0],
+        }
+        sent: list[dict[str, object]] = []
+        patched_http_client.set_handler(
+            _preview_handler(HTTPStatus.CONFLICT, refusal, sent)
+        )
+
+        result = await mcp.call_tool(
+            _TOOL,
+            {
+                'session_id': _SESSION_ID,
+                'workspace': 'testworkspace',
+                'region': 'ap1',
+                'execution_plan': [{'carried': 0, 'rerun': True}, _PLAN[1]],
+            },
+        )
+
+        body = _structured(result)
+        assert body['status'] == 'error'
+        assert body['status_code'] == HTTPStatus.CONFLICT
+        assert body['error_code'] == refusal['code']
+        assert body['details'] == refusal
+        assert 'details.steps' in str(body['message'])
+        assert len(sent) == 1
+
     async def test_sudo_policies_go_out_as_given(
         self, patched_http_client, mock_token_for_integration
     ) -> None:
