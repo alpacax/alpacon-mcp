@@ -334,7 +334,7 @@ Comprehensive health overview for one server; for many servers at once, use `lis
 
 **Parameters:**
 - `server_id` (string): Server UUID
-- `hours` (integer, default: 12, max: 12): Number of hours back to get metrics; the realtime endpoints keep only the last 12 hours, so a larger value is clamped to 12
+- `hours` (integer, default: 12, min: 1, max: 12): Number of hours back to get metrics; a value below 1 is refused, and the realtime endpoints keep only the last 12 hours, so a larger value is clamped to 12
 - `region` (`ap1` or `us1`, optional): Region name; resolved from the workspace when omitted
 - `workspace` (string): Workspace name
 
@@ -837,7 +837,7 @@ If the submitted row is marked `work_session_paused: true` or carries denial cod
 `requires_human_approval: true` and a stop `next_action` only while that session is paused.
 
 **Parameters:**
-- `server_ids` (array): List of server IDs
+- `server_ids` (array): List of server IDs; a repeated ID counts once and runs the command once
 - `command` (string): Command to execute; must not be empty or whitespace-only. The same sudo rule as `execute_command` applies, per server: a needless `sudo` prefix is denied at once on that server, and either a person has to clear it before a rerun or no one can
 - `workspace` (string): Workspace name
 - `shell` (string, default: "system"): Shell type
@@ -975,7 +975,7 @@ To run a script on the server, do not upload it first: `execute_file` with `writ
 
 **Parameters:**
 - `server_id` (string): Server UUID
-- `local_file_paths` (array): Absolute paths to local files; must not be empty
+- `local_file_paths` (array): Absolute paths to local files; must not be empty, and no two may share a file name because every file lands in `remote_directory`
 - `remote_directory` (string): Absolute directory on server that receives every file
 - `workspace` (string): Workspace name
 - `username` (string, optional): Username (defaults to authenticated user)

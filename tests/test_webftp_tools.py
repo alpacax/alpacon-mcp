@@ -1231,6 +1231,24 @@ class TestWebFtpBulkUpload:
         httpx_cls.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_bulk_upload_refuses_files_that_would_overwrite_each_other(
+        self, mock_http_client, mock_token_manager
+    ):
+        is_file, os_access, os_stat = self._patch_local_file_checks()
+        with is_file, os_access, os_stat:
+            result = await webftp_bulk_upload(
+                server_id=VALID_SERVER_ID,
+                local_file_paths=['/one/app.conf', '/two/app.conf', '/two/b.txt'],
+                remote_directory='/remote/',
+                workspace='ws',
+            )
+
+        assert result['status'] == 'error'
+        assert 'app.conf' in result['message']
+        assert 'b.txt' not in result['message']
+        mock_http_client.post.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_bulk_upload_partial_success(
         self, mock_http_client, mock_token_manager
     ):
