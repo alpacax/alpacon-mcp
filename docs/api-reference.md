@@ -1328,7 +1328,7 @@ The session's assignee and their agent may stop its plan, and so may a person wh
 |---|---|
 | `revision_number` | The plan that stopped |
 | `stopped_at` | When it stopped |
-| `stop_reason` | `agent` or `operator` for a stop the agent or a person asked for; otherwise what stopped the plan: `step_failed`, `step_not_run`, `unknown_completion` or `confirmation_declined` |
+| `stop_reason` | `agent` or `operator` for a stop the agent or a person asked for; otherwise what stopped the plan: `step_failed`, `step_not_run`, `unknown_completion`, `confirmation_declined` or `content_changed` (a step's script no longer matched what was approved) |
 | `stopped_by` | The user who stopped it, or `null` |
 
 Repeating the call is safe: a plan that already stopped returns its first stop, whoever asked. If no answer arrives, the error carries `outcome_unknown: true` and a `next_action` to send the same call again. A revision that is not the session's running plan stops nothing and is refused with `status_code: 409` and `error_code: work_session_execution_plan_not_running`: it waits for approval, was rejected or replaced, or there is no plan.
