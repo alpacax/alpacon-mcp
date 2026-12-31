@@ -2,11 +2,13 @@
 
 import json
 import locale
+import logging
 import sys
 from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
+import httpx
 import pytest
 
 from utils import setup_wizard, token_manager
@@ -675,3 +677,34 @@ def test_credentials_are_not_sent_for_a_workspace_name_that_changes_the_host(
         run_test_credentials()
 
     request.assert_not_called()
+
+
+@pytest.mark.parametrize('source', ['entry', 'variable'])
+@pytest.mark.parametrize(('command', 'answers'), WRITERS)
+def test_the_connection_test_logs_no_url_path(
+    home_token_file, monkeypatch, capsys, caplog, command, answers, source
+):
+    monkeypatch.setattr(token_manager, 'get_token_manager', REAL_GET_TOKEN_MANAGER)
+    url = 'https://api.example.com/s3cret'
+    entry = {'token': 'old', 'url': url} if source == 'entry' else 'old'
+    home_token_file.write_text(json.dumps({'ap1': {'production': entry}}))
+    if source == 'variable':
+        monkeypatch.setenv(ADDRESS_VARIABLE, url)
+    send = AsyncMock(return_value=httpx.Response(200, json={'results': []}))
+
+    with (
+        caplog.at_level(logging.DEBUG),
+        caplog.at_level(logging.DEBUG, logger='alpacon_mcp'),
+        patch('builtins.input', side_effect=answers),
+        patch('utils.setup_wizard.getpass', return_value='new'),
+        patch('httpx.AsyncHTTPTransport.handle_async_request', send),
+    ):
+        command()
+
+    sent_to = send.call_args.args[0].url
+    assert sent_to == 'https://api.example.com/api/servers/servers/'
+    messages = [record.getMessage() for record in caplog.records]
+    assert 'Using the base URL set for production.ap1' in messages
+    captured = capsys.readouterr()
+    assert 'Connection test successful' in captured.out
+    assert 's3cret' not in '\n'.join([*messages, captured.out, captured.err])

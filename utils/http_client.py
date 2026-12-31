@@ -186,7 +186,8 @@ class AlpaconHTTPClient:
 
         override = get_token_manager().get_base_url_override(region, workspace)
         if isinstance(override, str) and override:
-            logger.debug('Using configured base URL override: %s', override)
+            # not the value: its path can hold a credential
+            logger.debug('Using the base URL set for %s.%s', workspace, region)
             return override
 
         base_url = derived_base_url(region, workspace)
