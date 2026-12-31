@@ -915,6 +915,7 @@ class TestFinishedScriptPointsAtExecuteFile:
             'base64 -d a | node load.js',
             'base64 -d a | python3 "load.py"',
             "base64 -d a | ruby -e 'x = STDIN.read' -e 'puts x'",
+            'base64 -d data >> /tmp/x.sh\nbash -n /tmp/x.sh',
             'sudo bash /srv/x.sh',
             'cd /srv && bash /srv/x.sh',
             "bash /srv/x.sh 'a b'",

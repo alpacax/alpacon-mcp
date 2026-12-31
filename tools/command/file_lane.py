@@ -136,7 +136,7 @@ _SCRIPT_SINK_RE = re.compile(
     rf'\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?{_SCRIPT_INTERPRETERS}\b'
     rf'|(?:>|\btee\s)\s*\S+{_SCRIPT_SUFFIXES}\b'
 )
-_SAVED_SCRIPT_RE = re.compile(rf'(?:>|\btee\s)\s*[^\s>]+{_SCRIPT_SUFFIXES}\b')
+_SAVED_SCRIPT_RE = re.compile(rf'(?:>{{1,2}}|\btee\s)\s*[^\s>]+{_SCRIPT_SUFFIXES}\b')
 # The patterns below read a pipeline that only handles decoded data. What they do
 # not match keeps the hint.
 #: Before the decoder: a group or a substitution, whose output may go to a shell.
