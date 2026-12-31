@@ -541,9 +541,19 @@ def test_a_client_opens_the_file_name_with_a_trailing_space(
         'user:s3cret@api.example.com',
         'https://api.example.com/?key=s3cret',
         'https://user:s3cret',
+        'https://api.example.com:0/s3cret',
+        'https://api.example.com:65536/s3cret',
         'ftp://api.example.com/s3cret',
     ],
-    ids=['user', 'user-without-scheme', 'query', 'invalid-port', 'not-http'],
+    ids=[
+        'user',
+        'user-without-scheme',
+        'query',
+        'invalid-port',
+        'port-too-low',
+        'port-too-high',
+        'not-http',
+    ],
 )
 @pytest.mark.parametrize(('command', 'answers'), WRITERS)
 def test_an_address_that_may_hold_a_credential_is_refused_unshown(
@@ -567,16 +577,18 @@ def test_an_address_that_may_hold_a_credential_is_refused_unshown(
     assert ADDRESS_VARIABLE in output
 
 
+@pytest.mark.parametrize('port', [1, 65535])
 def test_an_address_is_shown_and_printed_without_its_path(
-    home_token_file, monkeypatch, capsys
+    home_token_file, monkeypatch, capsys, port
 ):
-    monkeypatch.setenv(ADDRESS_VARIABLE, 'https://api.example.com:8443/s3cret')
+    origin = f'https://api.example.com:{port}'
+    monkeypatch.setenv(ADDRESS_VARIABLE, f'{origin}/s3cret')
 
     _run(run_setup_wizard, ['ap1', 'production', 'y'])
 
     output = capsys.readouterr().out
-    assert 'pinned to "https://api.example.com:8443"' in output
-    assert _printed_env(output) == {ADDRESS_VARIABLE: 'https://api.example.com:8443'}
+    assert f'pinned to "{origin}"' in output
+    assert _printed_env(output) == {ADDRESS_VARIABLE: origin}
     assert 's3cret' not in output
 
 

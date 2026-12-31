@@ -159,6 +159,8 @@ def request_origin(base_url: str) -> str:
         raise ValueError('holds user information or a query, which can be a credential')
     if url.scheme not in ('http', 'https') or not url.raw_host:
         raise ValueError('is not a valid URL')
+    if url.port is not None and not 1 <= url.port <= 65535:  # httpx takes any integer
+        raise ValueError('is not a valid URL')
     return f'{url.scheme}://{url.netloc.decode("ascii")}'
 
 
