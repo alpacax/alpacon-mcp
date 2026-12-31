@@ -2,6 +2,7 @@
 
 import json
 import locale
+import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -487,6 +488,48 @@ def test_a_first_file_created_during_the_prompts_is_added_to(
     assert saved == {'ap1': {'other': 'o', 'production': 'new'}}
 
 
+def _printed_env(output):
+    printed = json.loads(output.split('```json')[1].split('```')[0])
+    return printed['mcpServers']['alpacon'].get('env')
+
+
+@pytest.mark.parametrize(
+    ('options', 'saved_to'),
+    [
+        ({}, None),
+        ({'force_local': True}, 'config/token.json'),
+        ({'custom_path': 'mine.json'}, 'mine.json'),
+    ],
+    ids=['global', 'local', 'custom'],
+)
+def test_the_printed_configuration_names_a_file_discovery_can_miss(
+    home_token_file, tmp_path, capsys, options, saved_to
+):
+    _run(lambda: run_setup_wizard(**options), ['ap1', 'production'])
+
+    env = _printed_env(capsys.readouterr().out)
+    if saved_to is None:
+        assert env is None
+    else:
+        assert env == {'ALPACON_MCP_CONFIG_FILE': str(tmp_path / saved_to)}
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Windows drops the space')
+def test_a_client_opens_the_file_name_with_a_trailing_space(
+    home_token_file, tmp_path, monkeypatch, capsys
+):
+    (tmp_path / 'mine.json').write_text('{"ap1": {"production": "another-account"}}')
+
+    _run(
+        lambda: run_setup_wizard(custom_path=str(tmp_path / 'mine.json ')),
+        ['ap1', 'production'],
+    )
+
+    for name, value in _printed_env(capsys.readouterr().out).items():
+        monkeypatch.setenv(name, value)
+    assert token_manager.TokenManager().get_token('ap1', 'production') == 'new'
+
+
 @pytest.mark.parametrize('source', ['entry', 'variable', 'variable-over-entry'])
 @pytest.mark.parametrize(
     'url',
@@ -519,6 +562,19 @@ def test_an_address_that_may_hold_a_credential_is_refused_unshown(
     assert 's3cret' not in output
     assert 'pinned to' not in output
     assert ADDRESS_VARIABLE in output
+
+
+def test_an_address_is_shown_and_printed_without_its_path(
+    home_token_file, monkeypatch, capsys
+):
+    monkeypatch.setenv(ADDRESS_VARIABLE, 'https://api.example.com:8443/s3cret')
+
+    _run(run_setup_wizard, ['ap1', 'production', 'y'])
+
+    output = capsys.readouterr().out
+    assert 'pinned to "https://api.example.com:8443"' in output
+    assert _printed_env(output) == {ADDRESS_VARIABLE: 'https://api.example.com:8443'}
+    assert 's3cret' not in output
 
 
 @pytest.mark.parametrize(

@@ -217,19 +217,17 @@ def test_connection(
         return False
 
 
-def print_mcp_config() -> None:
+def print_mcp_config(env: dict[str, JsonValue] | None = None) -> None:
+    server: dict[str, JsonValue] = {'command': 'uvx', 'args': ['alpacon-mcp']}
+    if env:
+        server['env'] = env
     print('\n' + '=' * 60)
     print('📋 MCP Server Configuration')
     print('=' * 60)
     print('\nAdd this to your MCP client configuration:')
 
     print('\n```json')
-    print(
-        json.dumps(
-            {'mcpServers': {'alpacon': {'command': 'uvx', 'args': ['alpacon-mcp']}}},
-            indent=2,
-        )
-    )
+    print(json.dumps({'mcpServers': {'alpacon': server}}, indent=2))
     print('```')
     print('\n' + '=' * 60)
 
@@ -296,8 +294,14 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
         print('⚠️  Connection test failed. Please verify your credentials.')
         print('   You can test later with: uvx alpacon-mcp test')
 
-    # Print MCP config
-    print_mcp_config()
+    # The client does not inherit this shell, and discovery could pick another file
+    env: dict[str, JsonValue] = {}
+    if custom_path or force_local:
+        env['ALPACON_MCP_CONFIG_FILE'] = str(config_path.absolute())
+    variable = url_variable(region, workspace)
+    if address and _is_set(variable):
+        env[variable] = request_origin(address)
+    print_mcp_config(env)
 
     print('\n✨ Setup complete!')
     print(f'   📁 Tokens stored in: {config_path}')

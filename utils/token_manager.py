@@ -260,7 +260,7 @@ class TokenManager:
         else:
             # Check environment variable first
             env_config_file = os.getenv('ALPACON_MCP_CONFIG_FILE')
-            if env_config_file:
+            if env_config_file and env_config_file.strip():  # spaces can be in a name
                 # Expand ~ to home directory
                 expanded_path = os.path.expanduser(env_config_file)
                 self.token_file = Path(expanded_path)

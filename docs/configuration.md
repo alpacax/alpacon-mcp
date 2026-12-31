@@ -58,7 +58,7 @@ in both stdio and streamable HTTP.
 The server uses this priority system to find tokens:
 
 1. **Environment variables**: `ALPACON_MCP_<REGION>_<WORKSPACE>_TOKEN`
-2. **Config file**: Path from `ALPACON_MCP_CONFIG_FILE` environment variable
+2. **Config file**: Path from `ALPACON_MCP_CONFIG_FILE` environment variable, unless it is blank
 3. **Global config**: `~/.alpacon-mcp/token.json` (if exists)
 4. **Local config**: `config/token.json` (fallback)
 

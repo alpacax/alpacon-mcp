@@ -493,6 +493,22 @@ class TestConcurrentSaves:
         assert json.loads(path.read_text()) == {'ap1': {'production': 't'}}
 
 
+class TestConfigFileVariable:
+    def test_a_blank_value_falls_back_to_the_global_file(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+        monkeypatch.setenv('ALPACON_MCP_CONFIG_FILE', '  ')
+
+        assert TokenManager().token_file == tmp_path / '.alpacon-mcp' / 'token.json'
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='Windows drops the space')
+    @pytest.mark.parametrize('name', ['tokens.json ', ' tokens.json'])
+    def test_a_name_keeps_its_outer_spaces(self, tmp_path, monkeypatch, name):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv('ALPACON_MCP_CONFIG_FILE', name)
+
+        assert TokenManager().token_file == Path(name)
+
+
 class TestGetTokenForms:
     """Both the legacy string form and the object form yield the token string."""
 
