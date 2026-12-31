@@ -823,6 +823,19 @@ class TestGetServerMetricsSummary:
         assert span == timedelta(hours=12)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('hours', [0, -1, -(10**12)])
+    async def test_metrics_summary_refuses_a_window_that_is_not_positive(
+        self, hours, mock_http_client, mock_token_manager
+    ):
+        result = await get_server_metrics_summary(
+            server_id=SERVER_ID, workspace='testworkspace', hours=hours
+        )
+
+        assert result['status'] == 'error'
+        assert 'hours' in result['message']
+        mock_http_client.get.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_metrics_summary_no_token(self, mock_http_client, mock_token_manager):
         mock_token_manager.get_token.return_value = None
 
