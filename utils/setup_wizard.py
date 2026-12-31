@@ -8,7 +8,11 @@ from getpass import getpass
 from pathlib import Path
 from typing import NoReturn
 
-from .error_handler import SERVED_REGIONS, validate_region_format
+from .error_handler import (
+    SERVED_REGIONS,
+    validate_region_format,
+    validate_workspace_format,
+)
 from .http_client import AlpaconHTTPClient, derived_base_url, request_origin
 from .token_manager import (
     TokenFileError,
@@ -35,6 +39,21 @@ def _region_accepted(region: str) -> bool:
     print(
         f"❌ Error: '{region}' is not a valid region. "
         f'Supported regions: {", ".join(SERVED_REGIONS)}'
+    )
+    return False
+
+
+def _workspace_accepted(workspace: str) -> bool:
+    """True if the workspace validator accepts it; otherwise print an error and return
+    False. The name becomes part of the host that receives the token."""
+    if not workspace:
+        print('❌ Error: Workspace name is required')
+        return False
+    if validate_workspace_format(workspace):
+        return True
+    print(
+        '❌ Error: a workspace name has only letters, digits, hyphens and underscores, '
+        'starts and ends with a letter or digit, and is at most 63 characters long'
     )
     return False
 
@@ -97,7 +116,7 @@ def _confirm_address(region: str, workspace: str, entry: JsonValue) -> str | Non
         f"Correct or remove the entry's url or the {variable} variable, "
         'then run the command again.'
     )
-    default = derived_base_url(region, workspace)
+    default = request_origin(derived_base_url(region, workspace))
     urls = pinned_urls(region, workspace, entry)
     if not urls:  # json.dumps escapes control characters
         print(f'\n🌐 The new token will be sent to {json.dumps(default)}')
@@ -264,8 +283,7 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
 
     # Get workspace
     workspace = input('Enter workspace name: ').strip()
-    if not workspace:
-        print('❌ Error: Workspace name is required')
+    if not _workspace_accepted(workspace):
         sys.exit(1)
 
     entry = _workspaces(config, region, config_path).get(workspace)
@@ -363,8 +381,7 @@ def add_workspace() -> None:
         return
 
     workspace = input('Enter workspace name: ').strip()
-    if not workspace:
-        print('❌ Error: Workspace name is required')
+    if not _workspace_accepted(workspace):
         return
 
     # Check if workspace already exists
@@ -411,9 +428,7 @@ def test_credentials() -> None:
         return
 
     workspace = input('Enter workspace name: ').strip()
-
-    if not workspace:
-        print('❌ Error: Workspace name is required')
+    if not _workspace_accepted(workspace):
         return
 
     # Try to get token

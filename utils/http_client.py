@@ -120,7 +120,7 @@ def request_origin(base_url: str) -> str:
         raise ValueError('is not a valid URL') from None
     if url.userinfo or url.query:
         raise ValueError('holds user information or a query, which can be a credential')
-    if url.scheme not in ('http', 'https') or not url.host:
+    if url.scheme not in ('http', 'https') or not url.raw_host:
         raise ValueError('is not a valid URL')
     return f'{url.scheme}://{url.netloc.decode("ascii")}'
 

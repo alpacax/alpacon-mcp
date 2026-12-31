@@ -3,8 +3,9 @@
 import json
 import locale
 import sys
+from contextlib import nullcontext
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -618,3 +619,59 @@ def test_the_default_host_is_shown_before_the_token_prompt(
 
     assert '"https://production.ap1.alpacon.io"' in shown[0]
     assert (f'Without {ADDRESS_VARIABLE}' in shown[0]) is bool(override)
+
+
+def test_an_accepted_name_that_cannot_be_decoded_is_shown_as_written(
+    home_token_file, capsys
+):
+    _run(run_setup_wizard, ['ap1', 'xn--a'])
+
+    assert '"https://xn--a.ap1.alpacon.io"' in capsys.readouterr().out
+    assert json.loads(home_token_file.read_text()) == {'ap1': {'xn--a': 'new'}}
+
+
+@pytest.mark.parametrize('pinned_by', [None, 'entry', 'variable'])
+@pytest.mark.parametrize(
+    'workspace', ['evil.example/x', 'user@evil.example', 'prod?x', 'prod#x', 'prod-']
+)
+@pytest.mark.parametrize('command', [run_setup_wizard, add_workspace])
+def test_a_workspace_name_that_changes_the_host_is_refused(
+    home_token_file, monkeypatch, capsys, command, workspace, pinned_by
+):
+    """Before the token prompt, since the host shown would not be the one used."""
+    url = 'https://pinned.example.com'
+    entry = {'token': 'old', 'url': url} if pinned_by == 'entry' else 'old'
+    before = json.dumps({'ap1': {workspace: entry}})
+    home_token_file.write_text(before)
+    if pinned_by == 'variable':
+        monkeypatch.setenv(token_manager.url_variable('ap1', workspace), url)
+    getpass, request = Mock(return_value='new'), AsyncMock(return_value={})
+    answers = ['1'] if command is add_workspace else []
+
+    with (
+        patch('builtins.input', side_effect=[*answers, 'ap1', workspace, 'y', 'y']),
+        patch('utils.setup_wizard.getpass', getpass),
+        patch('utils.setup_wizard.AlpaconHTTPClient.request', request),
+        pytest.raises(SystemExit) if command is run_setup_wizard else nullcontext(),
+    ):
+        command()
+
+    assert 'a workspace name has only letters' in capsys.readouterr().out
+    getpass.assert_not_called()
+    request.assert_not_called()
+    assert home_token_file.read_text() == before
+
+
+def test_credentials_are_not_sent_for_a_workspace_name_that_changes_the_host(
+    home_token_file,
+):
+    home_token_file.write_text('{"ap1": {"evil.example/x": "old"}}')
+    request = AsyncMock(return_value={})
+
+    with (
+        patch('builtins.input', side_effect=['ap1', 'evil.example/x']),
+        patch('utils.setup_wizard.AlpaconHTTPClient.request', request),
+    ):
+        run_test_credentials()
+
+    request.assert_not_called()
