@@ -269,6 +269,50 @@ class TestHeldCommandSuggestsTheFileLane:
         ) in result['message']
 
     @pytest.mark.asyncio
+    async def test_the_script_body_hint_names_the_default_session_a_sparse_row_omits(
+        self, mock_http_client, mock_token_manager, monkeypatch
+    ):
+        session_id = '550e8400-e29b-41d4-a716-446655440009'
+        monkeypatch.setenv('ALPACON_WORK_SESSION', session_id)
+
+        result = await self._held(
+            {
+                'server': VALID_SERVER_ID,
+                'script_body_suggestion': {'signal': 'embedded_script'},
+            }
+        )
+
+        assert (
+            f'(known here: server_id={VALID_SERVER_ID}, work_session_id={session_id})'
+        ) in result['message']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('blank_session', ['', '   '])
+    async def test_blank_inputs_leave_the_row_values_in_the_script_body_hint(
+        self, mock_http_client, mock_token_manager, monkeypatch, blank_session
+    ):
+        monkeypatch.delenv('ALPACON_WORK_SESSION', raising=False)
+        session_id = '550e8400-e29b-41d4-a716-446655440008'
+
+        result = await self._held(
+            {
+                'server': VALID_SERVER_ID,
+                'username': 'row-user',
+                'groupname': 'row-group',
+                'work_session': session_id,
+                'script_body_suggestion': {'signal': 'embedded_script'},
+            },
+            username='',
+            groupname='',
+            work_session_id=blank_session,
+        )
+
+        assert (
+            f'(known here: server_id={VALID_SERVER_ID}, username=row-user, '
+            f'groupname=row-group, work_session_id={session_id})'
+        ) in result['message']
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         'body',
         [

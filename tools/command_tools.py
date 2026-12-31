@@ -49,6 +49,7 @@ from utils.common import (
     error_response,
     exclude_none,
     refuses_blocked_agent,
+    resolve_work_session_id,
     success_response,
     unwrap_http_result,
 )
@@ -278,6 +279,7 @@ async def execute_command(
         return empty_value_error('command')
 
     token = kwargs.get('token')
+    work_session_id = resolve_work_session_id(work_session_id)
 
     exec_data = await _submit_command(
         server_id=server_id,
@@ -319,7 +321,7 @@ async def execute_command(
         stdin_fed=bool(data),
         # A suggested rerun keeps the values this call sent, over the row's.
         run_as=exclude_none(
-            username=username,
+            username=username or None,
             groupname=groupname or None,
             work_session_id=work_session_id,
         ),
