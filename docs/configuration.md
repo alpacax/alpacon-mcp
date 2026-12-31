@@ -506,7 +506,18 @@ cp config/token.json "config/token.json.backup.$(date +%Y%m%d_%H%M%S)"
 cp config/token.json.backup config/token.json || exit 1
 
 # Verify configuration
-python -c "import sys; from pathlib import Path; from utils.token_manager import read_token_file; read_token_file(Path('config/token.json')) or sys.exit('config/token.json holds no tokens'); print('Config OK')" || exit 1
+python - <<'EOF' || exit 1
+import sys
+from pathlib import Path
+from utils.token_manager import read_token_file
+
+regions = read_token_file(Path('config/token.json')).values()
+entries = [e for r in regions if isinstance(r, dict) for e in r.values()]
+tokens = [e.get('token') if isinstance(e, dict) else e for e in entries]
+if not any(isinstance(token, str) and token for token in tokens):
+    sys.exit('config/token.json holds no tokens')
+print('Config OK')
+EOF
 
 # Restart service
 python main.py
