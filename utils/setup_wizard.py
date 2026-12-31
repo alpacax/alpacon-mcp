@@ -16,6 +16,7 @@ from .token_manager import (
     TokenManager,
     base_url_override,
     lock_token_file,
+    pinned_base_url,
     read_token_file,
     store_token,
     url_variable,
@@ -97,8 +98,8 @@ def _api_host(tokens: dict[str, JsonValue], region: str, workspace: str) -> str:
 def _announce_host(
     config: dict[str, JsonValue], region: str, workspace: str, config_path: Path
 ) -> str | None:
-    """Print and return the API host the new token goes to. None, after printing why,
-    when saving would drop a region value that is not an object."""
+    """Print and return the API host the new token goes to. None, after printing why, if
+    the region is not an object or the user declines a second host."""
     if region in config and not isinstance(config[region], dict):
         print(
             f"❌ Error: '{region}' in {config_path} must hold an object of workspaces"
@@ -107,6 +108,15 @@ def _announce_host(
         return None
     host = _api_host(config, region, workspace)
     print(f'🌐 The token will be sent to {host!r}')  # repr escapes control codes
+    saved_host = pinned_base_url(config, region, workspace) or derived_base_url(
+        region, workspace
+    )
+    if saved_host != host:
+        print(f'⚠️  {url_variable(region, workspace)} sets that host.')
+        print(f'   A client without the variable will send it to {saved_host!r}')
+        if input('Use both hosts? (y/N): ').strip().lower() != 'y':
+            print('❌ Cancelled')
+            return None
     return host
 
 
@@ -153,7 +163,7 @@ def print_mcp_config(env: dict[str, JsonValue] | None = None) -> None:
 
 def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) -> None:
     """Run the interactive setup; custom_path overrides force_local. Exits with status 1
-    on invalid input or a failed save."""
+    on invalid input, a declined host or a failed save."""
     print('\n' + '=' * 60)
     print('🚀 Welcome to Alpacon MCP Server Setup!')
     print('=' * 60)

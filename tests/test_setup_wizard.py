@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from utils.http_client import derived_base_url
 from utils.setup_wizard import add_workspace, list_workspaces, run_setup_wizard
 from utils.setup_wizard import test_connection as run_test_connection
 from utils.setup_wizard import test_credentials as run_test_credentials
@@ -360,7 +361,7 @@ class TestWizardKeepsStoredTokens:
         path = tmp_path / 'token.json'
         monkeypatch.setattr('utils.setup_wizard.get_global_config_path', lambda: path)
         monkeypatch.setenv('ALPACON_MCP_AP1_MYWS_URL', 'https://env.example')
-        answers('ap1', 'myws')
+        answers('ap1', 'myws', 'y')
 
         run_setup_wizard()
 
@@ -415,7 +416,7 @@ class TestTheHostTheTokenGoesTo:
                 return 'new-token'
 
             monkeypatch.setattr('utils.setup_wizard.getpass', _getpass)
-            replies = ['ap1', 'myws', 'y']  # setup never asks for the last one
+            replies = ['ap1', 'myws', 'y', 'y']  # some runs ask fewer questions
             if command == 'add':
                 replies.insert(0, '2' if target == 'local' else '1')
             answers = iter(replies)
@@ -462,13 +463,59 @@ class TestTheHostTheTokenGoesTo:
         assert "'https://myws.ap1.alpacon.io'" in shown
         assert called == 'https://myws.ap1.alpacon.io/api/servers/servers/'
 
-    def test_the_environment_variable_wins_over_the_file(self, run, monkeypatch):
+    @pytest.mark.parametrize('command', ['setup', 'add'])
+    @pytest.mark.parametrize(
+        ('pins', 'saved_host'),
+        [
+            ({'global': 'https://file.example'}, 'https://file.example'),
+            ({}, 'https://myws.ap1.alpacon.io'),
+        ],
+    )
+    def test_a_variable_that_overrides_the_saved_host_shows_both(
+        self, run, monkeypatch, command, pins, saved_host
+    ):
         monkeypatch.setenv('ALPACON_MCP_AP1_MYWS_URL', 'https://env.example')
 
-        shown, called = run('setup', 'global', {'global': 'https://file.example'})
+        shown, called = run(command, 'global', pins)
 
         assert "'https://env.example'" in shown
+        assert repr(saved_host) in shown
         assert called == 'https://env.example/api/servers/servers/'
+        monkeypatch.delenv('ALPACON_MCP_AP1_MYWS_URL')
+        saved = TokenManager()
+        assert saved.get_token('ap1', 'myws') == 'new-token'
+        pinned = saved.get_base_url_override('ap1', 'myws')
+        assert (pinned or derived_base_url('ap1', 'myws')) == saved_host
+
+    def test_a_variable_equal_to_the_saved_host_shows_one(self, run, monkeypatch):
+        monkeypatch.setenv('ALPACON_MCP_AP1_MYWS_URL', 'https://file.example/')
+
+        shown, _ = run('add', 'global', {'global': 'https://file.example'})
+
+        assert 'ALPACON_MCP_AP1_MYWS_URL' not in shown
+
+    @pytest.mark.parametrize('command', ['setup', 'add'])
+    @pytest.mark.parametrize('reply', ['', 'n'])
+    def test_declining_the_second_host_saves_nothing(
+        self, tmp_path, answers, monkeypatch, capsys, command, reply
+    ):
+        path = tmp_path / 'token.json'
+        content = '{"ap1": {"other": "tok"}}'
+        path.write_text(content)
+        monkeypatch.setattr('utils.setup_wizard.get_global_config_path', lambda: path)
+        monkeypatch.setenv('ALPACON_MCP_AP1_MYWS_URL', 'https://env.example')
+
+        if command == 'setup':
+            answers('ap1', 'myws', reply)
+            with pytest.raises(SystemExit) as exit_info:
+                run_setup_wizard()
+            assert exit_info.value.code == 1
+        else:
+            answers('1', 'ap1', 'myws', reply)
+            add_workspace()
+
+        assert path.read_text() == content
+        assert '❌ Cancelled' in capsys.readouterr().out
 
     def test_the_stored_token_is_tested_against_its_pinned_host(
         self, tmp_path, monkeypatch

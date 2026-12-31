@@ -266,7 +266,13 @@ def base_url_override(
     env_url = os.getenv(url_variable(region, workspace))
     if env_url and env_url.strip():
         return _normalize_base_url(env_url)
+    return pinned_base_url(tokens, region, workspace)
 
+
+def pinned_base_url(
+    tokens: dict[str, JsonValue], region: str, workspace: str
+) -> str | None:
+    """Return the entry's ``url``, which a client without the _URL variable uses."""
     workspaces = tokens.get(region)
     if isinstance(workspaces, dict) and workspace in workspaces:
         entry = workspaces[workspace]
