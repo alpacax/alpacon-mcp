@@ -49,8 +49,8 @@ def get_local_config_path() -> Path:
 
 
 def load_existing_config(config_path: Path) -> dict[str, JsonValue]:
-    """Load a token.json; an absent file reads as empty. Raises TokenFileError for a
-    file that cannot be read as a JSON object."""
+    """Load a token.json; a missing file in an existing directory is empty. Raises
+    TokenFileError for a file that cannot be read as a JSON object."""
     return read_token_file(config_path)
 
 
@@ -325,7 +325,6 @@ def add_workspace() -> None:
     force_local = choice == '2'
     config_path = get_local_config_path() if force_local else get_global_config_path()
 
-    # Load existing config
     config = _load_config_to_update(config_path)
 
     region = input('\nEnter region (default: ap1): ').strip() or 'ap1'

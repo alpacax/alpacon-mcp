@@ -221,11 +221,14 @@ class TestSaving:
         assert path.stat().st_mode & 0o777 == 0o640
 
     @pytest.mark.skipif(sys.platform == 'win32', reason='needs RLIMIT_FSIZE')
-    def test_a_failed_write_leaves_no_new_file(self, tmp_path):
-        result = self._failing_save(tmp_path / 'token.json', 5)
+    def test_a_failed_write_leaves_a_new_file_empty(self, tmp_path):
+        path = tmp_path / 'token.json'
+
+        result = self._failing_save(path, 5)
 
         assert 'File too large' in result.stderr
-        assert {p.name for p in tmp_path.iterdir()} <= {LOCK_NAME}
+        assert path.read_bytes() == b''
+        assert path.stat().st_mode & 0o777 == 0o600
 
     def test_an_existing_file_is_written_in_place(self, path):
         """So its owner, ACL, attributes and links stay, and no copy is made."""
@@ -257,23 +260,72 @@ class TestSaving:
         assert path.read_text() == self.BEFORE
 
     @pytest.mark.skipif(sys.platform == 'win32', reason='an open file stays there')
+    @pytest.mark.parametrize('when', ['during the write', 'before the file is closed'])
     def test_a_failed_write_keeps_a_file_that_replaced_the_new_one(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, when
     ):
         path = tmp_path / 'token.json'
+        close = os.close
 
-        def replaced_then_full(fd, data):
+        def replace():
             other = tmp_path / 'other.json'
             other.write_text(self.BEFORE)
             other.replace(path)
+
+        def fail(fd, data):
+            if when == 'during the write':
+                replace()
             raise OSError(errno.ENOSPC, 'No space left on device')
 
-        monkeypatch.setattr(token_manager, '_overwrite', replaced_then_full)
+        def replace_then_close(fd):
+            if path.exists() and os.path.samestat(os.fstat(fd), path.stat()):
+                replace()
+            close(fd)
+
+        monkeypatch.setattr(token_manager, '_overwrite', fail)
+        monkeypatch.setattr(os, 'close', replace_then_close)
 
         with pytest.raises(OSError, match='No space left'):
             save_config(self.AFTER, path)
 
         assert path.read_text() == self.BEFORE
+
+    def test_a_failed_cleanup_does_not_hide_the_write_error(
+        self, tmp_path, monkeypatch
+    ):
+        path = tmp_path / 'token.json'
+        monkeypatch.setattr(
+            os, 'fsync', MagicMock(side_effect=OSError(errno.ENOSPC, 'disk full'))
+        )
+        truncate = os.ftruncate
+        calls: list[int] = []
+
+        def fail_the_second_time(fd, size):
+            calls.append(size)
+            if len(calls) > 1:
+                raise OSError(errno.EIO, 'cleanup failed')
+            truncate(fd, size)
+
+        monkeypatch.setattr(os, 'ftruncate', fail_the_second_time)
+
+        with pytest.raises(OSError, match='disk full'):
+            save_config(self.AFTER, path)
+
+        assert len(calls) == 2
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX file modes')
+    def test_a_new_file_whose_acl_stays_is_removed(self, tmp_path, monkeypatch):
+        """Left behind, the next save would write tokens under that ACL."""
+        path = tmp_path / 'token.json'
+        failure = PermissionError(errno.EPERM, 'cannot remove')
+        monkeypatch.setattr(
+            token_manager, '_remove_inherited_acl', MagicMock(side_effect=failure)
+        )
+
+        with pytest.raises(PermissionError, match='cannot remove'):
+            save_config(self.AFTER, path)
+
+        assert not path.exists()
 
     @pytest.mark.skipif(sys.platform not in ('linux', 'darwin'), reason='sets an ACL')
     def test_a_directory_acl_does_not_open_a_new_file(self, tmp_path):

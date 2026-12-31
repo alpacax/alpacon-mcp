@@ -35,8 +35,8 @@ class TokenFileError(Exception):
 
 
 def read_token_file(path: Path) -> dict[str, JsonValue]:
-    """Return the file's token object, {} if the file is missing or empty. Raises
-    TokenFileError otherwise: the file may hold tokens, so it must not be overwritten."""
+    """Return the file's token object, {} if it is empty or missing from an existing
+    directory. Raises TokenFileError otherwise, so it is not overwritten."""
     try:
         with open(path) as f:
             text = f.read()
@@ -132,27 +132,28 @@ def _remove_inherited_acl(fd: int) -> None:
 
 
 def _create(data: bytes, target: str) -> None:
-    """Write a new owner-only file, and remove it if that fails. Raises FileExistsError
-    if another program created the file first. One that replaces it is kept, unless that
-    happens just before the removal."""
+    """Write a new owner-only file, and empty it if that fails: removing it by name could
+    remove a file that replaced it. Raises FileExistsError if another program created the
+    file first."""
     fd = os.open(
         target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600
     )
-    ours = False
     try:
         try:
             _remove_inherited_acl(fd)
-            _overwrite(fd, data)
         except BaseException:
             with suppress(FileNotFoundError):
-                ours = os.path.samestat(os.fstat(fd), os.stat(target))
+                if os.path.samestat(os.fstat(fd), os.stat(target)):
+                    os.unlink(target)  # the next save would write under that ACL
             raise
-        finally:
-            os.close(fd)
-    except BaseException:
-        if ours:
-            os.unlink(target)
-        raise
+        try:
+            _overwrite(fd, data)
+        except BaseException:
+            with suppress(OSError):  # report the write error, not this one
+                os.ftruncate(fd, 0)
+            raise
+    finally:
+        os.close(fd)
 
 
 def write_token_file(
