@@ -1,5 +1,6 @@
 """Tests for verified-file guidance on command results."""
 
+import time
 from unittest.mock import patch
 
 import pytest
@@ -903,6 +904,8 @@ class TestFinishedScriptPointsAtExecuteFile:
             'base64 -d a 2>/dev/null | python3 -m json.tool',
             'base64 -d a | python3 -m json.tool 2>&1 | head',
             'base64 -d a | python3 load.py 2>&1',
+            'base64 -d data > /tmp/x.sh && bash -n /tmp/x.sh',
+            'base64 -d data | bash -o noexec',
             'sudo bash /srv/x.sh',
             'cd /srv && bash /srv/x.sh',
             "bash /srv/x.sh 'a b'",
@@ -972,12 +975,31 @@ class TestFinishedScriptPointsAtExecuteFile:
             "base64 -d a | perl -ne 'print STDERR $_' 2>/tmp/x.sh",
             'base64 -d a | node -e \'new Function(require("fs").readFileSync(0,"utf8"))()\'',
             'base64 -d a | ruby -e \'require "open3"; puts Open3.capture2(STDIN.read)\'',
+            'base64 -d data | python3 -m cProfile /dev/stdin',
+            'base64 -d data | python3 -m trace --trace /dev/stdin',
+            'bash -o noexec x.sh && base64 -d data | bash',
+            "echo 'bash -n'; base64 -d data | bash",
         ],
     )
     def test_a_command_that_carries_a_script_gets_the_hint(self, command):
         hint = _script_ran_hint(command)
         assert hint is not None
         assert 'carried a script' in hint
+
+    @pytest.mark.parametrize(
+        'command',
+        [
+            "base64 -d data | bash -c '" + 'echo ok;\n' * 2000 + "date'",
+            "base64 -d data | bash -c 'echo" + ' ' * 16000 + "|date'",
+            'base64 -d data ' + '|/' * 8000,
+            'bash -n ' + '>' * 16000,
+        ],
+        ids=['shell steps', 'spaces', 'paths', 'redirections'],
+    )
+    def test_a_long_command_is_checked_quickly(self, command):
+        started = time.process_time()
+        _script_ran_hint(command)
+        assert time.process_time() - started < 1
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

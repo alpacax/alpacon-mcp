@@ -133,9 +133,10 @@ _INLINE_PROGRAM_RE = re.compile(
 _DECODE_RE = re.compile(r'base64\s+(?:-d|-D|--decode)\b')
 #: Where decoded output may become a script: an interpreter or a script file.
 _SCRIPT_SINK_RE = re.compile(
-    rf'\|\s*(?:sudo\s+)?(?:/\S*/)?{_SCRIPT_INTERPRETERS}\b'
+    rf'\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?{_SCRIPT_INTERPRETERS}\b'
     rf'|(?:>|\btee\s)\s*\S+{_SCRIPT_SUFFIXES}\b'
 )
+_SAVED_SCRIPT_RE = re.compile(rf'(?:>|\btee\s)\s*[^\s>]+{_SCRIPT_SUFFIXES}\b')
 # The patterns below read a pipeline that only handles decoded data. What they do
 # not match keeps the hint.
 #: Before the decoder: a group or a substitution, whose output may go to a shell.
@@ -157,10 +158,12 @@ _SCRIPT_FILE_RE = re.compile(rf'{_SCRIPT_SUFFIXES}\b')
 _QUOTED = r'\'[^\']*\'|"[^"$`\\]*"'
 _SHELL_STEP = (
     r'(?:cat|cut|echo|grep|head|printf|read|sort|tail|tr|uniq|wc)'
-    r'(?:[ \t][^\'`;|&<>()\n]*)?'
+    r'(?:[ \t][^\'`;|&<>()\n]*+)?'
 )
 #: A shell program that only reads and prints. Any other command may run its input.
-_PRINTING_PROGRAM = rf"'\s*{_SHELL_STEP}(?:[;|&\n]+\s*{_SHELL_STEP})*[;\s]*'"
+_PRINTING_PROGRAM = (
+    rf"'\s*{_SHELL_STEP}(?:[;|&\n]+(?:[^\S\n]\s*)?{_SHELL_STEP})*[;\s]*+'"
+)
 
 
 def _data_stage(
@@ -199,7 +202,6 @@ _RUNS_INPUT_RE = re.compile(
     rf'|\b{_SCRIPT_INTERPRETERS}\b|/dev/|/proc/|`',
     re.ASCII,
 )
-_MODULES_THAT_RUN_STDIN = frozenset({'code', 'pdb', 'asyncio', 'IPython'})
 _PIPE_LINE_BREAK_RE = re.compile(r'\|[ \t]*\n\s*')
 _SHEBANG_RE = re.compile(r'#!\s*/\S')
 #: A shell's -n or -o noexec, which reads a script without running it.
@@ -318,7 +320,7 @@ def _data_stage_end(command: str, at: int) -> int:
         if (
             _RUNS_INPUT_RE.search(found['program'])
             or found['script'].lstrip('\'"').startswith(('/dev/', '/proc/'))
-            or found.get('module') in _MODULES_THAT_RUN_STDIN
+            or found.get('module', '') not in ('', 'json.tool')
             or command[match.end() : match.end() + 1] not in '\'" \t\n|>'
         ):
             return -1
@@ -368,11 +370,19 @@ def _decodes_a_script(command: str) -> bool:
     return False
 
 
+def _only_checks_syntax(command: str) -> bool:
+    """Whether a command checks a script's syntax and pipes no decoded one to a shell."""
+    if _SYNTAX_CHECK_RE.search(command) is None:
+        return False
+    rest = _SAVED_SCRIPT_RE.sub(' ', _SYNTAX_CHECK_RE.sub(' ', command))
+    return not _decodes_a_script(rest)
+
+
 def _script_ran_hint(command: str) -> str | None:
     """The execute_file pointer for a finished command line that carried a
     script body or ran a script by its path, or None."""
     # A check inside a heredoc is one step of the script, not the whole run.
-    if _SYNTAX_CHECK_RE.search(_without_heredoc_bodies(command)):
+    if _only_checks_syntax(_without_heredoc_bodies(command)):
         return None
     # An encoded payload saved as it is would still hide the script.
     if _decodes_a_script(command):
