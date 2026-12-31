@@ -327,6 +327,8 @@ echo '{
 }' > ~/.alpacon-mcp/token.json
 ```
 
+`alpacon-mcp setup` and `add` keep the pinned URL when they replace the token. They show each distinct address, from the entry's `url` and from the variable below, and ask you to confirm each one, so a script without input stops there.
+
 Or via environment variable (wins over the config file):
 ```bash
 export ALPACON_MCP_US1_PRODUCTION_URL="https://production.us1.alpacon.io"
@@ -632,8 +634,10 @@ uvx alpacon-mcp
 # Build and run with Docker
 docker build -t alpacon-mcp .
 # The default command is main_http.py (needs AUTH0_*); this runs the stdio server
-# from the mounted token instead, which the container's uid 200 must be able to read
-docker run -i -v $(pwd)/config:/app/config:ro \
+# from the mounted token instead, as your own user so that it can read the file.
+# Do not combine --user with the "chown -R 200:200 config/" step in docs/.
+docker run -i --user "$(id -u):$(id -g)" --tmpfs /app/logs:mode=1777 \
+  -v "$(pwd)/config:/app/config:ro" \
   -e ALPACON_MCP_CONFIG_FILE=/app/config/token.json alpacon-mcp python main.py
 ```
 

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 import main
+from utils.token_manager import TokenManager
 
 
 @pytest.fixture
@@ -109,3 +110,46 @@ def test_terminal_launch_without_tokens_runs_the_wizard(unconfigured, monkeypatc
 def test_client_launch_with_env_token_starts_the_server(unconfigured, monkeypatch):
     monkeypatch.setenv('ALPACON_MCP_AP1_PRODUCTION_TOKEN', 'alpat-x')
     assert _run_main(monkeypatch, tty=False) == ['server']
+
+
+@pytest.mark.parametrize(
+    ('content', 'starts'), [(b'{"ap1": "\xff"}', False), (b'{oops', True)]
+)
+def test_the_server_stops_on_a_token_file_that_is_not_text(
+    unconfigured, monkeypatch, content, starts
+):
+    path = unconfigured / 'token.json'
+    path.write_bytes(content)
+    monkeypatch.setenv('ALPACON_MCP_CONFIG_FILE', str(path))
+    monkeypatch.setattr('utils.token_manager._global_token_manager', TokenManager())
+
+    if starts:
+        assert _run_main(monkeypatch, tty=False) == ['server']
+        return
+    with pytest.raises(SystemExit) as exc:
+        _run_main(monkeypatch, tty=False)
+    assert exc.value.code == 1
+
+
+@pytest.mark.parametrize('bad', ['default', 'named'])
+def test_the_file_the_server_reads_is_the_one_checked(unconfigured, monkeypatch, bad):
+    files = {name: unconfigured / f'{name}.json' for name in ('default', 'named')}
+    for name, path in files.items():
+        path.write_bytes(b'{"ap1": "\xff"}' if name == bad else b'{}')
+    monkeypatch.setattr(
+        'utils.token_manager._global_token_manager',
+        TokenManager(config_file=str(files['default'])),
+    )
+    argv = ['main.py', '--config-file', str(files['named'])]
+    monkeypatch.setattr(sys, 'argv', argv)
+    started: list[str] = []
+    monkeypatch.setattr(main, 'run', lambda *a, **k: started.append('server'))
+
+    if bad == 'named':  # the server does not read it
+        main.main()
+        assert started == ['server']
+        return
+    with pytest.raises(SystemExit) as exc:
+        main.main()
+    assert exc.value.code == 1
+    assert started == []
