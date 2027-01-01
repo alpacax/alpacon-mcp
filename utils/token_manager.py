@@ -132,9 +132,9 @@ def _remove_inherited_acl(fd: int) -> None:
 
 
 def _create(data: bytes, target: str) -> None:
-    """Write a new owner-only file, and empty it if that fails: removing it by name could
-    remove a file that replaced it. Raises FileExistsError if another program created the
-    file first."""
+    """Write a new owner-only file. If the write fails, empty it: removing it by name
+    could remove a file that replaced it. If its inherited ACL stays, delete it. Raises
+    FileExistsError if another program created the file first."""
     fd = os.open(
         target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600
     )
@@ -241,6 +241,14 @@ class TokenManager:
         logger.debug('Config directory created/verified: %s', self.config_dir)
 
         self.tokens = self._load_tokens()
+
+    def use_token_file(self, config_file: str) -> None:
+        """Switch to config_file in place, so modules that already imported the shared
+        manager use it too."""
+        named = TokenManager(config_file)
+        self.token_file = named.token_file
+        self.config_dir = named.config_dir
+        self.tokens = named.tokens
 
     def _load_tokens(self) -> dict[str, JsonValue]:
         """Return the file's token object; {} if missing, unreadable or not one."""

@@ -145,7 +145,7 @@ def test_the_file_the_server_reads_is_the_one_checked(unconfigured, monkeypatch,
     started: list[str] = []
     monkeypatch.setattr(main, 'run', lambda *a, **k: started.append('server'))
 
-    if bad == 'named':  # the server does not read it
+    if bad == 'default':  # the server does not read it
         main.main()
         assert started == ['server']
         return

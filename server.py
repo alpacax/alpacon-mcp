@@ -33,6 +33,7 @@ from utils.health import get_health_info
 from utils.http_client import http_client
 from utils.logger import get_logger, stop_log_listener
 from utils.routes import RouteRegistry
+from utils.token_manager import get_token_manager
 from utils.ui_tools import hide_ui_tools
 
 logger = get_logger('server')
@@ -458,11 +459,13 @@ def prepare(
     # Only a stdio server is the agent's child and inherits its environment.
     use_environment_fallback(transport == TRANSPORT_STDIO)
 
-    # Set config file path as environment variable if provided (before tool imports
-    # so that tools that read config at import time see the correct path)
-    if config_file:
-        logger.info('Using config file: %s', config_file)
-        os.environ['ALPACON_MCP_CONFIG_FILE'] = config_file
+    # Importing this module already created the shared token manager from the default
+    # discovery, so the variable alone would come too late.
+    named_file = config_file or ''
+    if named_file.strip():  # a blank value names no file
+        logger.info('Using config file: %s', named_file)
+        os.environ['ALPACON_MCP_CONFIG_FILE'] = named_file
+        get_token_manager().use_token_file(named_file)
     else:
         logger.info('No config file specified, using default config discovery')
 

@@ -184,7 +184,7 @@ def _let_new_files_inherit_an_acl(directory):
 
 
 class TestSaving:
-    """A failed save leaves the file as it was, or no file."""
+    """A failed save leaves an existing file as it was, and a new one empty."""
 
     BEFORE = '{"ap1": {"production": "old", "staging": "s"}}'
     AFTER: ClassVar[dict[str, JsonValue]] = {
