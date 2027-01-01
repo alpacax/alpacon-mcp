@@ -269,22 +269,51 @@ class TestHeldCommandSuggestsTheFileLane:
         ) in result['message']
 
     @pytest.mark.asyncio
-    async def test_the_script_body_hint_names_the_default_session_a_sparse_row_omits(
+    async def test_a_held_script_is_sent_back_with_the_default_session_it_ran_in(
         self, mock_http_client, mock_token_manager, monkeypatch
     ):
         session_id = '550e8400-e29b-41d4-a716-446655440009'
         monkeypatch.setenv('ALPACON_WORK_SESSION', session_id)
+        mock_http_client.post.return_value = {'id': 'cmd-910'}
+        held = {
+            'id': 'cmd-910',
+            'status': 'awaiting_approval',
+            'handled_at': None,
+            'server': VALID_SERVER_ID,
+        }
+        body_row = {**held, 'script_body_suggestion': {'signal': 'embedded_script'}}
+        path_row = {
+            **held,
+            'file_execution_suggestion': {
+                'path': '/opt/deploy.sh',
+                'interpreter': '/bin/bash',
+            },
+        }
 
-        result = await self._held(
-            {
-                'server': VALID_SERVER_ID,
-                'script_body_suggestion': {'signal': 'embedded_script'},
-            }
-        )
+        with patch(
+            'tools.command.results._get_command_result',
+            side_effect=[body_row, path_row],
+        ):
+            by_body, by_path = [
+                await execute_command(
+                    server_id=VALID_SERVER_ID,
+                    command='bash /opt/deploy.sh',
+                    workspace='testworkspace',
+                    region='ap1',
+                    timeout=10,
+                )
+                for _ in range(2)
+            ]
 
+        assert [
+            call.kwargs['data']['work_session']
+            for call in mock_http_client.post.call_args_list
+        ] == [session_id, session_id]
         assert (
             f'(known here: server_id={VALID_SERVER_ID}, work_session_id={session_id})'
-        ) in result['message']
+        ) in by_body['message']
+        arguments = by_path['execute_file_suggestion']['arguments']
+        assert arguments['work_session_id'] == session_id
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('blank_session', ['', '   '])
