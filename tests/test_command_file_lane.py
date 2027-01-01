@@ -918,6 +918,8 @@ class TestFinishedScriptPointsAtExecuteFile:
             'base64 -d data >> /tmp/x.sh\nbash -n /tmp/x.sh',
             "base64 -d a | python3 -c 'print(input())' 2>/dev/null",
             "base64 -d a | perl -ne 'print if /x/' 2>/dev/null | head",
+            "base64 -d a | python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' system",
+            "base64 -d a | bash -c 'cat' sh",
             'sudo bash /srv/x.sh',
             'cd /srv && bash /srv/x.sh',
             "bash /srv/x.sh 'a b'",
@@ -1001,6 +1003,8 @@ class TestFinishedScriptPointsAtExecuteFile:
             "base64 -d a |\n  python3 -c 'import sys\nprint(sys.stdin.read())'",
             "base64 -d a | python3 -c 'x = 1 |\n  2'",
             "base64 -d a | ruby -e 'code = STDIN.read' -e 'eval code' 2>/dev/null",
+            "base64 -d a | ruby -e 'code = STDIN.read' -e'eval code'",
+            "base64 -d a | ruby -e 'load ARGV[0]' /dev/stdin",
         ],
     )
     def test_a_command_that_carries_a_script_gets_the_hint(self, command):

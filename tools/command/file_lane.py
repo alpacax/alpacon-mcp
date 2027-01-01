@@ -208,6 +208,12 @@ _RUNS_INPUT_RE = re.compile(
     rf'|\b{_SCRIPT_INTERPRETERS}\b|/dev/|/proc/|`',
     re.ASCII,
 )
+#: What makes the arguments after an inline program matter: another program or a
+#: device file.
+_NEXT_PROGRAM_RE = re.compile(
+    r'(?:^|[ \t])(?:-[A-Za-z]*[eEp]|--eval|--print)(?:[\'" \t=]|\Z)'
+)
+_DEVICE_FILE_RE = re.compile(r'/dev/|/proc/')
 _DEV_NULL_RE = re.compile(r'2>\s*/dev/null')
 _PIPE_LINE_BREAK_RE = re.compile(r'\|[ \t]*\n\s*')
 #: A quoted string or an escape, which stays as it is, or a line break between two
@@ -322,6 +328,22 @@ def _without_heredoc_bodies(command: str) -> str:
     return '\n'.join(kept)
 
 
+def _runs_its_input(program: str, arguments: str) -> bool:
+    """Whether an inline program may run the text it reads.
+
+    Its other arguments are data, unless one is another program or a device file.
+    Dropping errors runs nothing.
+    """
+    if not program:
+        return False
+    arguments = _DEV_NULL_RE.sub('', arguments)
+    return bool(
+        _RUNS_INPUT_RE.search(program)
+        or _DEVICE_FILE_RE.search(arguments)
+        or (_NEXT_PROGRAM_RE.search(arguments) and _RUNS_INPUT_RE.search(arguments))
+    )
+
+
 def _data_stage_end(command: str, at: int) -> int:
     """Where an interpreter that only reads the decoded data ends, or -1."""
     for pattern in _DATA_STAGE_RES:
@@ -331,12 +353,8 @@ def _data_stage_end(command: str, at: int) -> int:
         found = match.groupdict('')
         arguments = _PIPELINE_ARGS_RE.match(command, match.end())
         end = arguments.end() if arguments else match.end()
-        # The arguments may hold another -e program. Dropping errors runs nothing.
-        program = found['program'] and _DEV_NULL_RE.sub(
-            '', command[match.start('program') : end]
-        )
         if (
-            _RUNS_INPUT_RE.search(program)
+            _runs_its_input(found['program'], command[match.end() : end])
             or found['script'].lstrip('\'"').startswith(('/dev/', '/proc/'))
             or command[match.end() : match.end() + 1] not in '\'" \t\n|>'
         ):
