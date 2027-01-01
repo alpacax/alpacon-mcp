@@ -469,6 +469,11 @@ _ERROR_CODE_HINT: dict[str, str] = {
     **ENABLED_EXTENSIONS_REFUSAL_HINTS,
     'workspace_extension_plan_required': WORKSPACE_EXTENSION_PLAN_REQUIRED_HINT,
     'workspace_extension_not_enabled': WORKSPACE_EXTENSION_NOT_ENABLED_HINT,
+    'work_session_execution_plan_not_running': (
+        "Nothing was stopped: that revision is not the session's running plan. It "
+        'waits for approval, was rejected or replaced, or there is no plan. Check '
+        'the session with work_session_get and tell the user.'
+    ),
     'work_session_extension_reason_required': WORK_SESSION_EXTENSION_REASON_REQUIRED_HINT,
 }
 

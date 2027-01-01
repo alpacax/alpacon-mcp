@@ -209,6 +209,23 @@ _EXECUTION_PLAN_DESCRIPTION = (
     'file run (file), never both.'
 )
 
+_PLAN_REVISION_DESCRIPTION = (
+    'Revision number of the running plan, 1 or higher: '
+    'submission_evaluation.revision in the answer to its submission.'
+)
+
+_PLAN_STOPPED_NEXT_ACTION = (
+    "Do not send the plan's remaining steps again. Tell the user that the plan "
+    'stopped, why (data.stop_reason), and that continuing needs a new plan, '
+    'submitted and approved again. A command already running was not killed. '
+    'Commands outside the plan still follow the ordinary rules.'
+)
+
+_PLAN_STOP_UNANSWERED_NEXT_ACTION = (
+    'The plan may still be running. Send the same call again: a plan that already '
+    "stopped returns its first stop. Do not send the plan's remaining steps."
+)
+
 _SUDO_POLICIES_DESCRIPTION = (
     "The session's whole set of sudo policies after this change: the list "
     "replaces the session's sudo policies. Keep a policy by listing it with its "
@@ -1029,6 +1046,59 @@ def _bad_request_body(result: JsonValue) -> dict[str, JsonValue] | None:
     except ValueError:
         return None
     return body if isinstance(body, dict) else None
+
+
+@mcp_tool_handler(
+    description=(
+        "Stop the remaining steps of a Work Session's approved execution plan. It "
+        'needs no approval and cannot be undone: continuing needs a new plan, '
+        'submitted and approved again. Steps not yet delivered are cancelled; a '
+        'command already running is not killed. It stops the plan, not the session: '
+        'commands outside the plan still follow the ordinary rules. Afterwards do '
+        "not send the plan's remaining steps again; tell the user. Repeating the "
+        'call is safe and returns the first stop. Requires an Alpacon server '
+        'release that can stop a plan. '
+        'Related: work_session_get (check status), work_session_close (end session).'
+    ),
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=True, idempotent_hint=True
+    ),
+    meta={
+        'anthropic/searchHint': 'work session stop cancel abort execution plan steps'
+    },
+)
+async def work_session_stop_plan(
+    session_id: SessionId,
+    workspace: str,
+    revision_number: Annotated[
+        int, Field(strict=True, description=_PLAN_REVISION_DESCRIPTION)
+    ],
+    region: str = '',
+    **kwargs: str,
+) -> ToolResponse:
+    """Stop the remaining steps of a Work Session's running execution plan."""
+    if revision_number < 1:
+        return format_validation_error(
+            'revision_number', revision_number, 'An integer of 1 or higher.'
+        )
+
+    token = kwargs.get('token')
+
+    response = await http_call_response(
+        http_client.post,
+        region=region,
+        workspace=workspace,
+        endpoint=f'{_API_SESSIONS}{session_id}/execution-plan/stop/',
+        token=token,
+        default_message='Failed to stop the execution plan',
+        data={'revision_number': revision_number},
+        session_id=session_id,
+    )
+    if response['status'] == 'success':
+        response['next_action'] = _PLAN_STOPPED_NEXT_ACTION
+    elif response.get('outcome_unknown') is True:
+        response['next_action'] = _PLAN_STOP_UNANSWERED_NEXT_ACTION
+    return response
 
 
 @mcp_tool_handler(

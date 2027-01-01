@@ -42,6 +42,10 @@ Never close, recreate or reword a session to change its rating. `data.ai_suggest
 - On an approved or active session, widening it may wait for approval (`category="WORK_SESSION_MOD_PENDING"`); narrowing can apply at once. What waits does not apply until it is decided. Follow `next_tool_call` for `pending_modification_request`, then check the session shows the change. For sudo commands, check `data.sudo_policies`. A refusal clears the pending request too.
 - `expires_at` changes only while the session is still pending. To get more time on an approved or active session, call `work_session_extend` with a `reason` after the session has started and before `expires_at` passes. It may wait for approval (`category="WORK_SESSION_EXTENSION_PENDING"`); the session keeps its old `expires_at` meanwhile. Do not send the extension again, which files a second request. Once a session has expired, open a new one.
 
+## Stopping an execution plan
+
+Call `work_session_stop_plan` with the running plan's `revision_number` to stop its remaining steps. It needs no approval and cannot be undone: continuing needs a new plan, submitted and approved again. Steps not yet delivered are cancelled; a command already running is not killed. The session stays open, and commands outside the plan still follow the ordinary rules. Do not send the plan's remaining steps again; tell the user.
+
 ## Servers you cannot see
 
 A session names only the servers and clusters you can reach and counts the rest, with no name or id: `servers_hidden` and `clusters_hidden` beside `servers` and `clusters`, `old_hidden` and `new_hidden` in `adjustments.servers`, and `servers_hidden` in `pending_modification_request.changes` and `account_flag`. When a count is above 0, the result also carries `hidden_targets_note`.
