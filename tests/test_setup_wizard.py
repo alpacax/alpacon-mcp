@@ -475,6 +475,21 @@ def test_a_file_replaced_during_the_prompts_gets_no_token(
     assert home_token_file.read_text() == '{}'
 
 
+@pytest.mark.parametrize(('command', 'answers'), WRITERS)
+def test_a_failed_save_exits_with_status_1(
+    home_token_file, monkeypatch, capsys, command, answers
+):
+    home_token_file.write_text(PINNED)
+    monkeypatch.setattr(setup_wizard, 'save_config', Mock(side_effect=OSError('full')))
+
+    with pytest.raises(SystemExit) as exited:
+        _run(command, [*answers, 'y'])
+
+    assert exited.value.code == 1
+    assert 'Error saving configuration: full' in capsys.readouterr().out
+    assert home_token_file.read_text() == PINNED
+
+
 @pytest.mark.parametrize('change', ['created', 'replaced', 'deleted'])
 @pytest.mark.parametrize(
     ('command', 'answers'),

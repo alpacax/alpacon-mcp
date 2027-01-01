@@ -432,6 +432,7 @@ def add_workspace() -> None:
         _stop_replaced(e)
     except Exception as e:
         print(f'\n❌ Error saving configuration: {e}')
+        sys.exit(1)
 
 
 def test_credentials() -> None:
