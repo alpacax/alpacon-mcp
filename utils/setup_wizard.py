@@ -115,8 +115,7 @@ def _workspaces(
 
 def _confirm_address(region: str, workspace: str, entry: JsonValue) -> str | None:
     """Show each host set for the workspace, and return the address in use, None for the
-    default. Exits unless every answer is yes; no input to read, as in a script, counts
-    as no."""
+    default. Exits if an address is refused, or an answer is missing or not yes."""
     variable = url_variable(region, workspace)
     fix = (
         f"Correct or remove the entry's url or the {variable} variable, "
@@ -124,7 +123,7 @@ def _confirm_address(region: str, workspace: str, entry: JsonValue) -> str | Non
     )
     default = request_origin(derived_base_url(region, workspace))
     urls = pinned_urls(region, workspace, entry)
-    if not urls:  # json.dumps escapes control characters
+    if not urls:
         print(f'\n🌐 The new token will be sent to {json.dumps(default)}')
         return None
     try:  # check them all before any is shown
@@ -201,7 +200,7 @@ def _load_config_to_list(config_path: Path) -> dict[str, dict[str, JsonValue]]:
 
 
 def save_config(
-    config: dict[str, JsonValue], config_path: Path, found: TokenFileId | None = None
+    config: dict[str, JsonValue], config_path: Path, found: TokenFileId
 ) -> None:
     write_token_file(config, config_path, found)
 
@@ -243,7 +242,7 @@ def test_connection(
         return False
 
 
-def print_mcp_config(env: dict[str, JsonValue] | None = None) -> None:
+def print_mcp_config(env: dict[str, JsonValue]) -> None:
     server: dict[str, JsonValue] = {'command': 'uvx', 'args': ['alpacon-mcp']}
     if env:
         server['env'] = env

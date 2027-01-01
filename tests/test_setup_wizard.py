@@ -391,7 +391,7 @@ def test_the_connection_test_sends_nothing_to_another_address(
     home_token_file.write_text(before)
     request = AsyncMock(return_value={'results': []})
 
-    def save_then_edit(config, path, create):
+    def save_then_edit(config, path, found):
         path.write_text(PINNED.replace('pinned', 'other'))
 
     with (
@@ -688,7 +688,10 @@ def test_addresses_are_confirmed_once_per_host_requests_go_to(
     assert saved == {'ap1': {'production': {**entry, 'token': 'new'}}}
 
 
-@pytest.mark.parametrize('override', [None, 'https://env.example.com'])
+@pytest.mark.parametrize(
+    'override',
+    [None, 'https://env.example.com', 'https://production.ap1.alpacon.io'],
+)
 @pytest.mark.parametrize(('command', 'answers'), WRITERS)
 def test_the_default_host_is_shown_before_the_token_prompt(
     home_token_file, monkeypatch, capsys, command, answers, override
@@ -704,7 +707,33 @@ def test_the_default_host_is_shown_before_the_token_prompt(
     _run(command, answers, getpass=read_output_then_answer)
 
     assert '"https://production.ap1.alpacon.io"' in shown[0]
-    assert (f'Without {ADDRESS_VARIABLE}' in shown[0]) is bool(override)
+    assert (f'Without {ADDRESS_VARIABLE}' in shown[0]) is (
+        override == 'https://env.example.com'
+    )
+
+
+@pytest.mark.parametrize('variable', ['https://env.example.com', None])
+def test_the_variable_wins_over_the_entry_and_is_printed_only_when_set(
+    home_token_file, monkeypatch, capsys, variable
+):
+    monkeypatch.setattr(token_manager, 'get_token_manager', REAL_GET_TOKEN_MANAGER)
+    if variable:
+        monkeypatch.setenv(ADDRESS_VARIABLE, variable)
+    home_token_file.write_text(PINNED)
+    request = AsyncMock(return_value={'results': []})
+
+    with (
+        patch('builtins.input', side_effect=['ap1', 'production', 'y', 'y']),
+        patch('utils.setup_wizard.getpass', return_value='new'),
+        patch('utils.setup_wizard.AlpaconHTTPClient.request', request),
+    ):
+        run_setup_wizard()
+
+    host = variable or 'https://pinned.example.com'
+    assert request.call_args.kwargs['url'] == f'{host}/api/servers/servers/'
+    output = capsys.readouterr().out
+    assert _printed_env(output) == ({ADDRESS_VARIABLE: variable} if variable else None)
+    assert 'Without' not in output
 
 
 def test_an_accepted_name_that_cannot_be_decoded_is_shown_as_written(

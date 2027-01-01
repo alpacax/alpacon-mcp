@@ -137,7 +137,9 @@ class TestTokenFileMode:
     def save(self, request, tmp_path):
         path = tmp_path / 'token.json'
         if request.param == 'wizard':
-            return lambda: save_config({'ap1': {'production': 't'}}, path)
+            return lambda: save_config(
+                {'ap1': {'production': 't'}}, path, token_file_id(path)
+            )
         manager = TokenManager(config_file=str(path))
         return lambda: manager.set_token('ap1', 'production', 't')
 
@@ -425,7 +427,7 @@ class TestSaving:
         monkeypatch.setattr(os, 'close', replace_then_close)
 
         with pytest.raises(OSError, match='No space left'):
-            save_config(self.AFTER, path)
+            save_config(self.AFTER, path, token_file_id(path))
 
         assert path.read_text() == self.BEFORE
 
@@ -448,7 +450,7 @@ class TestSaving:
         monkeypatch.setattr(os, 'ftruncate', fail_the_second_time)
 
         with pytest.raises(OSError, match='disk full'):
-            save_config(self.AFTER, path)
+            save_config(self.AFTER, path, token_file_id(path))
 
         assert len(calls) == 2
 
@@ -462,7 +464,7 @@ class TestSaving:
         )
 
         with pytest.raises(PermissionError, match='cannot remove'):
-            save_config(self.AFTER, path)
+            save_config(self.AFTER, path, token_file_id(path))
 
         assert not path.exists()
 
@@ -471,7 +473,7 @@ class TestSaving:
         _let_new_files_inherit_an_acl(tmp_path)
         path = tmp_path / 'token.json'
 
-        save_config(self.AFTER, path)
+        save_config(self.AFTER, path, token_file_id(path))
 
         # On Linux the group bits are the mask that limits every named entry
         assert path.stat().st_mode & 0o777 == 0o600

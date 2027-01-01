@@ -155,12 +155,11 @@ def _overwrite(fd: int, data: bytes) -> None:
     _sync(fd)
 
 
-def _write_in_place(data: bytes, path: Path, found: TokenFileId | None) -> None:
+def _write_in_place(data: bytes, path: Path, found: TokenFileId) -> None:
     """Write over an existing file, and put the old content back if that fails. Not
     atomic: a crash part way, or a restore that fails too, still loses content."""
     with open(path, 'r+b', buffering=0) as f:
-        if found:
-            found.check_open_file(f.fileno())
+        found.check_open_file(f.fileno())
         old = f.read()
         try:
             _overwrite(f.fileno(), data)
@@ -188,9 +187,8 @@ def _remove_inherited_acl(fd: int) -> None:
 
 
 def _create(data: bytes, target: str, path: Path) -> None:
-    """Write a new owner-only file at target, where path leads, and empty it if that
-    fails: removing it by name could remove a file that replaced it. Raises
-    FileExistsError if another program created the file first."""
+    """Write a new owner-only file at target. Raises OSError if it exists or path leads
+    elsewhere. If writing fails, tries to empty it: an unlink could hit another file."""
     fd = os.open(
         target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600
     )
@@ -202,7 +200,7 @@ def _create(data: bytes, target: str, path: Path) -> None:
         except BaseException:
             with suppress(OSError):  # Windows does not remove an open file
                 if os.path.samestat(os.fstat(fd), os.stat(target)):
-                    os.unlink(target)  # the next save would write under that ACL
+                    os.unlink(target)  # still empty: misplaced or under that ACL
             raise
         try:
             _overwrite(fd, data)
@@ -215,16 +213,13 @@ def _create(data: bytes, target: str, path: Path) -> None:
 
 
 def write_token_file(
-    tokens: Mapping[str, JsonValue], path: Path, found: TokenFileId | None = None
+    tokens: Mapping[str, JsonValue], path: Path, found: TokenFileId
 ) -> None:
-    """Write the tokens; a new file is owner-only from the start and an existing one is
-    written in place, so it keeps its mode, owner and links. With found, a file that is
-    not the one found raises OSError. Windows ignores the mode, and the folder's ACL
-    applies there."""
+    """Write over the file found, which keeps its mode, owner and links, or create it
+    owner-only; on Windows the folder's ACL applies. Raises OSError for another file."""
     data = json.dumps(tokens, indent=2).encode()  # ASCII only
-    missing = found.file is None if found else not os.path.exists(path)
-    if missing:  # O_EXCL refuses a symlink, so create its target
-        _create(data, found.target if found else os.path.realpath(path), path)
+    if found.file is None:  # O_EXCL refuses a symlink, so create its target
+        _create(data, found.target, path)
     else:  # by path, not found.target: a symlink can have changed since
         _write_in_place(data, path, found)
 
@@ -286,8 +281,8 @@ class TokenManager:
             logger.info('Using specified config file: %s', self.token_file)
         else:
             # Check environment variable first
-            env_config_file = os.getenv('ALPACON_MCP_CONFIG_FILE')
-            if env_config_file and env_config_file.strip():  # spaces can be in a name
+            env_config_file = os.getenv('ALPACON_MCP_CONFIG_FILE', '')
+            if env_config_file.strip():  # spaces can be in a name
                 # Expand ~ to home directory
                 expanded_path = os.path.expanduser(env_config_file)
                 self.token_file = Path(expanded_path)
