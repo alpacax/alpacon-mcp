@@ -1,6 +1,7 @@
 """Command execution tools for Alpacon MCP server."""
 
 import asyncio
+import uuid
 from typing import Annotated
 
 from pydantic import Field, Strict
@@ -677,6 +678,11 @@ async def execute_command_multi_server(
         return empty_value_error('server_ids')
     if not command.strip():
         return empty_value_error('command')
+    # A server named twice would run the command twice and report one of the runs.
+    unique_ids: dict[uuid.UUID, str] = {}
+    for sid in server_ids:
+        unique_ids.setdefault(uuid.UUID(sid), sid)
+    server_ids = list(unique_ids.values())
 
     async def _submit_one(sid: str) -> JsonValue:
         return await _submit_command(
@@ -696,35 +702,43 @@ async def execute_command_multi_server(
         )
 
     deploy_results: dict[str, object] = {}
-    successful_count = 0
     failed_count = 0
-    purpose_truncated = _purpose_was_truncated(purpose)
     sessions: dict[str, JsonValue] = {}
+
+    async def _record(sid: str, result: JsonValue) -> ToolErrorResponse | None:
+        """File the server's answer; return the refusal, or None once accepted."""
+        nonlocal failed_count
+        if err := _submission_error(
+            result, server_id=sid, region=region, workspace=workspace
+        ):
+            deploy_results[sid] = err
+            failed_count += 1
+            return err
+        deploy_results[sid] = await _submitted_entry(
+            result,
+            region=region,
+            workspace=workspace,
+            token=token,
+            sessions=sessions,
+        )
+        return None
+
+    def _record_exception(sid: str, exc: Exception) -> None:
+        nonlocal failed_count
+        deploy_results[sid] = _failed_entry(exc)
+        failed_count += 1
 
     if parallel:
         results = await asyncio.gather(
             *[_submit_one(sid) for sid in server_ids], return_exceptions=True
         )
         for sid, result in zip(server_ids, results, strict=True):
-            if isinstance(result, BaseException):
-                if not isinstance(result, Exception):
-                    raise result
-                deploy_results[sid] = _failed_entry(result)
-                failed_count += 1
-            elif err := _submission_error(
-                result, server_id=sid, region=region, workspace=workspace
-            ):
-                deploy_results[sid] = err
-                failed_count += 1
+            if isinstance(result, Exception):
+                _record_exception(sid, result)
+            elif isinstance(result, BaseException):
+                raise result
             else:
-                deploy_results[sid] = await _submitted_entry(
-                    result,
-                    region=region,
-                    workspace=workspace,
-                    token=token,
-                    sessions=sessions,
-                )
-                successful_count += 1
+                await _record(sid, result)
     else:
         blocked: ToolErrorResponse | None = None
         for sid in server_ids:
@@ -733,37 +747,23 @@ async def execute_command_multi_server(
                 failed_count += 1
                 continue
             try:
-                result = await _submit_one(sid)
-                if err := _submission_error(
-                    result, server_id=sid, region=region, workspace=workspace
-                ):
-                    deploy_results[sid] = err
-                    failed_count += 1
-                    if refuses_blocked_agent(err):
-                        blocked = err
-                else:
-                    deploy_results[sid] = await _submitted_entry(
-                        result,
-                        region=region,
-                        workspace=workspace,
-                        token=token,
-                        sessions=sessions,
-                    )
-                    successful_count += 1
+                err = await _record(sid, await _submit_one(sid))
             except Exception as e:
-                deploy_results[sid] = _failed_entry(e)
-                failed_count += 1
+                _record_exception(sid, e)
+                continue
+            if err and refuses_blocked_agent(err):
+                blocked = err
 
     response = success_response(
         deploy_shell_results=deploy_results,
         command=command,
         total_servers=len(server_ids),
-        successful_count=successful_count,
+        successful_count=len(server_ids) - failed_count,
         failed_count=failed_count,
         execution_type='parallel' if parallel else 'sequential',
         region=region,
         workspace=workspace,
     )
-    if purpose_truncated:
+    if _purpose_was_truncated(purpose):
         response['purpose_truncated'] = True
     return response

@@ -28,6 +28,7 @@ from utils.common import (
     set_ledger_tools_selected,
 )
 from utils.declared_agent import capture_declared_agent, use_environment_fallback
+from utils.env import parse_env_int
 from utils.health import get_health_info
 from utils.http_client import http_client
 from utils.logger import get_logger, stop_log_listener
@@ -164,7 +165,9 @@ def resolve_host() -> str:
 
 
 def resolve_port() -> int:
-    return int(os.getenv('ALPACON_MCP_PORT', str(DEFAULT_PORT)))
+    return parse_env_int(
+        'ALPACON_MCP_PORT', os.getenv('ALPACON_MCP_PORT'), DEFAULT_PORT
+    )
 
 
 def _split_authority(

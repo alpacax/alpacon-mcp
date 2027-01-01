@@ -844,6 +844,117 @@ def _admission_to_signal(
     return change if session_tool or state not in ADMISSION_WAITS else state
 
 
+def _is_denied(
+    result: Mapping[str, object],
+    row: Mapping[str, object],
+    tool_name: str,
+    *,
+    gate: str,
+    cause: str,
+) -> bool:
+    """Whether a gate refused the operation itself, not the caller's credentials and
+    not an approval that lapsed."""
+    if tool_name not in DENIAL_TOOLS or gate not in _REFUSAL_GATES:
+        return False
+    if _APPROVAL_LAPSES & {
+        cause,
+        _string(result, 'error_code'),
+        _string(result, 'code'),
+    }:
+        return False
+    missing = result.get('missing')
+    missing_classes = missing if isinstance(missing, list) else [missing]
+    if any(
+        value in ('presence', 'role', 'token_scope', 'auth')
+        for value in missing_classes
+    ):
+        return False
+    code = result.get('code') or result.get('error_code')
+    if isinstance(code, str) and code.startswith(('auth_', 'mfa_', 'validation')):
+        return False
+    status = result.get('status')
+    return (
+        status == 'rejected'
+        or (status == 'error' and (result.get('status_code') == 403 or bool(cause)))
+        # Polling wraps a denied row in an error result without a 403 or cause.
+        or row.get('status') in ('rejected', 'denied')
+    )
+
+
+def _signal_session(
+    result: Mapping[str, object],
+    row: Mapping[str, object],
+    arguments: Mapping[str, object],
+    tool_name: str,
+    kind: SignalKind,
+) -> str:
+    """The Work Session the signal is about, from the most specific source; ''
+    when none is named."""
+    session_tool = tool_name.startswith('work_session_')
+    data = result.get('data')
+    if session_tool and isinstance(data, dict) and (own := _raw_string(data, 'id')):
+        return own
+    row_names_session = (
+        result.get('category') == 'WORK_SESSION_PENDING' or kind == 'paused'
+    )
+    return (
+        _raw_string(result, 'work_session_id')
+        or _raw_string(result, 'session_id')
+        or (_raw_string(row, 'work_session_id') if row_names_session else '')
+        or _raw_string(arguments, 'work_session_id')
+        or _raw_string(row, 'work_session')
+        or (_raw_string(arguments, 'session_id') if session_tool else '')
+        or resolve_work_session_id(None)
+        or ''
+    )
+
+
+def _signal_target(
+    result: Mapping[str, object],
+    row: Mapping[str, object],
+    arguments: Mapping[str, object],
+    tool_name: str,
+    session_id: str,
+    *,
+    admitted: bool,
+) -> tuple[SignalTarget, str]:
+    """What the signal is about, and the id that tells it from another one."""
+    category = result.get('category')
+    if category in ('HELD_WRITE_PENDING', 'ACL_CHANGE_PENDING'):
+        return 'held_write', _raw_string(result, 'approval_request_id')
+    if category == 'SUDO_POLICY_REQUEST_PENDING':
+        return 'sudo_policy', (
+            _raw_string(row, 'id') or _raw_string(result, 'request_id')
+        )
+    if (
+        category == 'WORK_SESSION_PENDING'
+        or admitted
+        or tool_name.startswith('work_session_')
+    ):
+        return 'work_session', session_id
+    command_id = (
+        _raw_string(result, 'command_id')
+        or _raw_string(arguments, 'command_id')
+        or _raw_string(row, 'id')
+    )
+    return (
+        'file_transfer' if tool_name.startswith('webftp_') else 'command'
+    ), command_id
+
+
+def _current_pause_id(
+    result: Mapping[str, object], session_id: str, pending_id: str
+) -> str:
+    """The identity of the pause in force; '' unless the session reads as paused."""
+    if result.get('work_session_status') != 'paused':
+        return ''
+    if paused_at := _raw_string(result, 'work_session_paused_at'):
+        return paused_at
+    if session_id:
+        return f'{_PAUSE_SESSION_PREFIX}{session_id}'
+    return f'{_PAUSE_COMMAND_PREFIX}{pending_id}' if pending_id else ''
+
+
 def _from_result(
     result: Mapping[str, object],
     arguments: Mapping[str, object],
@@ -870,12 +981,6 @@ def _from_result(
     if not gate and isinstance(code, str) and is_work_session_gate_code(code):
         gate = 'work_session'
     cause = _string(result, 'rejection_cause') or _string(row, 'rejection_cause')
-    missing = result.get('missing')
-    missing_classes = missing if isinstance(missing, list) else [missing]
-    excluded_missing = any(
-        value in ('presence', 'role', 'token_scope', 'auth')
-        for value in missing_classes
-    )
     # The pause trigger, a pause refusal or a pause denial code; a plain read
     # of a paused session's status is not a new pause.
     approval_pending = status == 'pending_approval' or (
@@ -911,63 +1016,15 @@ def _from_result(
         kind = 'approval_pending'
     elif code == 'work_session_not_active':
         return None  # decided since the refusal: no change to announce, no denial
-    elif (
-        tool_name in DENIAL_TOOLS
-        and gate in _REFUSAL_GATES
-        and cause not in _APPROVAL_LAPSES
-        and _string(result, 'error_code') not in _APPROVAL_LAPSES
-        and _string(result, 'code') not in _APPROVAL_LAPSES
-        and not excluded_missing
-        and not (
-            isinstance(code, str) and code.startswith(('auth_', 'mfa_', 'validation'))
-        )
-        and (
-            (status == 'error' and result.get('status_code') == 403)
-            or status == 'rejected'
-            # Polling wraps a denied row in an error result without a 403 or cause.
-            or row.get('status') in ('rejected', 'denied')
-            or (status == 'error' and bool(cause))
-        )
-    ):
+    elif _is_denied(result, row, tool_name, gate=gate, cause=cause):
         kind = 'denied'
     else:
         return None
 
-    session_id = _raw_string(result, 'work_session_id') or _raw_string(
-        result, 'session_id'
+    session_id = _signal_session(result, row, arguments, tool_name, kind)
+    target, pending_id = _signal_target(
+        result, row, arguments, tool_name, session_id, admitted=admission is not None
     )
-    work_session_wait = result.get('category') == 'WORK_SESSION_PENDING'
-    if work_session_wait or kind == 'paused':
-        session_id = session_id or _raw_string(row, 'work_session_id')
-    session_id = session_id or _raw_string(arguments, 'work_session_id')
-    session_id = session_id or _raw_string(row, 'work_session')
-    if tool_name.startswith('work_session_'):
-        session_id = session_id or _raw_string(arguments, 'session_id')
-    session_id = session_id or resolve_work_session_id(None) or ''
-    if tool_name.startswith('work_session_') and isinstance(data, dict):
-        session_id = _raw_string(data, 'id') or session_id
-    target: SignalTarget = 'command'
-    if result.get('category') in ('HELD_WRITE_PENDING', 'ACL_CHANGE_PENDING'):
-        target = 'held_write'
-        pending_id = _raw_string(result, 'approval_request_id')
-    elif result.get('category') == 'SUDO_POLICY_REQUEST_PENDING':
-        target = 'sudo_policy'
-        pending_id = _raw_string(row, 'id') or _raw_string(result, 'request_id')
-    elif (
-        work_session_wait
-        or admission is not None
-        or tool_name.startswith('work_session_')
-    ):
-        target = 'work_session'
-        pending_id = session_id
-    else:
-        if tool_name.startswith('webftp_'):
-            target = 'file_transfer'
-        pending_id = (
-            _raw_string(result, 'command_id')
-            or _raw_string(arguments, 'command_id')
-            or _raw_string(row, 'id')
-        )
     server = _string(result, 'server_name') or _string(row, 'server_name')
     server_object = row.get('server')
     if not server and isinstance(server_object, dict):
@@ -1000,15 +1057,8 @@ def _from_result(
         workspace_url=workspace_url,
         lane=_string(result, 'approval_lane'),
         pause_id=(
-            _raw_string(result, 'work_session_paused_at')
-            or (
-                f'{_PAUSE_SESSION_PREFIX}{session_id}'
-                if session_id
-                else f'{_PAUSE_COMMAND_PREFIX}{pending_id}'
-                if pending_id
-                else ''
-            )
-            if kind == 'paused' and result.get('work_session_status') == 'paused'
+            _current_pause_id(result, session_id, pending_id)
+            if kind == 'paused'
             else ''
         ),
         pause_command_id=pending_id if kind == 'paused' and pause_triggered else '',

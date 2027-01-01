@@ -6,6 +6,7 @@ import contextlib
 import os
 import secrets
 import shutil
+from collections import Counter
 from http import HTTPStatus
 from pathlib import Path
 from typing import Annotated
@@ -34,6 +35,7 @@ from utils.common import (
     validate_response,
 )
 from utils.decorators import mcp_tool_handler
+from utils.env import parse_env_int
 from utils.error_handler import format_validation_error, validate_file_path
 from utils.host_transfer import (
     CommandHidden,
@@ -68,6 +70,7 @@ from utils.webftp_shapes import (
     UPLOAD_TRIGGER,
     TransferId,
     TransferRequest,
+    TransferState,
     settled_data,
     transfer_data,
 )
@@ -118,7 +121,10 @@ _API_DOWNLOAD_STATUS = _API_DOWNLOADS + '{}/status/'
 _CHUNK_SIZE = 65536
 _UPLOAD_CONCURRENCY = 10
 _BULK_DOWNLOAD_TIMEOUT = 60.0
-_DOWNLOAD_TIMEOUT = int(os.getenv('ALPACON_MCP_WEBFTP_DOWNLOAD_TIMEOUT', '60'))  # s
+_DOWNLOAD_TIMEOUT_ENV = 'ALPACON_MCP_WEBFTP_DOWNLOAD_TIMEOUT'
+_DOWNLOAD_TIMEOUT = parse_env_int(  # s
+    _DOWNLOAD_TIMEOUT_ENV, os.getenv(_DOWNLOAD_TIMEOUT_ENV), 60
+)
 _DOWNLOAD_POLL_INTERVAL = 1.0
 _UPLOAD_TIMEOUT = 60.0
 
@@ -285,6 +291,61 @@ async def _discard(path: str) -> None:
         pass  # already gone, or best-effort cleanup
 
 
+async def _save_download(
+    download: TransferRequest,
+    state: TransferState,
+    local_file_path: str,
+    *,
+    bulk: bool,
+    region: str,
+    workspace: str,
+    token: str | None,
+) -> int | ToolResponse:
+    """
+    Fetch a ready transfer beside its destination, verify it and move it into place.
+    Returns the byte count or an error response; a failure leaves the destination as is.
+    """
+    file_id = download['id']
+    part_path = f'{local_file_path}.{secrets.token_hex(4)}.part'
+    try:
+        await _ensure_parent_dir(local_file_path)
+        await asyncio.to_thread(_create_part, part_path, local_file_path)
+    except _LocalSaveError as exc:
+        return error_response(f'Failed to save file locally: {exc}', file_id=file_id)
+    try:
+        link = await fetch_link(
+            download, region=region, workspace=workspace, token=token
+        )
+        if not isinstance(link, FetchLink):
+            return link
+        verifier = DownloadVerifier(state)
+        file_size = await _stream_s3_to_file(
+            link.url,
+            part_path,
+            verifier=verifier,
+            timeout=_BULK_DOWNLOAD_TIMEOUT if bulk else _DOWNLOAD_TIMEOUT,
+        )
+        if reason := verifier.mismatch(
+            file_size,
+            file_id=file_id,
+            tool='webftp_bulk_download' if bulk else 'webftp_download_file',
+        ):
+            return error_response(
+                reason,
+                code='download_failed',
+                error_code='webftp_checksum_mismatch',
+                file_id=file_id,
+            )
+        await asyncio.to_thread(_move_into_place, part_path, local_file_path)
+        return file_size
+    except _S3DownloadError as exc:
+        return error_response(f'Failed to download from S3: {exc}', file_id=file_id)
+    except (_LocalSaveError, OSError) as exc:
+        return error_response(f'Failed to save file locally: {exc}', file_id=file_id)
+    finally:
+        await _discard(part_path)
+
+
 async def _finish_download(
     result: JsonValue,
     *,
@@ -372,48 +433,17 @@ async def _finish_download(
             **context,
         )
 
-    part_path = f'{local_file_path}.{secrets.token_hex(4)}.part'
-    try:
-        await _ensure_parent_dir(local_file_path)
-        await asyncio.to_thread(_create_part, part_path, local_file_path)
-    except _LocalSaveError as exc:
-        return error_response(f'Failed to save file locally: {exc}', file_id=file_id)
-    try:
-        link = await fetch_link(
-            download, region=region, workspace=workspace, token=token
-        )
-        if not isinstance(link, FetchLink):
-            return link
-        verifier = DownloadVerifier(state)
-        try:
-            file_size = await _stream_s3_to_file(
-                link.url,
-                part_path,
-                verifier=verifier,
-                timeout=_BULK_DOWNLOAD_TIMEOUT if remote_paths else _DOWNLOAD_TIMEOUT,
-            )
-            if reason := verifier.mismatch(
-                file_size,
-                file_id=file_id,
-                tool='webftp_bulk_download'
-                if remote_paths is not None
-                else 'webftp_download_file',
-            ):
-                return error_response(
-                    reason,
-                    code='download_failed',
-                    error_code='webftp_checksum_mismatch',
-                    file_id=file_id,
-                )
-            await asyncio.to_thread(_move_into_place, part_path, local_file_path)
-        except _S3DownloadError as exc:
-            return error_response(f'Failed to download from S3: {exc}', file_id=file_id)
-        except (_LocalSaveError, OSError) as exc:
-            return error_response(
-                f'Failed to save file locally: {exc}', file_id=file_id
-            )
-    finally:
-        await _discard(part_path)
+    file_size = await _save_download(
+        download,
+        state,
+        local_file_path,
+        bulk=remote_paths is not None,
+        region=region,
+        workspace=workspace,
+        token=token,
+    )
+    if not isinstance(file_size, int):
+        return file_size
     if remote_paths:
         context['remote_paths'] = remote_paths
         message = f'Bulk download completed: {len(remote_paths)} items saved as ZIP'
@@ -925,6 +955,53 @@ async def webftp_downloads_list(
     )
 
 
+async def _local_files_error(paths: list[str]) -> ToolResponse | None:
+    for path in paths:
+        if not validate_file_path(path):
+            return format_validation_error('local_file_paths', path)
+        if not await asyncio.to_thread(Path(path).is_file):
+            return error_response(f'Local file is not a regular file: {path}')
+        if not await asyncio.to_thread(os.access, path, os.R_OK):
+            return error_response(f'Local file is not readable: {path}')
+    return None
+
+
+async def _confirm_uploads(
+    rows: list[_UploadResult],
+    slots: list[TransferRequest],
+    *,
+    region: str,
+    workspace: str,
+    token: str | None,
+) -> ToolResponse | None:
+    """Wait for the host to settle each uploaded row, updating it in place. Returns
+    the refusal that ends the whole call, or None."""
+    deadline = deadline_after(_UPLOAD_TIMEOUT)
+    for row, slot in zip(rows, slots, strict=True):
+        if row['status'] != 'uploaded':
+            continue
+        state = await _wait_upload(
+            slot['id'],
+            command_id=slot.get('command'),
+            workspace=workspace,
+            region=region,
+            token=token,
+            deadline=deadline,
+        )
+        if 'status' not in state:
+            evidence = settled_data(None, state)
+            if evidence.get('size') is None:
+                # The PUT measured the bytes sent even if the host did not.
+                evidence.pop('size', None)
+            row.update(evidence)
+        elif 'status_code' in state or 'gate' in state or state['status'] != 'error':
+            return {**state, 'data': rows}
+        else:
+            row.update(state)
+            row['status'] = 'failed'
+    return None
+
+
 @mcp_tool_handler(
     description='Upload multiple local files to a remote server in a single operation. All files are placed in the same destination directory. Uses S3 presigned URLs with concurrent uploads. In remote mode (ALPACON_MCP_AUTH_ENABLED=true) the MCP server cannot reach your local filesystem, so this returns error code remote_mode_unsupported; use webftp_upload_content instead. When to use: uploading several files at once (more efficient than repeated webftp_upload_file calls). To run a script on the server, do not upload it first: execute_file with write_file=true uploads and runs it in one call. Related: webftp_upload_file (single file), webftp_bulk_download (download multiple), work_session_create (create a Work Session). Note: All files go to the same remote directory.',
     annotations=ADDITIVE,
@@ -950,17 +1027,19 @@ async def webftp_bulk_upload(
     if not local_file_paths:
         return empty_value_error('local_file_paths')
 
-    for path in local_file_paths:
-        if not validate_file_path(path):
-            return format_validation_error('local_file_paths', path)
-        if not await asyncio.to_thread(Path(path).is_file):
-            return error_response(f'Local file is not a regular file: {path}')
-        if not await asyncio.to_thread(os.access, path, os.R_OK):
-            return error_response(f'Local file is not readable: {path}')
+    if invalid := await _local_files_error(local_file_paths):
+        return invalid
     if not validate_file_path(remote_directory):
         return format_validation_error('remote_directory', remote_directory)
 
     file_names = [os.path.basename(p) for p in local_file_paths]
+    repeated = [name for name, count in Counter(file_names).items() if count > 1]
+    if repeated:
+        return error_response(
+            'Files with the same name would overwrite each other in '
+            f'remote_directory: {", ".join(repeated)}. Upload them in separate calls '
+            'to different directories.'
+        )
     bulk_data: dict[str, object] = {
         'server': server_id,
         'path': remote_directory,
@@ -998,53 +1077,34 @@ async def webftp_bulk_upload(
         return error_response('Bulk create returned unexpected upload slots.')
     semaphore = asyncio.Semaphore(_UPLOAD_CONCURRENCY)
 
-    async def _upload_one(idx: int, item: TransferRequest) -> _UploadResult:
-        file_id = item['id']
-        name = file_names[idx]
+    async def _upload_one(path: str, name: str, item: TransferRequest) -> _UploadResult:
+        row: _UploadResult = {'file': name, 'file_id': item['id']}
         target = upload_target(item)
         if isinstance(target, str):
-            return {
-                'file': name,
-                'status': 'failed',
-                'file_id': file_id,
-                'message': target,
-            }
+            return {**row, 'status': 'failed', 'message': target}
         async with semaphore:
             try:
-                file_size = await put_object(target, Path(local_file_paths[idx]))
-                return {
-                    'file': name,
-                    'file_id': file_id,
-                    'status': 'uploaded',
-                    'size': file_size,
-                }
+                size = await put_object(target, Path(path))
             except StorageError as exc:
-                return {
-                    'file': name,
-                    'file_id': file_id,
-                    'status': 'failed',
-                    'message': str(exc),
-                }
+                return {**row, 'status': 'failed', 'message': str(exc)}
+        return {**row, 'status': 'uploaded', 'size': size}
 
-    raw_results = await asyncio.gather(
-        *[_upload_one(idx, item) for idx, item in enumerate(upload_items)],
-        return_exceptions=True,
+    outcomes = await asyncio.gather(
+        *map(_upload_one, local_file_paths, file_names, upload_items),
+        return_exceptions=True,  # one file must not end the batch
     )
     upload_results: list[_UploadResult] = []
-    for idx, gathered in enumerate(raw_results):
-        if isinstance(gathered, BaseException):
-            if not isinstance(gathered, Exception):
-                raise gathered
-            upload_results.append(
-                {
-                    'file': file_names[idx],
-                    'status': _STATUS_ERROR,
-                    'message': type(gathered).__name__,
-                    'file_id': upload_items[idx]['id'],
-                }
-            )
-        else:
-            upload_results.append(gathered)
+    for name, slot, outcome in zip(file_names, upload_items, outcomes, strict=True):
+        if isinstance(outcome, Exception):
+            outcome = {
+                'file': name,
+                'file_id': slot['id'],
+                'status': _STATUS_ERROR,
+                'message': type(outcome).__name__,
+            }
+        elif isinstance(outcome, BaseException):
+            raise outcome
+        upload_results.append(outcome)
 
     file_ids = [r['file_id'] for r in upload_results if r['status'] == 'uploaded']
     if file_ids:
@@ -1064,33 +1124,14 @@ async def webftp_bulk_upload(
         ):
             return trigger_err
 
-        deadline = deadline_after(_UPLOAD_TIMEOUT)
-        for row, slot in zip(upload_results, upload_items, strict=True):
-            if row['status'] != 'uploaded':
-                continue
-            state = await _wait_upload(
-                slot['id'],
-                command_id=slot.get('command'),
-                workspace=workspace,
-                region=region,
-                token=token,
-                deadline=deadline,
-            )
-            if 'status' in state:
-                if (
-                    'status_code' in state
-                    or 'gate' in state
-                    or state['status'] != 'error'
-                ):
-                    return {**state, 'data': upload_results}
-                row.update(state)
-                row['status'] = 'failed'
-            else:
-                evidence = settled_data(None, state)
-                if evidence.get('size') is None:
-                    # The PUT measured the bytes sent even if the host did not.
-                    evidence.pop('size', None)
-                row.update(evidence)
+        if stopped := await _confirm_uploads(
+            upload_results,
+            upload_items,
+            region=region,
+            workspace=workspace,
+            token=token,
+        ):
+            return stopped
 
     successful = sum(1 for r in upload_results if r['status'] == 'uploaded')
     return (success_response if successful else error_response)(

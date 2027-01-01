@@ -68,6 +68,11 @@ _RESUMED_END_NOTE = (
     'list is these records together with those of the calls before it.'
 )
 
+_HISTORY_START_NOTE = (
+    "This plan's viewing period starts at `history_start`. Entries of this "
+    'session from before then are not listed, and reading on will not return them.'
+)
+
 _FIRST_REQUEST_FAILED = 'The walk failed on its first request.'
 
 _RECORDS_DISCARDED = (
@@ -153,6 +158,15 @@ def _report(
     }
 
 
+def _add_history_start(report: dict[str, object], history_start: JsonValue) -> None:
+    if history_start is None:
+        return
+    report['history_start'] = history_start
+    report['complete'] = False
+    note = str(report.get('note', '')).replace('whole list is', 'available entries are')
+    report['note'] = f'{note} {_HISTORY_START_NOTE}' if note else _HISTORY_START_NOTE
+
+
 async def cursor_list_response(
     method: ApiMethod,
     *,
@@ -163,10 +177,12 @@ async def cursor_list_response(
     default_message: str,
     params: QueryParams,
     opt_in_pagination: bool = False,
+    report_history_start: bool = False,
     **id_context: object,
 ) -> ToolResponse:
     """Walk a cursor list in up to MAX_CURSOR_PAGES requests; a failure discards the
-    records read. opt_in_pagination: the endpoint pages only if cursor is named."""
+    records read. opt_in_pagination: the endpoint pages only if cursor is named.
+    report_history_start: report the viewing cutoff from the first page."""
     base_params = {
         name: value for name, value in params.items() if name != _CURSOR_PARAM
     }
@@ -177,6 +193,7 @@ async def cursor_list_response(
     cursor = start_cursor
     records: list[JsonValue] = []
     count: JsonValue = None
+    history_start: JsonValue = None
     pages = 0
     unpaginated = False
 
@@ -228,9 +245,12 @@ async def cursor_list_response(
                 if pages
                 else _FIRST_REQUEST_FAILED
             ) + (_RETRY_FROM_THE_START if refused else _RETRY_FROM_START_CURSOR)
+            _add_history_start(report, history_start)
             err['pagination'] = report
             return err
 
+        if report_history_start and pages == 0 and isinstance(result, dict):
+            history_start = result.get('history_start')
         pages += 1
         records.extend(page.records)
         if page.total is not None:
@@ -261,6 +281,7 @@ async def cursor_list_response(
         )
     elif started_from_cursor:
         report['note'] = _RESUMED_END_NOTE
+    _add_history_start(report, history_start)
 
     return success_response(
         data={'count': count, 'results': records},
