@@ -280,7 +280,7 @@ class TestSaving:
         monkeypatch.setattr(token_manager, 'read_token_file', read_then_replace)
         args = ('new',) if method == 'set_token' else ()
 
-        with pytest.raises(OSError, match='was replaced by another program'):
+        with pytest.raises(OSError, match='replaced or removed by another program'):
             getattr(manager, method)('ap1', 'production', *args)
 
         assert path.read_text() == self.BEFORE
@@ -355,10 +355,10 @@ class TestSaving:
             with pytest.raises(SystemExit) as exited:
                 getattr(setup_wizard, run)()
             assert exited.value.code == 1
-            assert 'was replaced by another program' in capsys.readouterr().out
+            assert 'replaced or removed by another program' in capsys.readouterr().out
         else:
             args = ('new',) if command == 'set_token' else ()
-            with pytest.raises(OSError, match='was replaced by another program'):
+            with pytest.raises(OSError, match='replaced or removed by another program'):
                 getattr(manager, command)('ap1', 'production', *args)
 
         assert armed
@@ -376,7 +376,7 @@ class TestSaving:
 
         monkeypatch.setattr(token_manager, 'read_token_file', delete_then_read)
 
-        with pytest.raises(OSError, match='was replaced by another program'):
+        with pytest.raises(OSError, match='replaced or removed by another program'):
             manager.set_token('ap1', 'production', 'new')
 
         assert not path.exists()

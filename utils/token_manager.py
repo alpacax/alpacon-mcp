@@ -38,7 +38,9 @@ class TokenFileReplacedError(OSError):
     """The path no longer leads to the token file that this save started from."""
 
     def __init__(self, path: str) -> None:
-        super().__init__(f'{path} or its directory was replaced by another program')
+        super().__init__(
+            f'{path} or its directory was created, replaced or removed by another program'
+        )
 
 
 class TokenFileId(NamedTuple):

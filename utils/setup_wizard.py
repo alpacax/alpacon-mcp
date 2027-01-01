@@ -88,10 +88,10 @@ def _stop_unsaved(cause: str, fix: str) -> NoReturn:
 
 
 def _load_config_to_update(
-    config_path: Path, found: TokenFileId | None = None
+    config_path: Path, found: TokenFileId
 ) -> dict[str, JsonValue]:
     """Load the token.json a command is about to rewrite. Exits with status 1 if it is
-    unusable, because saving would discard the tokens it may still hold."""
+    not the file found, or unusable: saving would discard the tokens it may hold."""
     try:
         return load_existing_config(config_path, found)
     except TokenFileError as e:
@@ -99,6 +99,8 @@ def _load_config_to_update(
             str(e),
             'Fix it, or move it aside to start over, then run the command again.',
         )
+    except TokenFileReplacedError as e:
+        _stop_replaced(e)
 
 
 def _workspaces(
@@ -278,7 +280,7 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
 
     # Load existing config
     seen = token_file_id(config_path)
-    config = _load_config_to_update(config_path)
+    config = _load_config_to_update(config_path, seen)
 
     # Get region
     print('\n' + '-' * 60)
@@ -381,7 +383,7 @@ def add_workspace() -> None:
     config_path = get_local_config_path() if force_local else get_global_config_path()
 
     seen = token_file_id(config_path)
-    config = _load_config_to_update(config_path)
+    config = _load_config_to_update(config_path, seen)
 
     region = input('\nEnter region (default: ap1): ').strip() or 'ap1'
     if not _region_accepted(region):

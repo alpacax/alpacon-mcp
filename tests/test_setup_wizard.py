@@ -451,7 +451,7 @@ def test_a_directory_replaced_during_the_prompts_gets_no_token(
         _run(command, answers, getpass=replace_then_answer)
 
     assert exited.value.code == 1
-    assert 'was replaced by another program' in capsys.readouterr().out
+    assert 'replaced or removed by another program' in capsys.readouterr().out
     for path in (home_token_file, moved / 'token.json'):
         assert (path.read_text() if path.exists() else None) == content
 
@@ -473,6 +473,45 @@ def test_a_file_replaced_during_the_prompts_gets_no_token(
 
     assert exited.value.code == 1
     assert home_token_file.read_text() == '{}'
+
+
+@pytest.mark.parametrize('change', ['created', 'replaced', 'deleted'])
+@pytest.mark.parametrize(
+    ('command', 'answers'),
+    [
+        pytest.param(run_setup_wizard, [], id='setup'),
+        pytest.param(add_workspace, ['1'], id='add'),  # where to save, asked first
+    ],
+)
+def test_a_file_changed_just_before_the_first_read_stops_the_command(
+    home_token_file, tmp_path, monkeypatch, capsys, command, answers, change
+):
+    """Else one created then, and replaced during the prompts, could get the token."""
+    content = '{"ap1": {"other": "o"}}'
+    if change != 'created':
+        home_token_file.write_text(content)
+    read = token_manager.read_token_file
+
+    def change_then_read(path, found=None):
+        if change == 'deleted':
+            path.unlink()
+        else:
+            other = tmp_path / 'other.json'
+            other.write_text(content)
+            other.replace(path)
+        return read(path, found)
+
+    monkeypatch.setattr(setup_wizard, 'read_token_file', change_then_read)
+
+    with pytest.raises(SystemExit) as exited:
+        _run(command, answers, getpass=lambda prompt: pytest.fail('asked for a token'))
+
+    assert exited.value.code == 1
+    assert 'replaced or removed by another program' in capsys.readouterr().out
+    if change == 'deleted':
+        assert not home_token_file.exists()
+    else:
+        assert home_token_file.read_text() == content
 
 
 @pytest.mark.parametrize(('command', 'answers'), WRITERS)
