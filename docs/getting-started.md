@@ -113,6 +113,10 @@ Before configuring authentication, you need to obtain API tokens from your Alpac
 
 > ⚠️ **Important**: Command execution will fail with 403/404 errors if commands are not pre-approved in ACL settings
 
+#### Personal API token or service token?
+
+The steps above create a personal API token (`alpat-`), which acts as you and needs an active, approved Work Session for command execution and REST file-transfer creation. For unattended automation, such as an agent or a scheduled job that runs commands with no person present, use a service token (`alpst-`) instead. Service tokens are issued for an application in the Alpacon web console; see [Service tokens](https://docs.alpacax.com/use/iam/applications/service-tokens/). Configure the key the same way as a personal token in the next step. A service token runs commands only as an account the application owns, and it cannot do work meant for a person, such as using Work Sessions; see [Personal API token or service token?](../README.md#personal-api-token-or-service-token) in the README for the list.
+
 #### 3.2 Configure authentication
 
 Create your token configuration file:

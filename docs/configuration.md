@@ -21,6 +21,8 @@ export ALPACON_MCP_US1_BACKUP_TOKEN="your-us1-backup-token"
 
 Set the token environment variable before launching the MCP server with `uvx alpacon-mcp`.
 
+The value is a personal API token (`alpat-`) or, for unattended automation, a service token (`alpst-`) issued for an application in the Alpacon web console. A service token works with fewer tools; see [Personal API token or service token?](../README.md#personal-api-token-or-service-token) in the README.
+
 ```bash
 # Set environment variables
 export ALPACON_MCP_AP1_PRODUCTION_TOKEN="your-token-here"
