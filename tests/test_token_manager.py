@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import ClassVar
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 
 from utils import logger, setup_wizard, token_manager
@@ -661,6 +662,34 @@ class TestGetBaseURLOverride:
             tm.get_base_url_override('ap1', 'production')
             == 'https://acme.us1.alpacon.io'
         )
+
+    @pytest.mark.parametrize(
+        'url',
+        [
+            'https://',
+            'HTTP:',
+            'https:/acme.us1.alpacon.io',
+            'https:#x',
+            'https:?x',
+            'ftp://',
+        ],
+    )
+    def test_a_scheme_is_not_taken_for_a_host(self, token_file, url):
+        """Else requests, with the token, go to a host named https."""
+        tm = token_file({'ap1': {'production': {'token': 't', 'url': url}}})
+
+        override = tm.get_base_url_override('ap1', 'production')
+
+        assert override is not None
+        assert httpx.URL(override).host == ''
+
+    @pytest.mark.parametrize(
+        'url', ['http:8080', 'https:8443', 'localhost:8080', 'localhost:8080/a://b']
+    )
+    def test_an_address_without_a_scheme_gets_https(self, token_file, url):
+        tm = token_file({'ap1': {'production': {'token': 't', 'url': url}}})
+
+        assert tm.get_base_url_override('ap1', 'production') == f'https://{url}'
 
     def test_env_var_url_override_wins(self, token_file, monkeypatch):
         tm = token_file(

@@ -4,6 +4,7 @@ import ctypes
 import errno
 import json
 import os
+import re
 import sys
 from collections.abc import Generator, Mapping
 from contextlib import ExitStack, contextmanager, suppress
@@ -248,11 +249,12 @@ def entry_with_token(entry: JsonValue, token: str) -> JsonValue:
 
 
 def _normalize_base_url(url: str) -> str:
-    """Add https:// to a scheme-less base URL and drop the trailing '/'."""
-    url = url.strip().rstrip('/')
-    if url and '://' not in url:
-        url = 'https://' + url
-    return url
+    """Add https:// to a scheme-less base URL and drop the trailing '/'. http: or https:
+    without a host, or with one slash, is not taken for a host."""
+    url = url.strip()
+    has_scheme = re.match(r'[^/?#]*://|https?:([/?#]|$)', url, re.IGNORECASE)
+    url = url.rstrip('/')
+    return url if has_scheme or not url else 'https://' + url
 
 
 def url_variable(region: str, workspace: str) -> str:

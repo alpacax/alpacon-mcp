@@ -583,6 +583,9 @@ def test_a_client_opens_the_file_name_with_a_trailing_space(
         'https://api.example.com:0/s3cret',
         'https://api.example.com:65536/s3cret',
         'ftp://api.example.com/s3cret',
+        'http://',
+        'https://',
+        'https:/api.example.com/s3cret',
     ],
     ids=[
         'user',
@@ -592,6 +595,9 @@ def test_a_client_opens_the_file_name_with_a_trailing_space(
         'port-too-low',
         'port-too-high',
         'not-http',
+        'only-http',
+        'only-https',
+        'missing-slash',
     ],
 )
 @pytest.mark.parametrize(('command', 'answers'), WRITERS)
