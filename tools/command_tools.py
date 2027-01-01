@@ -637,6 +637,7 @@ async def check_command_status(
     workspace: str,
     region: str = '',
     wait_since: approval_wait.WaitSince = None,
+    known_evidence_step: approval_wait.KnownEvidenceStep = None,
     **kwargs: str,
 ) -> ToolResponse:
     """Read a command and optionally wait for an approval decision."""

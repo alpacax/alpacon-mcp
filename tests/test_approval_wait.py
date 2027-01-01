@@ -1286,3 +1286,215 @@ async def test_concurrent_waits_leave_room_for_ordinary_reads(mock_http_client):
         assert reads == 16
         release.set()
     assert reads == 20
+
+
+#: A read a person can be asked to approve, its ids and its waiting row.
+EVIDENCE_READS = [
+    pytest.param(check_command_status, {'command_id': COMMAND}, HELD, id='command'),
+    pytest.param(
+        get_approval_request,
+        {'request_id': REQUEST},
+        {'id': REQUEST, 'status': 'pending'},
+        id='request',
+    ),
+]
+
+
+def asking(row, step=2):
+    """The waiting row once a person asked for plan step ``step`` to run again."""
+    return {
+        **row,
+        'next_step': {
+            'kind': 'wait_for_approval',
+            'request_id': REQUEST,
+            'approval_status_path': f'/api/approvals/approvals/{REQUEST}/',
+            'retry': False,
+            'evidence_step': step,
+            'hint': f'Run step {step} of the plan again.',
+        },
+    }
+
+
+@pytest.mark.parametrize(('read', 'ids', 'row'), EVIDENCE_READS)
+async def test_evidence_request_ends_the_wait(clock, mock_http_client, read, ids, row):
+    mock_http_client.get.side_effect = [row, asking(row)]
+    since = ago(60)
+
+    result = await read(**TARGET, **ids, wait_since=since)
+
+    assert clock.sleeps == [3]
+    assert result['evidence_step'] == 2
+    args = follow(result, read.__name__, **ids, known_evidence_step=2)
+    assert args['wait_since'] == since
+    action = result['next_action']
+    assert action.startswith(
+        'A person asked for a new result before they decide. Run step 2 '
+    )
+    assert 'exactly as the plan has it' in action
+    assert action.index('Run step 2') < action.index(f'Call {read.__name__} now')
+
+
+@pytest.mark.parametrize(('read', 'ids', 'row'), EVIDENCE_READS)
+async def test_one_read_reports_an_evidence_request(mock_http_client, read, ids, row):
+    mock_http_client.get.return_value = asking(row, step=0)
+
+    result = await read(**TARGET, **ids)
+
+    assert result['evidence_step'] == 0
+    follow(result, read.__name__, **ids, known_evidence_step=0)
+    assert 'Run step 0 ' in result['next_action']
+    assert 'Tell the user now in one sentence' in result['next_action']
+    mock_http_client.get.assert_awaited_once()
+
+
+@pytest.mark.parametrize(('read', 'ids', 'row'), EVIDENCE_READS)
+async def test_known_evidence_request_waits_like_any_other(
+    clock, mock_http_client, read, ids, row
+):
+    """An agent that has not sent the read is reminded once per call, not at once."""
+    mock_http_client.get.return_value = asking(row)
+    first = await read(**TARGET, **ids, wait_since=ago(0))
+    assert clock.now == 0
+
+    second = await read(**first['next_tool_call']['arguments'])
+
+    assert clock.now == 42
+    assert second['evidence_step'] == 2
+    assert second['next_tool_call'] == first['next_tool_call']
+    assert 'has not received it' in second['next_action']
+    assert 'do not send it again' in second['next_action']
+
+
+async def test_known_evidence_step_may_be_a_string(clock, mock_http_client):
+    mock_http_client.get.return_value = asking(HELD)
+
+    result = await check_command_status(
+        **TARGET, command_id=COMMAND, wait_since=ago(0), known_evidence_step='2'
+    )
+
+    assert clock.now == 42
+    assert result['next_tool_call']['arguments']['known_evidence_step'] == 2
+
+
+@pytest.mark.parametrize(('read', 'ids', 'row'), EVIDENCE_READS)
+async def test_wait_goes_on_once_the_read_was_sent(
+    clock, mock_http_client, read, ids, row
+):
+    mock_http_client.get.return_value = row
+
+    result = await read(**TARGET, **ids, wait_since=ago(0), known_evidence_step=2)
+
+    assert clock.now == 42
+    assert 'evidence_step' not in result
+    follow(result, read.__name__, **ids)
+    assert result['next_action'].startswith('Still waiting')
+
+
+@pytest.mark.parametrize(
+    'rows',
+    [
+        pytest.param([asking(HELD, step=3)], id='another step'),
+        pytest.param([HELD, asking(HELD)], id='the same step, asked again'),
+    ],
+)
+async def test_new_evidence_request_ends_a_wait_that_knows_an_old_one(
+    clock, mock_http_client, rows
+):
+    mock_http_client.get.side_effect = rows
+
+    result = await check_command_status(
+        **TARGET, command_id=COMMAND, wait_since=ago(0), known_evidence_step=2
+    )
+
+    assert clock.sleeps == [3] * (len(rows) - 1)
+    assert (
+        result['evidence_step']
+        == result['next_tool_call']['arguments']['known_evidence_step']
+        == rows[-1]['next_step']['evidence_step']
+    )
+    assert 'has not received it' not in result['next_action']
+
+
+async def test_decision_ends_a_wait_that_knows_an_evidence_request(
+    clock, mock_http_client
+):
+    approved = {'id': REQUEST, 'status': 'approved'}
+    mock_http_client.get.side_effect = [
+        asking({'id': REQUEST, 'status': 'pending'}),
+        approved,
+    ]
+
+    result = await get_approval_request(
+        **TARGET, request_id=REQUEST, wait_since=ago(0), known_evidence_step=2
+    )
+
+    assert result['data'] == approved
+    assert 'evidence_step' not in result
+    assert clock.sleeps == [3]
+
+
+async def test_outage_keeps_the_known_evidence_request(clock, mock_http_client):
+    mock_http_client.get.return_value = {'error': 'HTTP Error', 'status_code': 502}
+
+    result = await check_command_status(
+        **TARGET, command_id=COMMAND, wait_since=ago(0), known_evidence_step=2
+    )
+
+    follow(result, 'check_command_status', command_id=COMMAND, known_evidence_step=2)
+
+
+async def test_evidence_request_at_the_reminder(clock, mock_http_client):
+    mock_http_client.get.return_value = asking(HELD)
+
+    result = await check_command_status(
+        **TARGET, command_id=COMMAND, wait_since=ago(900)
+    )
+
+    assert 'next_tool_call' not in result
+    assert result['evidence_step'] == 2
+    action = result['next_action']
+    assert action.index('Run step 2') < action.index('After 15 minutes')
+
+
+@pytest.mark.parametrize(
+    'step',
+    [
+        None,
+        'wait',
+        {'kind': 'wait_for_approval'},
+        {'kind': 'wait_for_approval', 'evidence_step': '2'},
+        {'kind': 'wait_for_approval', 'evidence_step': True},
+        {'kind': 'wait_for_approval', 'evidence_step': -1},
+        {'kind': 'stop', 'evidence_step': 2},
+    ],
+)
+async def test_other_next_steps_do_not_end_the_wait(clock, mock_http_client, step):
+    mock_http_client.get.return_value = {**HELD, 'next_step': step}
+
+    result = await check_command_status(**TARGET, command_id=COMMAND, wait_since=ago(0))
+
+    assert clock.now == 42
+    assert 'evidence_step' not in result
+    follow(result, 'check_command_status', command_id=COMMAND)
+
+
+async def test_paused_session_comes_before_an_evidence_request(mock_http_client):
+    mock_http_client.get.return_value = {
+        **asking(HELD),
+        'work_session': {'id': SESSION, 'status': 'paused'},
+    }
+
+    result = await check_command_status(**TARGET, command_id=COMMAND, wait_since=ago(0))
+
+    assert 'evidence_step' not in result
+    assert 'Run step' not in result['next_action']
+
+
+async def test_only_the_two_reads_take_a_known_evidence_step():
+    tools = {tool.name: tool.input_schema for tool in await mcp.list_tools()}
+
+    assert {
+        name
+        for name, schema in tools.items()
+        if 'known_evidence_step' in schema['properties']
+    } == {'check_command_status', 'get_approval_request'}

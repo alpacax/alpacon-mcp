@@ -30,6 +30,13 @@ WaitSince = Annotated[
         description='Copy wait_since from next_tool_call to wait up to 45 seconds. Omit for one read.'
     ),
 ]
+# A model may copy the number as a string.
+KnownEvidenceStep = Annotated[
+    int | str | None,
+    Field(
+        description='Copy known_evidence_step from next_tool_call: the plan step you were already asked to run again. The wait does not end for it a second time.'
+    ),
+]
 _SLICE = 45
 _POLL_BUDGET = _SLICE - 1
 _REPORT_AFTER = 900
@@ -58,6 +65,8 @@ class _Wait:
     since: datetime
     started: float
     age: float
+    #: The evidence request the agent was told of. It ends no further wait.
+    known_step: int | str | None = None
     retry_after: int | None = None
 
     def elapsed(self) -> int:
@@ -65,6 +74,9 @@ class _Wait:
 
     def interval(self) -> int:
         return 3 if self.elapsed() < _SLOW_AFTER else 10
+
+    def knows(self, step: int) -> bool:
+        return str(self.known_step) == str(step)
 
 
 # Validation and a resumed MFA challenge also spend the client's time budget.
@@ -84,7 +96,12 @@ def bounded[**P, R](
             return await func(*args, **kwargs)
         now = _now()
         since = _start(value, now)
-        wait = _Wait(since, monotonic(), (now - since).total_seconds())
+        wait = _Wait(
+            since,
+            monotonic(),
+            (now - since).total_seconds(),
+            known_step=arguments.get('known_evidence_step'),
+        )
         token = _current.set(wait)
         try:
             async with asyncio.timeout(_SLICE):
@@ -142,6 +159,7 @@ def _retry_read(
         region,
         wait_since=wait.since.isoformat(),
         waiting_for_rating=arguments.get('waiting_for_rating') is True,
+        known_evidence_step=wait.known_step,
         **ids,
     ):
         result['next_tool_call'] = call
@@ -181,6 +199,34 @@ def needs_attention(row: Mapping[str, object]) -> bool:
         row.get('approver_configured') is False
         or row.get('has_blocking_resolution') is True
     )
+
+
+def evidence_step(row: Mapping[str, object]) -> int | None:
+    """The plan step a person asked to run again before they decide on ``row``.
+
+    The server leaves it out once the agent has sent the step.
+    """
+    step = row.get('next_step')
+    if not isinstance(step, dict) or step.get('kind') != 'wait_for_approval':
+        return None
+    order = step.get('evidence_step')
+    # bool is an int subclass.
+    return order if type(order) is int and order >= 0 else None
+
+
+def _evidence_action(step: int, *, known: bool) -> str:
+    action = (
+        f'A person asked for a new result before they decide. Run step {step} '
+        "(counted from 0) of the Work Session's approved execution plan again now, "
+        'exactly as the plan has it, then continue this wait. '
+    )
+    if known:
+        action += (
+            'Alpacon has not received it yet. If you already sent it, compare its '
+            'server, account, shell and command with the plan. If they match, do not '
+            'send it again. '
+        )
+    return action
 
 
 def _delay(result: JsonValue, interval: int) -> int | None:
@@ -246,7 +292,12 @@ async def poll(
     pending: Callable[[dict[str, JsonValue]], bool],
     **kwargs: object,
 ) -> JsonValue:
-    """Poll an existing detail GET. Never reuse a prior answer after a refusal."""
+    """Poll an existing detail GET. Never reuse a prior answer after a refusal.
+
+    A pending row ends the wait when it asks for evidence the agent was not told
+    of. For a request it knows, the wait goes on, so an agent that has not sent
+    the step is reminded once per call.
+    """
     wait = _current.get()
     if wait is None:
         return await read(**kwargs)
@@ -286,6 +337,11 @@ async def poll(
                 }
             if not pending(row):
                 return row
+            if (asked := evidence_step(row)) is None:
+                # Sent, so a later request for the same step is a new one.
+                wait.known_step = None
+            elif not wait.knows(asked):
+                return row
             delay = interval
         last = row
         remaining = min(deadline - monotonic(), _REPORT_AFTER - wait.elapsed())
@@ -320,6 +376,7 @@ def offer_request(
             request_id=request_id,
             subject=f'approval request {request_id}',
             added_at=row.get('added_at') if read else None,
+            asked_step=evidence_step(row) if read else None,
         )
     return response
 
@@ -330,6 +387,7 @@ def next_read(
     region: str | None,
     *,
     waiting_for_rating: bool = False,
+    known_evidence_step: int | str | None = None,
     **ids: str,
 ) -> ToolResponse | None:
     # server imports decorators, which register the tools this checks.
@@ -348,6 +406,8 @@ def next_read(
     arguments: ToolResponse = dict(workspace=workspace, **ids)
     if waiting_for_rating:
         arguments['waiting_for_rating'] = True
+    if known_evidence_step is not None:
+        arguments['known_evidence_step'] = known_evidence_step
     # A timeout during validation can precede resolution of an omitted region.
     if region:
         arguments['region'] = region
@@ -368,6 +428,7 @@ def offer(
     repeat_after: int = 0,
     announce: bool | None = None,
     waiting_for_rating: bool = False,
+    asked_step: int | None = None,
     **ids: str,
 ) -> None:
     if 'next_tool_call' in response:
@@ -381,15 +442,22 @@ def offer(
         region,
         wait_since=since.isoformat(),
         waiting_for_rating=waiting_for_rating,
+        known_evidence_step=asked_step,
         **ids,
     )
     if not call:
         return
     seconds = wait.elapsed() if wait else int((now - since).total_seconds())
     response['waited_seconds'] = seconds
+    evidence = ''
+    if asked_step is not None:
+        response['evidence_step'] = asked_step
+        evidence = _evidence_action(
+            asked_step, known=wait is not None and wait.knows(asked_step)
+        )
     if seconds >= _REPORT_AFTER:
         response['next_action'] = (
-            f'After 15 minutes, tell the user once that {subject} in {workspace} is still waiting for {reviewer}. '
+            f'{evidence}After 15 minutes, tell the user once that {subject} in {workspace} is still waiting for {reviewer}. '
             'Stop checking. Say “I can resume when you tell me it is ready.” '
             'Do not resubmit.'
         )
@@ -407,6 +475,6 @@ def offer(
     else:
         lead = f'Still waiting ({seconds} seconds). Say nothing to the user.'
     response['next_action'] = (
-        f'{lead} Call {tool} {when} using next_tool_call. '
+        f'{evidence}{lead} Call {tool} {when} using next_tool_call. '
         f'Repeat quietly while it carries wait_since. {action}'
     ).rstrip()
