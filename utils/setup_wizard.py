@@ -313,6 +313,9 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
         print(f'\n❌ Error saving configuration: {e}')
         sys.exit(1)
 
+    # Without the variable, discovery could pick another file
+    name_file = custom_path or force_local or _is_set('ALPACON_MCP_CONFIG_FILE')
+
     # Test connection
     print('\n🔍 Testing connection...')
     if test_connection(region, workspace, token, config_path, address):
@@ -320,10 +323,13 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
     else:
         print('⚠️  Connection test failed. Please verify your credentials.')
         print('   You can test later with: uvx alpacon-mcp test')
+        if name_file:
+            print(
+                '   Set ALPACON_MCP_CONFIG_FILE for it, as in the configuration below'
+            )
 
-    # The client does not inherit this shell, and discovery could pick another file
-    env: dict[str, JsonValue] = {}
-    if custom_path or force_local:
+    env: dict[str, JsonValue] = {}  # the client may not inherit this shell
+    if name_file:
         env['ALPACON_MCP_CONFIG_FILE'] = str(config_path.absolute())
     variable = url_variable(region, workspace)
     if address and _is_set(variable):

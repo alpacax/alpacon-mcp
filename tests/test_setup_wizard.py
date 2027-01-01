@@ -556,6 +556,33 @@ def test_the_printed_configuration_names_a_file_discovery_can_miss(
         assert env == {'ALPACON_MCP_CONFIG_FILE': str(tmp_path / saved_to)}
 
 
+@pytest.mark.parametrize(
+    ('options', 'variable', 'named'),
+    [
+        ({}, '', False),
+        ({'force_local': True}, '', True),
+        ({'custom_path': 'mine.json'}, '', True),
+        ({}, 'other.json', True),
+    ],
+    ids=['default', 'local', 'token-file', 'variable'],
+)
+def test_a_failed_connection_names_the_variable_that_finds_the_file(
+    home_token_file, monkeypatch, capsys, options, variable, named
+):
+    monkeypatch.setenv('ALPACON_MCP_CONFIG_FILE', variable)
+    with (
+        patch('builtins.input', side_effect=['ap1', 'production']),
+        patch('utils.setup_wizard.getpass', return_value='new'),
+        patch('utils.setup_wizard.test_connection', return_value=False),
+    ):
+        run_setup_wizard(**options)
+
+    output = capsys.readouterr().out
+    assert 'uvx alpacon-mcp test' in output
+    assert ('Set ALPACON_MCP_CONFIG_FILE' in output) is named
+    assert ('"ALPACON_MCP_CONFIG_FILE"' in output) is named
+
+
 @pytest.mark.skipif(sys.platform == 'win32', reason='Windows drops the space')
 def test_a_client_opens_the_file_name_with_a_trailing_space(
     home_token_file, tmp_path, monkeypatch, capsys

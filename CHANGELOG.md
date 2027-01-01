@@ -67,7 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A base URL set for a workspace that has a scheme but no host, such as `https://` or `https:/example.com`, no longer sends its requests and their token to a host named `https`. They fail with an error, and `alpacon-mcp setup` and `add` refuse the address.
 - `alpacon-mcp setup`, `add` and `test` refuse a workspace name that is not letters, digits, hyphens and underscores, the rule the tools already apply. A name such as `example.com/x` used to change the host that receives the token.
 - `alpacon-mcp setup` and `add` stop if `token.json` or its directory was created, replaced or removed between their first read and the save, even by one with the same content. `TokenManager.set_token()` and `remove_token()` make the same check. `TokenManager.set_token()` returns an error for a region whose value is not an object, where it used to replace that value.
-- The client configuration that `alpacon-mcp setup` prints sets `ALPACON_MCP_CONFIG_FILE` after `--local` or `--token-file`, and `ALPACON_MCP_<REGION>_<WORKSPACE>_URL` when that variable is in use, so the client reads the file and the host that were just set up. An `ALPACON_MCP_CONFIG_FILE` of only spaces now counts as unset.
+- The client configuration that `alpacon-mcp setup` prints sets `ALPACON_MCP_CONFIG_FILE` after `--local` or `--token-file`, or when the shell sets it, and `ALPACON_MCP_<REGION>_<WORKSPACE>_URL` when that variable is in use, so the client reads the file and the host that were just set up. An `ALPACON_MCP_CONFIG_FILE` of only spaces now counts as unset.
 
 ## [1.30.2] - 2026-12-08
 
