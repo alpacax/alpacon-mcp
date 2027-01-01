@@ -130,25 +130,102 @@ _HEREDOC_START_RE = re.compile(r'(?<!<)<<-?[ \t]*\\?([\'"]?)([A-Za-z_]\w*)\1')
 _INLINE_PROGRAM_RE = re.compile(
     rf'(?:^|[\s;&|(/\'"]){_SCRIPT_INTERPRETERS}\s+(?:-\w+\s+)*-\w*[ce]\s'
 )
-#: What follows an interpreter that reads its program from -c, -e or a script
-#: file, so its stdin is data. A shell's -e only stops on errors.
-_STDIN_IS_DATA = (
-    r'(?:(?:\s+-(?!\w*s)\w+)*\s+'
-    rf'(?:-\w*c\b|/\S|[^\s\-\'"|&;<>()]\S*{_SCRIPT_SUFFIXES}\b)'
-    r'|(?<!sh)(?:\s+-\w+)*\s+-\w*e\b)'
-)
 _DECODE_RE = re.compile(r'base64\s+(?:-d|-D|--decode)\b')
-#: Where decoded output becomes a script: an interpreter's stdin or a script file.
+#: Where decoded output may become a script: an interpreter or a script file.
 _SCRIPT_SINK_RE = re.compile(
-    rf'(?:\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?{_SCRIPT_INTERPRETERS}\b'
-    rf'(?!\.?\d)(?!{_STDIN_IS_DATA})'
-    rf'|(?:>|\btee\s)\s*\S+{_SCRIPT_SUFFIXES}\b)'
+    rf'\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?{_SCRIPT_INTERPRETERS}\b'
+    rf'|(?:>|\btee\s)\s*\S+{_SCRIPT_SUFFIXES}\b'
 )
+_SAVED_SCRIPT_RE = re.compile(rf'(?:>{{1,2}}|\btee\s)\s*[^\s>]+{_SCRIPT_SUFFIXES}\b')
+# The patterns below read a pipeline that only handles decoded data. What they do
+# not match keeps the hint.
+#: Before the decoder: a group or a substitution, whose output may go to a shell.
+_GROUP_RE = re.compile(r'[(){`]|\b(?:do|then|else|exec)\b')
+_PIPELINE_ARGS = r'(?:2>&1|2>\s*/dev/null|[^|;&<>()`\n])*'
+_DECODER_ARGS_RE = re.compile(
+    r'(?:2>&1|2>\s*/dev/null|[^|;&<>()`\n]|<{1,3})*', re.ASCII
+)
+_TEXT_FILTER_RE = re.compile(
+    r'\|\s*(?:cat|column|cut|grep|gunzip|head|jq|sort|tail|tr|uniq|wc|zcat)\b'
+    + _PIPELINE_ARGS,
+    re.ASCII,
+)
+_PIPELINE_ARGS_RE = re.compile(rf'(?:[\'" \t]{_PIPELINE_ARGS})?', re.ASCII)
+_PIPELINE_END_RE = re.compile(
+    r'(?:>{1,2}[ \t]*(?P<file>[^\s|;&<>()`]+)(?:[ \t]+2>&1|[ \t]+2>\s*/dev/null)?)?'
+    r'[\'"\s]*\Z',
+    re.ASCII,
+)
+#: Node files count only in a pipeline that handles data.
+_STAGE_SUFFIXES = rf'(?:{_SCRIPT_SUFFIXES}|\.[cm]?[jt]s)'
+_SCRIPT_FILE_RE = re.compile(rf'{_STAGE_SUFFIXES}\b')
+
+
+_QUOTED = r'\'[^\']*\'|"[^"$`\\]*"'
+_SHELL_STEP = (
+    r'(?:cat|cut|echo|grep|head|printf|read|sort|tail|tr|uniq|wc)'
+    r'(?:[ \t][^\'`;|&<>()\n]*+)?'
+)
+#: A shell program that only reads and prints. Any other command may run its input.
+_PRINTING_PROGRAM = (
+    rf"'\s*{_SHELL_STEP}(?:[;|&\n]+(?:[^\S\n]\s*)?{_SHELL_STEP})*[;\s]*+'"
+)
+
+
+def _data_stage(
+    interpreter: str, flags: str, option: str, program: str = _QUOTED
+) -> re.Pattern[str]:
+    """Match an interpreter whose arguments show that its stdin is input.
+
+    They are options without a value, then a quoted program, `-m json.tool`
+    or a script file.
+    """
+    word = r'[^\s\'"`$|;&<>()\\]'
+    source = (
+        rf'(?:{option})[ \t]*(?P<program>{program})'
+        rf'|(?P<script>[\'"]?(?:/{word}+|[\w.]{word}*{_STAGE_SUFFIXES}))'
+    )
+    if interpreter.startswith('python'):
+        source = rf'-m[ \t]*json\.tool|{source}'
+    return re.compile(
+        rf'\|\s*(?:sudo[ \t]+)?(?:/[^\s|]*/)?{interpreter}'
+        rf'(?:[ \t]+-[{flags}]+)*[ \t]+(?:{source})',
+        re.ASCII,
+    )
+
+
+_DATA_STAGE_RES = (
+    _data_stage(r'(?:ba|z|da|k)?sh', 'eluvx', '-[eluvx]*c', _PRINTING_PROGRAM),
+    _data_stage(r'python[0-9.]*', 'BEIOPSqsuv', r'-[BEIOPSqsuv]*c'),
+    _data_stage(r'perl', 'Ttw', r'-[Tlanptw]*[eE]'),
+    _data_stage(r'ruby', 'w', r'-[lanpw]*e'),
+    _data_stage(r'node', 'i', r'-p?e|-p|--eval|--print'),
+)
+#: What lets an inline program run the text it reads.
+_RUNS_INPUT_RE = re.compile(
+    r'exec|eval|compile|system|spawn|popen|subprocess|child_process|runIn|base64|%x'
+    r'|\bFunction\b|Open3'
+    rf'|\b{_SCRIPT_INTERPRETERS}\b|/dev/|/proc/|`',
+    re.ASCII,
+)
+#: What makes the arguments after an inline program matter: another program or a
+#: device file.
+_NEXT_PROGRAM_RE = re.compile(
+    r'(?:^|[ \t])(?:-[A-Za-z]*[eEp]|--eval|--print)(?:[\'" \t=]|\Z)'
+)
+_DEVICE_FILE_RE = re.compile(r'/dev/|/proc/')
+_DEV_NULL_RE = re.compile(r'2>\s*/dev/null')
 _PIPE_LINE_BREAK_RE = re.compile(r'\|[ \t]*\n\s*')
+#: A quoted string or an escape, which stays as it is, or a line break between two
+#: steps.
+_QUOTED_OR_LINE_BREAK_RE = re.compile(
+    r'\'[^\']*+\'|"(?:[^"\\]|\\.)*+"|\\.|\|[ \t]*\n\s*', re.DOTALL
+)
 _SHEBANG_RE = re.compile(r'#!\s*/\S')
-#: A shell's -n, which reads a script without running it.
+#: A shell's -n or -o noexec, which reads a script without running it.
 _SYNTAX_CHECK_RE = re.compile(
-    r'(?:^|[\s;&|(/\'"])(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*n\w*(?:\s|$)'
+    r'(?:^|[\s;&|(/\'"])(?:ba|z|da|k)?sh\s+(?:-\w*o\s+\w+\s+|--?\w[\w-]*\s+)*'
+    r'(?:-\w*n\w*(?:[\s<>\'")]|$)|-\w*o\s*noexec\b)'
 )
 _INTERPRETER_NAME_RE = re.compile(_SCRIPT_INTERPRETERS)
 #: Characters that make a command line more than plain words.
@@ -212,6 +289,9 @@ def _script_path_ran_hint(command: str) -> str | None:
     words = command.split()
     if (
         _SHELL_SPECIAL.intersection(command)
+        # split() breaks on a space such as U+00A0 and a shell does not, and a
+        # control or format character would be echoed into the hint.
+        or not command.replace('\t', ' ').isprintable()
         or len(words) < 2
         or not words[1].startswith('/')
     ):
@@ -248,20 +328,112 @@ def _without_heredoc_bodies(command: str) -> str:
     return '\n'.join(kept)
 
 
-def _decodes_a_script(command: str) -> bool:
-    """Whether a line decodes a payload and runs it or saves it as a script."""
-    return any(
-        (decode := _DECODE_RE.search(line)) is not None
-        and _SCRIPT_SINK_RE.search(line, decode.end()) is not None
-        for line in _PIPE_LINE_BREAK_RE.sub('| ', command).split('\n')
+def _runs_its_input(program: str, arguments: str) -> bool:
+    """Whether an inline program may run the text it reads.
+
+    Its other arguments are data, unless one is another program or a device file.
+    Dropping errors runs nothing.
+    """
+    if not program:
+        return False
+    arguments = _DEV_NULL_RE.sub('', arguments)
+    return bool(
+        _RUNS_INPUT_RE.search(program)
+        or _DEVICE_FILE_RE.search(arguments)
+        or (_NEXT_PROGRAM_RE.search(arguments) and _RUNS_INPUT_RE.search(arguments))
     )
+
+
+def _data_stage_end(command: str, at: int) -> int:
+    """Where an interpreter that only reads the decoded data ends, or -1."""
+    for pattern in _DATA_STAGE_RES:
+        match = pattern.match(command, at)
+        if match is None:
+            continue
+        found = match.groupdict('')
+        arguments = _PIPELINE_ARGS_RE.match(command, match.end())
+        end = arguments.end() if arguments else match.end()
+        if (
+            _runs_its_input(found['program'], command[match.end() : end])
+            or found['script'].lstrip('\'"').startswith(('/dev/', '/proc/'))
+            or command[match.end() : match.end() + 1] not in '\'" \t\n|>'
+        ):
+            return -1
+        return end
+    return -1
+
+
+def _only_handles_data(command: str) -> bool:
+    """Whether a command is one pipeline that only handles the decoded data.
+
+    It passes the data to an interpreter as its input and ends there. Anything
+    else may still run the data.
+    """
+    decode = _DECODE_RE.search(command)
+    if decode is None or _GROUP_RE.search(command, 0, decode.start()):
+        return False
+    arguments = _DECODER_ARGS_RE.match(command, decode.end())
+    at = arguments.end() if arguments else decode.end()
+    interpreted = False
+    while command.startswith('|', at):
+        text_filter = _TEXT_FILTER_RE.match(command, at)
+        if text_filter is not None:
+            at = text_filter.end()
+            continue
+        at = _data_stage_end(command, at)
+        if at < 0:
+            return False
+        interpreted = True
+    end = _PIPELINE_END_RE.match(command, at)
+    return (
+        interpreted
+        and end is not None
+        and _SCRIPT_FILE_RE.search(end['file'] or '') is None
+    )
+
+
+def _decodes_a_script(command: str) -> bool:
+    """Whether a command decodes a payload and may run it or save it as a script."""
+    command = _PIPE_LINE_BREAK_RE.sub('| ', command.replace('\\\n', ' '))
+    at = 0
+    while decode := _DECODE_RE.search(command, at):
+        at = command.find('\n', decode.end())
+        at = len(command) if at < 0 else at
+        if _SCRIPT_SINK_RE.search(command, decode.end(), at):
+            return not _only_handles_data(command)
+    return False
+
+
+def _newlines(command: str) -> int:
+    """How many line breaks a command has.
+
+    In a pipeline that only handles data, one between two steps does not count.
+    """
+
+    def join(match: re.Match[str]) -> str:
+        if match[0] == '\\\n':
+            return ' '
+        return '| ' if match[0].startswith('|') else match[0]
+
+    joined = _QUOTED_OR_LINE_BREAK_RE.sub(join, command)
+    if _only_handles_data(joined):
+        command = joined.strip()
+    return command.count('\n')
+
+
+def _only_checks_syntax(command: str) -> bool:
+    """Whether a command checks a script's syntax and pipes no decoded one to a shell."""
+    if _SYNTAX_CHECK_RE.search(command) is None:
+        return False
+    rest = _SAVED_SCRIPT_RE.sub(' ', _SYNTAX_CHECK_RE.sub(' ', command))
+    return not _decodes_a_script(rest)
 
 
 def _script_ran_hint(command: str) -> str | None:
     """The execute_file pointer for a finished command line that carried a
     script body or ran a script by its path, or None."""
     # A check inside a heredoc is one step of the script, not the whole run.
-    if _SYNTAX_CHECK_RE.search(_without_heredoc_bodies(command)):
+    if _only_checks_syntax(_without_heredoc_bodies(command)):
         return None
     # An encoded payload saved as it is would still hide the script.
     if _decodes_a_script(command):
@@ -270,8 +442,8 @@ def _script_ran_hint(command: str) -> str | None:
         _SHEBANG_RE.search(command)
         or _HEREDOC_RE.search(command)
         or (
-            command.count('\n') >= _MIN_INLINE_PROGRAM_NEWLINES
-            and _INLINE_PROGRAM_RE.search(command)
+            _INLINE_PROGRAM_RE.search(command)
+            and _newlines(command) >= _MIN_INLINE_PROGRAM_NEWLINES
         )
     ):
         return _SCRIPT_BODY_RAN_HINT.format(save=_SAVE_WHOLE_LINE) + _SCRIPT_RAN_WHY
