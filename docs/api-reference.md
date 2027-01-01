@@ -600,8 +600,8 @@ approval: answer it with `state_command_purpose`. The window ends at the server'
 `execute_file` with `read_from_server: true`. When the server names the script the held line runs, the
 response also carries `execute_file_suggestion`: `{"tool": "execute_file", "arguments": {...}}` with
 `server_id`, `path`, `interpreter`, `args`, `read_from_server: true`, `workspace`, and `region`, plus
-the held command's `username`, `groupname` and `work_session_id` (from the held call, else from the
-polled command row, so a run answered through `state_command_purpose` keeps them too), ready to pass
+the held command's `username`, `groupname` and `work_session_id` (from the held call,
+including a session it took from `ALPACON_WORK_SESSION`, else from the polled command row, so a run answered through `state_command_purpose` keeps them too), ready to pass
 as they are on the next run. A held command that was fed `data` gets no suggestion, only the hint in
 `message`: `execute_file` takes no stdin. When the held line names a bare interpreter such as `bash`, the server
 does not resolve it and neither does this one: `arguments.interpreter` is `null`, and the suggestion
@@ -622,8 +622,8 @@ then carries `script_body_suggestion: {"signal": "embedded_script"}` in place of
 `execute_file` and `write_file: true`, and, for code that runs inside a container or pod, to put the
 container command and the whole program in one host script, with the program in a quoted heredoc
 rather than copied into the container and run by its path. It ends by saying to keep the held
-command's server, account, group and Work Session, naming those the call sent or the row
-carries, and that with a personal API token or an OAuth or browser sign-in, writing the file also
+command's server, account, group and Work Session, naming those the call sent (a session taken from
+`ALPACON_WORK_SESSION` included) or the row carries, and that with a personal API token or an OAuth or browser sign-in, writing the file also
 needs the `webftp` scope. Nothing is rewritten or resubmitted:
 the held command stays queued, so the agent tells the user, who can cancel it first. The server
 sends this only when the file lane would take the script and names no script path; when
@@ -741,7 +741,7 @@ refuses a mismatch, so a file changed between the write and the run fails closed
   would, so a run that is later denied leaves the new file in place. When the server refuses the
   script for a secret, `next_action` says so and how to replace or delete that copy. After a
   timeout, when `check_command_status` later shows that refusal, the copy is still on the host too:
-  replace it with the corrected script and `overwrite`, or delete it. The wait for the write, up to
+  replace it with the corrected script, `write_file: true` and `overwrite: true`, or delete it. The wait for the write, up to
   about 60 seconds, comes before and on top of `timeout`.
 - Failure: nothing is submitted. `error_code` is `file_write_failed` when the upload is refused or
   the host reports the write failed (a server refusal that names its own code, such as a Work
@@ -835,7 +835,7 @@ Read one command's state and result by `command_id`. The default is a single rea
 **Response:** the same shapes `execute_command` reports for the row: the result once the command has finished (`status: "success"`, the row in `data`), `pending_approval` while a human must approve it, `purpose_required` while Alpacon asks what it is for, and `status: "error"` for a command that was refused, including a `use_file_execution` refusal. A finished command whose sudo waits on an approval carries the same `sudo_denial`, with `held` and `wait_hint` when the server names the approval, as described under `execute_command`; once `data.sudo_grant_status` settles, moves to another submission or the request is cancelled, its `message` and `next_action` say what to do next. A command that has not finished returns `status: "success"` with a `message` saying so, the row in `data`, and a `next_action` to check again. That includes `stuck`, which the server shows when no result came in time: the command may still finish, so it is not a failure and must not be resubmitted. The server and command line are not echoed, since the caller does not supply them; a finished or unfinished result carries the row in `data`, and an error carries it in `details`. It only reads: it never resubmits, cancels or approves anything.
 
 ### `execute_command_multi_server`
-Execute a command on multiple servers simultaneously. The tool only submits: read each server's result with `check_command_status` and the `command_id` in that server's `deploy_shell_results` entry, or browse with `list_commands`. An accepted entry is `{status: "success", data, command_id}`, where `data` is the submission as the server returned it. Unless a server needs a fresh MFA (see **MFA step-up** below), the top-level `status` is `success` even when every server refused the submission, and `successful_count` counts accepted submissions, not finished commands, so check `failed_count` and each entry.
+Execute a command on multiple servers simultaneously. The tool only submits: read each server's result with `check_command_status` and the `command_id` in that server's `deploy_shell_results` entry, or browse with `list_commands`. An accepted entry is `{status: "success", data, command_id}`, where `data` is the submission as the server returned it. Invalid input, such as a blank `command`, returns a top-level `status: "error"` and submits nothing. Once the command is sent, unless a server needs a fresh MFA (see **MFA step-up** below), the top-level `status` is `success` even when every server refused the submission, and `successful_count` counts accepted submissions, not finished commands, so check `failed_count` and each entry.
 
 If the submitted row is marked `work_session_paused: true` or carries denial code
 `session_paused` or `superseded_by_pause`, its entry also carries that marker or code,
