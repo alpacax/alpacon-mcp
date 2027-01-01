@@ -202,6 +202,23 @@ async def test_cursor_tool_follows_the_cursor(
     assert sent == [{}, {'cursor': 'cursor-2'}]
 
 
+@pytest.mark.asyncio
+async def test_activity_logs_ignore_history_start(
+    mock_http_client, mock_token_manager
+) -> None:
+    page = {'count': 1, 'next': None, 'results': [{'id': 'a'}]}
+    mock_http_client.get.side_effect = [
+        page,
+        {**page, 'history_start': '2026-10-01T00:00:00Z'},
+    ]
+
+    original = await list_activity_logs(workspace='test-ws', region='ap1')
+    with_history_start = await list_activity_logs(workspace='test-ws', region='ap1')
+
+    assert original['pagination']['complete'] is True
+    assert with_history_start == original
+
+
 @pytest.mark.parametrize('func', CURSOR_TOOLS, ids=[f.__name__ for f in CURSOR_TOOLS])
 @pytest.mark.asyncio
 async def test_cursor_tool_resumes_from_a_supplied_cursor(

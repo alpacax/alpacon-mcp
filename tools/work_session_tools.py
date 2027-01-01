@@ -1105,10 +1105,12 @@ async def work_session_extend(
         f'first. {CURSOR_WALK_DESCRIPTION} An alpacon-server that predates the '
         'paged timeline ignores `cursor` and returns the whole session: that '
         'answer is `complete` with `stopped_because: unpaginated_server` even '
-        'when a cursor was passed. The walk only reads forward, so a '
-        'result stopped at the bound covers the start of the session and omits '
-        'its most recent activity—do not read it as what the session ended up '
-        'doing. The timeline carries no websh terminal recordings: it names the '
+        'when a cursor was passed. When present, `pagination.history_start` '
+        "marks the start of the plan's viewing period for an open session whose "
+        'earlier entries are unavailable. The walk reads forward, so a result '
+        'stopped at the bound omits later entries. Do not read it as what the '
+        'session ended up doing. The timeline carries no websh terminal '
+        'recordings: it names the '
         'sessions that have one, as `websh_session` items whose `id` '
         'work_session_records then reads the recording of. A `command` item '
         'with a rejection_cause also carries rejection_hint, saying whom to ask. '
@@ -1160,6 +1162,7 @@ async def work_session_timeline(
         default_message='Failed to get Work Session timeline',
         params=params,
         opt_in_pagination=True,
+        report_history_start=True,
         session_id=session_id,
     )
     data = response.get('data')
@@ -1179,8 +1182,10 @@ async def work_session_timeline(
         'One call reads one page and never pages on by itself. A page is cut by '
         'a byte budget as well as by page_size, so a page holding fewer items '
         'than asked for is not the end of the recording—only `next: null` is. '
-        'Reading a recording is a paid-plan feature: a Free workspace, and a '
-        "session older than the plan's audit window, is answered 402. "
+        'Reading a recording is a paid-plan feature. The server returns 402 for '
+        "a Free workspace or an ended session older than the plan's viewing "
+        'period. On servers that send `history_start`, an open session returns '
+        'only the output inside the viewing period. '
         'Related: work_session_timeline (which sessions have a recording, and '
         'everything else that happened in the session), '
         'get_session_analysis_detail (the AI analysis of a session).'

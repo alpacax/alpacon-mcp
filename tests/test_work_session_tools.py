@@ -1348,6 +1348,13 @@ def _sent(mock_http_client):
     return [call.kwargs['params'] for call in mock_http_client.get.await_args_list]
 
 
+_HISTORY_START = '2026-10-01T00:00:00Z'
+_HISTORY_START_NOTE = (
+    "This plan's viewing period starts at `history_start`. Entries of this "
+    'session from before then are not listed, and reading on will not return them.'
+)
+
+
 class TestWorkSessionTimeline:
     """The timeline pages only when a request names `cursor` (#325)."""
 
@@ -1385,6 +1392,90 @@ class TestWorkSessionTimeline:
             token='test-token',
             params={'cursor': '', **_ALWAYS},
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('later_page', [False, True])
+    async def test_timeline_reports_the_first_pages_history_start(
+        self, later_page: bool, mock_http_client, mock_token_manager
+    ) -> None:
+        pages: list[dict[str, object]] = [
+            {
+                'results': [{'type': 'command'}],
+                'next': 'c1' if later_page else None,
+                'history_start': _HISTORY_START,
+            }
+        ]
+        if later_page:
+            pages.append(
+                {
+                    'results': [{'type': 'sudo_grant'}],
+                    'next': None,
+                    'history_start': '2026-10-01T00:01:00Z',
+                }
+            )
+        mock_http_client.get.side_effect = pages
+
+        result = await work_session_timeline(
+            session_id=SESSION_ID, workspace='testworkspace', region='ap1'
+        )
+
+        assert result['status'] == 'success'
+        expected = [{'type': 'command'}]
+        if later_page:
+            expected.append({'type': 'sudo_grant'})
+        assert result['data']['results'] == expected
+        assert result['pagination'] == {
+            'pages_read': len(pages),
+            'max_pages': cursor_pagination.MAX_CURSOR_PAGES,
+            'complete': False,
+            'stopped_because': 'end_of_list',
+            'started_from_cursor': False,
+            'next_cursor': None,
+            'records_returned': len(pages),
+            'history_start': _HISTORY_START,
+            'note': _HISTORY_START_NOTE,
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('cursor', 'next_cursor', 'reason', 'existing_note'),
+        [
+            ('resume-me', None, 'end_of_list', 'started from a supplied `cursor`'),
+            (None, 'c1', 'page_bound', 'Pass `pagination.next_cursor`'),
+        ],
+    )
+    async def test_history_start_keeps_the_existing_pagination_note(
+        self,
+        cursor: str | None,
+        next_cursor: str | None,
+        reason: str,
+        existing_note: str,
+        mock_http_client,
+        mock_token_manager,
+        max_pages,
+    ) -> None:
+        max_pages(1)
+        mock_http_client.get.return_value = {
+            'results': [],
+            'next': next_cursor,
+            'history_start': _HISTORY_START,
+        }
+
+        result = await work_session_timeline(
+            session_id=SESSION_ID,
+            workspace='testworkspace',
+            region='ap1',
+            cursor=cursor,
+        )
+
+        report = result['pagination']
+        assert report['history_start'] == _HISTORY_START
+        assert report['complete'] is False
+        assert report['stopped_because'] == reason
+        assert report['next_cursor'] == next_cursor
+        assert report['started_from_cursor'] is (cursor is not None)
+        assert existing_note in report['note']
+        assert _HISTORY_START_NOTE in report['note']
 
     @pytest.mark.asyncio
     async def test_a_truncated_timeline_says_so_in_the_result(
@@ -1508,6 +1599,8 @@ class TestWorkSessionTimeline:
         text = descriptions['work_session_timeline']
 
         assert 'pagination.complete' in text
+        assert 'pagination.history_start' in text
+        assert 'Do not read it as what the session ended up doing.' in text
         assert 'work_session_records' in text
         assert 'unified chronological' not in text
 
@@ -1531,19 +1624,26 @@ class TestWorkSessionTimeline:
         assert 'incomplete' not in report['note']
         assert _sent(mock_http_client) == [{'cursor': '', **_ALWAYS}]
 
+    @pytest.mark.parametrize('metadata', [{}, {'history_start': None}])
     @pytest.mark.asyncio
     async def test_an_unpaginated_answer_is_told_apart_from_an_exhausted_walk(
-        self, mock_http_client, mock_token_manager
+        self, metadata: dict[str, None], mock_http_client, mock_token_manager
     ):
-        mock_http_client.get.return_value = {'next': None, 'results': []}
+        mock_http_client.get.return_value = {'next': None, 'results': [], **metadata}
 
         paginated = await work_session_timeline(
             session_id=SESSION_ID, workspace='testworkspace', region='ap1'
         )
 
-        assert paginated['pagination']['complete'] is True
-        assert paginated['pagination']['stopped_because'] == 'end_of_list'
-        assert 'note' not in paginated['pagination']
+        assert paginated['pagination'] == {
+            'pages_read': 1,
+            'max_pages': cursor_pagination.MAX_CURSOR_PAGES,
+            'complete': True,
+            'stopped_because': 'end_of_list',
+            'started_from_cursor': False,
+            'next_cursor': None,
+            'records_returned': 0,
+        }
 
     @pytest.mark.asyncio
     async def test_a_later_page_without_next_is_an_error_not_a_whole_list(
@@ -1563,6 +1663,27 @@ class TestWorkSessionTimeline:
         assert 'next' in result['message']
         assert 'data' not in result
         assert result['pagination']['records_discarded'] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_later_error_keeps_history_start_and_retry_guidance(
+        self, mock_http_client, mock_token_manager
+    ) -> None:
+        mock_http_client.get.side_effect = [
+            {'next': 'c1', 'results': [{}], 'history_start': _HISTORY_START},
+            {'results': []},
+        ]
+
+        result = await work_session_timeline(
+            session_id=SESSION_ID, workspace='testworkspace', region='ap1'
+        )
+
+        report = result['pagination']
+        assert result['status'] == 'error'
+        assert report['stopped_because'] == 'upstream_error'
+        assert report['next_cursor'] is None
+        assert report['history_start'] == _HISTORY_START
+        assert 'Retry from `pagination.next_cursor`' in report['note']
+        assert _HISTORY_START_NOTE in report['note']
 
     @pytest.mark.asyncio
     async def test_a_body_with_no_results_is_still_an_error(
@@ -1612,6 +1733,25 @@ def _record_page(items, next_cursor):
 
 class TestWorkSessionRecords:
     """One page per call over one websh session's recording (#347)."""
+
+    @pytest.mark.asyncio
+    async def test_history_start_passes_through_with_the_record_page(
+        self, mock_http_client, mock_token_manager
+    ) -> None:
+        page = {**_record_page([_CHUNK], 'page-2'), 'history_start': _HISTORY_START}
+        mock_http_client.get.return_value = page
+
+        result = await work_session_records(
+            session_id=SESSION_ID,
+            websh_session_id=WEBSH_SESSION_ID,
+            workspace='testworkspace',
+            region='ap1',
+        )
+
+        assert result['status'] == 'success'
+        assert result['data'] == page
+        assert 'pagination' not in result
+        mock_http_client.get.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_one_call_is_one_request_carrying_what_it_was_given(
