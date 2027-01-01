@@ -1476,6 +1476,8 @@ class TestWorkSessionTimeline:
         assert report['started_from_cursor'] is (cursor is not None)
         assert existing_note in report['note']
         assert _HISTORY_START_NOTE in report['note']
+        if reason == 'end_of_list':
+            assert 'The available entries are these records' in report['note']
 
     @pytest.mark.asyncio
     async def test_a_truncated_timeline_says_so_in_the_result(

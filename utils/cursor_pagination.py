@@ -163,7 +163,7 @@ def _add_history_start(report: dict[str, object], history_start: JsonValue) -> N
         return
     report['history_start'] = history_start
     report['complete'] = False
-    note = report.get('note')
+    note = str(report.get('note', '')).replace('whole list is', 'available entries are')
     report['note'] = f'{note} {_HISTORY_START_NOTE}' if note else _HISTORY_START_NOTE
 
 
