@@ -14,11 +14,12 @@ from pathlib import Path
 from typing import ClassVar
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 
-from utils import setup_wizard, token_manager
+from utils import logger, setup_wizard, token_manager
 from utils.setup_wizard import save_config
-from utils.token_manager import TokenManager
+from utils.token_manager import TokenManager, token_file_id
 from utils.types import JsonValue
 
 LOCK_NAME = 'token.json.lock'
@@ -115,6 +116,18 @@ class TestUnusableFileIsNotOverwritten:
         assert result['status'] == 'error'
         assert path.read_text() == '{oops'
 
+    @pytest.mark.parametrize('value', [None, False, 0, '', [], ['kept'], 'note'])
+    def test_set_token_keeps_a_region_that_is_not_an_object(
+        self, token_file, tmp_path, value
+    ):
+        tm = token_file({'ap1': value})
+
+        result = tm.set_token('ap1', 'production', 'new')
+
+        assert result['status'] == 'error'
+        assert "'ap1'" in result['message']
+        assert json.loads((tmp_path / 'token.json').read_text()) == {'ap1': value}
+
 
 @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX file modes')
 class TestTokenFileMode:
@@ -124,7 +137,9 @@ class TestTokenFileMode:
     def save(self, request, tmp_path):
         path = tmp_path / 'token.json'
         if request.param == 'wizard':
-            return lambda: save_config({'ap1': {'production': 't'}}, path)
+            return lambda: save_config(
+                {'ap1': {'production': 't'}}, path, token_file_id(path)
+            )
         manager = TokenManager(config_file=str(path))
         return lambda: manager.set_token('ap1', 'production', 't')
 
@@ -244,11 +259,137 @@ class TestSaving:
             LOCK_NAME,
         }
 
+    @pytest.mark.skipif(sys.platform == 'win32', reason='the lock file is open there')
+    @pytest.mark.parametrize('method', ['set_token', 'remove_token'])
+    @pytest.mark.parametrize('replaced', ['file', 'directory'])
+    def test_a_replacement_put_in_place_after_the_last_read_is_kept(
+        self, path, tmp_path, monkeypatch, method, replaced
+    ):
+        manager = TokenManager(config_file=str(path))
+        read = token_manager.read_token_file
+
+        def read_then_replace(name, found):
+            tokens = read(name, found)
+            other = tmp_path / 'other'
+            other.mkdir()
+            (other / path.name).write_text(self.BEFORE)
+            if replaced == 'file':
+                (other / path.name).replace(path)
+            else:
+                path.parent.rename(tmp_path / 'moved')
+                other.rename(path.parent)
+            return tokens
+
+        monkeypatch.setattr(token_manager, 'read_token_file', read_then_replace)
+        args = ('new',) if method == 'set_token' else ()
+
+        with pytest.raises(OSError, match='replaced or removed by another program'):
+            getattr(manager, method)('ap1', 'production', *args)
+
+        assert path.read_text() == self.BEFORE
+        assert manager.get_token('ap1', 'production') == 'old'
+
+    @pytest.fixture
+    def link(self, path, tmp_path):
+        """A link to path, and a second file with the same entry for ap1/production."""
+        (tmp_path / 'other.json').write_text('{"ap1": {"production": "old", "o": "o"}}')
+        link = tmp_path / 'link.json'
+        link.symlink_to(path)
+        return link
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX symlinks')
+    @pytest.mark.parametrize(
+        ('command', 'target'),
+        [
+            ('set_token', 'existing'),
+            ('remove_token', 'existing'),
+            ('setup', 'existing'),
+            ('add', 'existing'),
+            ('set_token', 'missing'),
+            ('setup', 'missing'),
+            ('add', 'missing'),
+        ],
+    )
+    @pytest.mark.parametrize('when', ['lock', 'read', 'write'])
+    def test_a_link_changed_during_a_save_changes_no_file(
+        self, link, path, tmp_path, monkeypatch, capsys, command, target, when
+    ):
+        """The two entries match, so only the file itself shows the difference."""
+        other = tmp_path / 'other.json'
+        if target == 'missing':
+            path.unlink()
+
+        def contents():
+            return [f.read_bytes() if f.exists() else None for f in (path, other)]
+
+        before = contents()
+        manager = TokenManager(config_file=str(link))
+        armed: list[bool] = []
+        read = token_manager.read_token_file
+
+        def change_the_link():
+            link.unlink()
+            link.symlink_to(other)
+
+        def lock(fd):
+            if when == 'lock':
+                change_the_link()
+            armed.append(True)
+            return logger.file_locked(fd)
+
+        def read_changed(name, found=None):
+            if armed and when == 'read':
+                change_the_link()
+            tokens = read(name, found)
+            if armed and when == 'write':
+                change_the_link()
+            return tokens
+
+        monkeypatch.setattr(token_manager, 'file_locked', lock)
+        monkeypatch.setattr(token_manager, 'read_token_file', read_changed)
+        monkeypatch.setattr(setup_wizard, 'read_token_file', read_changed)
+        monkeypatch.setattr(setup_wizard, 'get_global_config_path', lambda: link)
+        monkeypatch.setattr(setup_wizard, 'getpass', lambda prompt: 'new')
+        answers = iter([*(['1'] if command == 'add' else []), 'ap1', 'production', 'y'])
+        monkeypatch.setattr('builtins.input', lambda prompt: next(answers))
+
+        if command in ('setup', 'add'):
+            run = {'setup': 'run_setup_wizard', 'add': 'add_workspace'}[command]
+            with pytest.raises(SystemExit) as exited:
+                getattr(setup_wizard, run)()
+            assert exited.value.code == 1
+            assert 'replaced or removed by another program' in capsys.readouterr().out
+        else:
+            args = ('new',) if command == 'set_token' else ()
+            with pytest.raises(OSError, match='replaced or removed by another program'):
+                getattr(manager, command)('ap1', 'production', *args)
+
+        assert armed
+        assert contents() == before
+
+    def test_a_file_deleted_before_the_locked_read_is_not_created_again(
+        self, path, monkeypatch
+    ):
+        manager = TokenManager(config_file=str(path))
+        read = token_manager.read_token_file
+
+        def delete_then_read(name, found):
+            path.unlink()
+            return read(name, found)
+
+        monkeypatch.setattr(token_manager, 'read_token_file', delete_then_read)
+
+        with pytest.raises(OSError, match='replaced or removed by another program'):
+            manager.set_token('ap1', 'production', 'new')
+
+        assert not path.exists()
+        assert manager.get_token('ap1', 'staging') == 's'
+
     def test_a_file_created_after_the_last_read_is_kept(self, tmp_path, monkeypatch):
         path = tmp_path / 'token.json'
         manager = TokenManager(config_file=str(path))
 
-        def read_then_create(name):
+        def read_then_create(name, found):
             path.write_text(self.BEFORE)
             return {}
 
@@ -286,7 +427,7 @@ class TestSaving:
         monkeypatch.setattr(os, 'close', replace_then_close)
 
         with pytest.raises(OSError, match='No space left'):
-            save_config(self.AFTER, path)
+            save_config(self.AFTER, path, token_file_id(path))
 
         assert path.read_text() == self.BEFORE
 
@@ -309,7 +450,7 @@ class TestSaving:
         monkeypatch.setattr(os, 'ftruncate', fail_the_second_time)
 
         with pytest.raises(OSError, match='disk full'):
-            save_config(self.AFTER, path)
+            save_config(self.AFTER, path, token_file_id(path))
 
         assert len(calls) == 2
 
@@ -323,7 +464,7 @@ class TestSaving:
         )
 
         with pytest.raises(PermissionError, match='cannot remove'):
-            save_config(self.AFTER, path)
+            save_config(self.AFTER, path, token_file_id(path))
 
         assert not path.exists()
 
@@ -332,7 +473,7 @@ class TestSaving:
         _let_new_files_inherit_an_acl(tmp_path)
         path = tmp_path / 'token.json'
 
-        save_config(self.AFTER, path)
+        save_config(self.AFTER, path, token_file_id(path))
 
         # On Linux the group bits are the mask that limits every named entry
         assert path.stat().st_mode & 0o777 == 0o600
@@ -429,7 +570,8 @@ class TestConcurrentSaves:
             setup_wizard, 'write_token_file', write_after_the_second_started
         )
         if first == 'wizard':
-            setup_wizard._save_token(path, 'ap1', 'first', '1', None)
+            seen = token_file_id(path)
+            setup_wizard._save_token(path, 'ap1', 'first', '1', None, seen)
         else:
             manager.set_token('ap1', 'first', '1')
         second.join()
@@ -448,6 +590,23 @@ class TestConcurrentSaves:
         TokenManager(config_file=str(path)).set_token('ap1', 'production', 't')
 
         assert json.loads(path.read_text()) == {'ap1': {'production': 't'}}
+
+
+class TestConfigFileVariable:
+    def test_a_blank_value_falls_back_to_the_global_file(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv('ALPACON_MCP_CONFIG_FILE', '  ')
+
+        assert TokenManager().token_file == tmp_path / '.alpacon-mcp' / 'token.json'
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='Windows drops the space')
+    @pytest.mark.parametrize('name', ['tokens.json ', ' tokens.json'])
+    def test_a_name_keeps_its_outer_spaces(self, tmp_path, monkeypatch, name):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv('ALPACON_MCP_CONFIG_FILE', name)
+
+        assert TokenManager().token_file == Path(name)
 
 
 class TestGetTokenForms:
@@ -505,6 +664,34 @@ class TestGetBaseURLOverride:
             tm.get_base_url_override('ap1', 'production')
             == 'https://acme.us1.alpacon.io'
         )
+
+    @pytest.mark.parametrize(
+        'url',
+        [
+            'https://',
+            'HTTP:',
+            'https:/acme.us1.alpacon.io',
+            'https:#x',
+            'https:?x',
+            'ftp://',
+        ],
+    )
+    def test_a_scheme_is_not_taken_for_a_host(self, token_file, url):
+        """Else requests, with the token, go to a host named https."""
+        tm = token_file({'ap1': {'production': {'token': 't', 'url': url}}})
+
+        override = tm.get_base_url_override('ap1', 'production')
+
+        assert override is not None
+        assert httpx.URL(override).host == ''
+
+    @pytest.mark.parametrize(
+        'url', ['http:8080', 'https:8443', 'localhost:8080', 'localhost:8080/a://b']
+    )
+    def test_an_address_without_a_scheme_gets_https(self, token_file, url):
+        tm = token_file({'ap1': {'production': {'token': 't', 'url': url}}})
+
+        assert tm.get_base_url_override('ap1', 'production') == f'https://{url}'
 
     def test_env_var_url_override_wins(self, token_file, monkeypatch):
         tm = token_file(

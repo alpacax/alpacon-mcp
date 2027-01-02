@@ -2,20 +2,30 @@
 
 import asyncio
 import json
+import os
 import sys
 from getpass import getpass
 from pathlib import Path
 from typing import NoReturn
 
-from .error_handler import SERVED_REGIONS, validate_region_format
-from .http_client import AlpaconHTTPClient
+from .error_handler import (
+    SERVED_REGIONS,
+    validate_region_format,
+    validate_workspace_format,
+)
+from .http_client import AlpaconHTTPClient, derived_base_url, request_origin
 from .token_manager import (
     TokenFileError,
+    TokenFileId,
+    TokenFileReplacedError,
     TokenManager,
     entry_with_token,
     pinned_urls,
     read_token_file,
+    region_workspaces,
+    token_file_id,
     token_file_locked,
+    url_variable,
     use_token_file,
     write_token_file,
 )
@@ -34,6 +44,20 @@ def _region_accepted(region: str) -> bool:
     return False
 
 
+def _workspace_accepted(workspace: str) -> bool:
+    """The workspace name becomes part of the host that receives the token."""
+    if not workspace:
+        print('❌ Error: Workspace name is required')
+        return False
+    if validate_workspace_format(workspace):
+        return True
+    print(
+        '❌ Error: a workspace name has only letters, digits, hyphens and underscores, '
+        'starts and ends with a letter or digit, and is at most 63 characters long'
+    )
+    return False
+
+
 def get_global_config_path() -> Path:
     """Path of the global token.json; creates ~/.alpacon-mcp if missing."""
     config_dir = Path.home() / '.alpacon-mcp'
@@ -48,10 +72,12 @@ def get_local_config_path() -> Path:
     return config_dir / 'token.json'
 
 
-def load_existing_config(config_path: Path) -> dict[str, JsonValue]:
+def load_existing_config(
+    config_path: Path, found: TokenFileId | None = None
+) -> dict[str, JsonValue]:
     """Load a token.json; a missing file in an existing directory is empty. Raises
     TokenFileError for a file that cannot be read as a JSON object."""
-    return read_token_file(config_path)
+    return read_token_file(config_path, found)
 
 
 def _stop_unsaved(cause: str, fix: str) -> NoReturn:
@@ -61,60 +87,78 @@ def _stop_unsaved(cause: str, fix: str) -> NoReturn:
     sys.exit(1)
 
 
-def _load_config_to_update(config_path: Path) -> dict[str, JsonValue]:
+def _load_config_to_update(
+    config_path: Path, found: TokenFileId
+) -> dict[str, JsonValue]:
     """Load the token.json a command is about to rewrite. Exits with status 1 if it is
-    unusable, because saving would discard the tokens it may still hold."""
+    not the file found, or unusable: saving would discard the tokens it may hold."""
     try:
-        return load_existing_config(config_path)
+        return load_existing_config(config_path, found)
     except TokenFileError as e:
         _stop_unsaved(
             str(e),
             'Fix it, or move it aside to start over, then run the command again.',
         )
+    except TokenFileReplacedError as e:
+        _stop_replaced(e)
 
 
 def _workspaces(
     config: dict[str, JsonValue], region: str, config_path: Path
 ) -> dict[str, JsonValue]:
     """The region's workspaces, added to config if absent. Exits if not an object."""
-    workspaces = config.setdefault(region, {})
-    if not isinstance(workspaces, dict):
-        _stop_unsaved(
-            f"'{region}' in {config_path} must hold a JSON object of workspaces",
-            'Fix it, then run the command again.',
-        )
-    return workspaces
+    try:
+        return region_workspaces(config, region, config_path)
+    except TokenFileError as e:
+        _stop_unsaved(str(e), 'Fix it, then run the command again.')
 
 
 def _confirm_address(region: str, workspace: str, entry: JsonValue) -> str | None:
-    """Show each address set for the workspace, and return the one in use, None for the
-    default. Exits unless every answer is yes; no input to read, as in a script, counts
-    as no."""
+    """Show each host set for the workspace, and return the address in use, None for the
+    default. Exits if an address is refused, or an answer is missing or not yes."""
+    variable = url_variable(region, workspace)
+    fix = (
+        f"Correct or remove the entry's url or the {variable} variable, "
+        'then run the command again.'
+    )
+    default = request_origin(derived_base_url(region, workspace))
     urls = pinned_urls(region, workspace, entry)
-    for url in dict.fromkeys(urls):
-        # json.dumps escapes control characters and look-alike letters
-        print(f'\n⚠️  This workspace is pinned to {json.dumps(url)}')
+    if not urls:
+        print(f'\n🌐 The new token will be sent to {json.dumps(default)}')
+        return None
+    try:  # check them all before any is shown
+        origins = [request_origin(url) for url in urls]
+    except ValueError as e:
+        _stop_unsaved(f'an address set for this workspace {e}', fix)
+    if len(urls) == 1 and _is_set(variable) and origins != [default]:
+        print(f'\n⚠️  Without {variable}, a client sends it to {json.dumps(default)}')
+    for origin in dict.fromkeys(origins):
+        print(f'\n⚠️  This workspace is pinned to {json.dumps(origin)}')
         try:
             answer = input('Send the new token to this address? (y/N): ')
         except EOFError:
             answer = ''
         if answer.strip().lower() != 'y':
-            _stop_unsaved(
-                'the pinned address was not confirmed',
-                "Correct or remove the entry's url or the "
-                f'ALPACON_MCP_{region.upper()}_{workspace.upper()}_URL variable, '
-                'then run the command again.',
-            )
-    return urls[0] if urls else None
+            _stop_unsaved('the pinned address was not confirmed', fix)
+    return urls[0]
+
+
+def _is_set(variable: str) -> bool:
+    return bool(os.getenv(variable, '').strip())
 
 
 def _save_token(
-    config_path: Path, region: str, workspace: str, token: str, replaced: JsonValue
+    config_path: Path,
+    region: str,
+    workspace: str,
+    token: str,
+    replaced: JsonValue,
+    seen: TokenFileId,
 ) -> None:
-    """Store the token in the file as it is now, since it may have changed while the
-    prompts were open. Exits if the entry is no longer the one the user saw."""
-    with token_file_locked(config_path) as missing:
-        config = _load_config_to_update(config_path)
+    """Store the token in the file as it is now. Exits if the entry is no longer the one
+    the user saw; raises TokenFileReplacedError if the file is no longer the one seen."""
+    with token_file_locked(config_path, seen) as found:
+        config = _load_config_to_update(config_path, found)
         workspaces = _workspaces(config, region, config_path)
         # As text, since True == 1 in Python
         if json.dumps(workspaces.get(workspace), sort_keys=True) != json.dumps(
@@ -126,12 +170,18 @@ def _save_token(
             )
         workspaces[workspace] = entry_with_token(replaced, token)
         try:
-            save_config(config, config_path, create=missing)
+            save_config(config, config_path, found)
         except FileExistsError:
             _stop_unsaved(
                 f'{config_path} was created while this command was saving',
                 'Run the command again to add to it.',
             )
+
+
+def _stop_replaced(error: TokenFileReplacedError) -> NoReturn:
+    _stop_unsaved(
+        str(error), 'Check that it is the file you want, then run the command again.'
+    )
 
 
 def _load_config_to_list(config_path: Path) -> dict[str, dict[str, JsonValue]]:
@@ -150,9 +200,9 @@ def _load_config_to_list(config_path: Path) -> dict[str, dict[str, JsonValue]]:
 
 
 def save_config(
-    config: dict[str, JsonValue], config_path: Path, create: bool = False
+    config: dict[str, JsonValue], config_path: Path, found: TokenFileId
 ) -> None:
-    write_token_file(config, config_path, create)
+    write_token_file(config, config_path, found)
 
 
 def test_connection(
@@ -175,13 +225,13 @@ def test_connection(
                 return False
 
         async def _test() -> bool:
-            client = AlpaconHTTPClient()
-            result = await client.get(
-                region=region,
-                workspace=workspace,
-                endpoint='/api/servers/servers/',
-                token=token,
-            )
+            async with AlpaconHTTPClient() as client:
+                result = await client.get(
+                    region=region,
+                    workspace=workspace,
+                    endpoint='/api/servers/servers/',
+                    token=token,
+                )
             # Check if result contains error
             return result is not None and not (
                 isinstance(result, dict) and 'error' in result
@@ -192,19 +242,17 @@ def test_connection(
         return False
 
 
-def print_mcp_config() -> None:
+def print_mcp_config(env: dict[str, JsonValue]) -> None:
+    server: dict[str, JsonValue] = {'command': 'uvx', 'args': ['alpacon-mcp']}
+    if env:
+        server['env'] = env
     print('\n' + '=' * 60)
     print('📋 MCP Server Configuration')
     print('=' * 60)
     print('\nAdd this to your MCP client configuration:')
 
     print('\n```json')
-    print(
-        json.dumps(
-            {'mcpServers': {'alpacon': {'command': 'uvx', 'args': ['alpacon-mcp']}}},
-            indent=2,
-        )
-    )
+    print(json.dumps({'mcpServers': {'alpacon': server}}, indent=2))
     print('```')
     print('\n' + '=' * 60)
 
@@ -230,7 +278,8 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
         print(f'📁 Using global config: {config_path}')
 
     # Load existing config
-    config = _load_config_to_update(config_path)
+    seen = token_file_id(config_path)
+    config = _load_config_to_update(config_path, seen)
 
     # Get region
     print('\n' + '-' * 60)
@@ -240,8 +289,7 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
 
     # Get workspace
     workspace = input('Enter workspace name: ').strip()
-    if not workspace:
-        print('❌ Error: Workspace name is required')
+    if not _workspace_accepted(workspace):
         sys.exit(1)
 
     entry = _workspaces(config, region, config_path).get(workspace)
@@ -255,12 +303,17 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
 
     # Save config
     try:
-        _save_token(config_path, region, workspace, token, entry)
+        _save_token(config_path, region, workspace, token, entry, seen)
         print('\n✅ Configuration saved!')
         print(f'   📁 Location: {config_path}')
+    except TokenFileReplacedError as e:
+        _stop_replaced(e)
     except Exception as e:
         print(f'\n❌ Error saving configuration: {e}')
         sys.exit(1)
+
+    # Without the variable, discovery could pick another file
+    name_file = custom_path or force_local or _is_set('ALPACON_MCP_CONFIG_FILE')
 
     # Test connection
     print('\n🔍 Testing connection...')
@@ -269,9 +322,18 @@ def run_setup_wizard(force_local: bool = False, custom_path: str | None = None) 
     else:
         print('⚠️  Connection test failed. Please verify your credentials.')
         print('   You can test later with: uvx alpacon-mcp test')
+        if name_file:
+            print(
+                '   Set ALPACON_MCP_CONFIG_FILE for it, as in the configuration below'
+            )
 
-    # Print MCP config
-    print_mcp_config()
+    env: dict[str, JsonValue] = {}  # the client may not inherit this shell
+    if name_file:
+        env['ALPACON_MCP_CONFIG_FILE'] = str(config_path.absolute())
+    variable = url_variable(region, workspace)
+    if address and _is_set(variable):
+        env[variable] = request_origin(address)
+    print_mcp_config(env)
 
     print('\n✨ Setup complete!')
     print(f'   📁 Tokens stored in: {config_path}')
@@ -325,15 +387,15 @@ def add_workspace() -> None:
     force_local = choice == '2'
     config_path = get_local_config_path() if force_local else get_global_config_path()
 
-    config = _load_config_to_update(config_path)
+    seen = token_file_id(config_path)
+    config = _load_config_to_update(config_path, seen)
 
     region = input('\nEnter region (default: ap1): ').strip() or 'ap1'
     if not _region_accepted(region):
         return
 
     workspace = input('Enter workspace name: ').strip()
-    if not workspace:
-        print('❌ Error: Workspace name is required')
+    if not _workspace_accepted(workspace):
         return
 
     # Check if workspace already exists
@@ -356,7 +418,7 @@ def add_workspace() -> None:
         return
 
     try:
-        _save_token(config_path, region, workspace, token, entry)
+        _save_token(config_path, region, workspace, token, entry, seen)
         print(f"\n✅ Workspace '{workspace}' added!")
         print(f'   📁 Location: {config_path}')
 
@@ -366,8 +428,11 @@ def add_workspace() -> None:
             print('✅ Connection test successful!')
         else:
             print('⚠️  Connection test failed. Please verify your credentials.')
+    except TokenFileReplacedError as e:
+        _stop_replaced(e)
     except Exception as e:
         print(f'\n❌ Error saving configuration: {e}')
+        sys.exit(1)
 
 
 def test_credentials() -> None:
@@ -380,9 +445,7 @@ def test_credentials() -> None:
         return
 
     workspace = input('Enter workspace name: ').strip()
-
-    if not workspace:
-        print('❌ Error: Workspace name is required')
+    if not _workspace_accepted(workspace):
         return
 
     # Try to get token

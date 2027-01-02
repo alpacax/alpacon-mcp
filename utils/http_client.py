@@ -144,6 +144,26 @@ async def _refuse_before_send(event: str, info: dict[str, object]) -> None:
         mfa_step_up.refuse_if_recorded()
 
 
+def derived_base_url(region: str, workspace: str) -> str:
+    return f'https://{workspace}.{region}.alpacon.io'
+
+
+def request_origin(base_url: str) -> str:
+    """Return the scheme, host and port this base URL's requests go to; they drop its
+    path. Raises ValueError, never quoting a URL that may hold a credential."""
+    try:
+        url = httpx.URL(base_url)
+    except (httpx.InvalidURL, ValueError):  # their text quotes parts of the URL
+        raise ValueError('is not a valid URL') from None
+    if url.userinfo or url.query:
+        raise ValueError('holds user information or a query, which can be a credential')
+    if url.scheme not in ('http', 'https') or not url.raw_host:
+        raise ValueError('is not a valid URL')
+    if url.port is not None and not 1 <= url.port <= 65535:  # httpx takes any integer
+        raise ValueError('is not a valid URL')
+    return f'{url.scheme}://{url.netloc.decode("ascii")}'
+
+
 class AlpaconHTTPClient:
     """Pooled async client for the Alpacon API. It never caches a response: reads are
     filtered by the token's permissions, so a hit could outlive a revoked grant."""
@@ -205,10 +225,11 @@ class AlpaconHTTPClient:
 
         override = get_token_manager().get_base_url_override(region, workspace)
         if isinstance(override, str) and override:
-            logger.debug('Using configured base URL override: %s', override)
+            # not the value: its path can hold a credential
+            logger.debug('Using the base URL set for %s.%s', workspace, region)
             return override
 
-        base_url = f'https://{workspace}.{region}.alpacon.io'
+        base_url = derived_base_url(region, workspace)
         logger.debug('Generated base URL: %s', base_url)
         return base_url
 

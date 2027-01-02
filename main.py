@@ -27,7 +27,7 @@ def _is_workspace_token_variable(name: str) -> bool:
 def check_token_exists() -> bool:
     """Whether any token source TokenManager reads exists: config-file or token env var,
     or a token.json."""
-    if os.getenv('ALPACON_MCP_CONFIG_FILE'):
+    if os.getenv('ALPACON_MCP_CONFIG_FILE', '').strip():
         return True
     if any(
         _is_workspace_token_variable(name) and value

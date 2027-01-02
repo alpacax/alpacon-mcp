@@ -112,6 +112,11 @@ def test_client_launch_with_env_token_starts_the_server(unconfigured, monkeypatc
     assert _run_main(monkeypatch, tty=False) == ['server']
 
 
+def test_a_blank_config_file_variable_does_not_count(unconfigured, monkeypatch):
+    monkeypatch.setenv('ALPACON_MCP_CONFIG_FILE', '  ')
+    assert main.check_token_exists() is False
+
+
 @pytest.mark.parametrize(
     ('content', 'starts'), [(b'{"ap1": "\xff"}', False), (b'{oops', True)]
 )

@@ -4,11 +4,12 @@ import ctypes
 import errno
 import json
 import os
+import re
 import sys
 from collections.abc import Generator, Mapping
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 from utils.logger import file_locked, get_logger
 from utils.types import JsonValue
@@ -34,15 +35,63 @@ class TokenFileError(Exception):
     """A token file that exists but holds no usable token object; names the cause."""
 
 
-def read_token_file(path: Path) -> dict[str, JsonValue]:
-    """Return the file's token object, {} if it is empty or missing from an existing
-    directory. Raises TokenFileError otherwise, so it is not overwritten."""
+class TokenFileReplacedError(OSError):
+    """The path no longer leads to the token file that this save started from."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(
+            f'{path} or its directory was created, replaced or removed by another program'
+        )
+
+
+class TokenFileId(NamedTuple):
+    """Which file a path leads to; the directory and file are (device, inode) pairs."""
+
+    target: str
+    directory: tuple[int, int] | None
+    file: tuple[int, int] | None  # None if missing
+
+    def replaced_since(self, earlier: 'TokenFileId') -> bool:
+        """Whether the path now leads elsewhere. A file created in the same directory
+        where there was none is not a replacement."""
+        return self[:2] != earlier[:2] or earlier.file not in (None, self.file)
+
+    def check_open_file(self, fd: int) -> None:
+        """Raise TokenFileReplacedError unless the descriptor is of this file."""
+        if _device_and_inode(os.fstat(fd)) != self.file:
+            raise TokenFileReplacedError(self.target)
+
+
+def _device_and_inode(status: os.stat_result) -> tuple[int, int]:
+    return status.st_dev, status.st_ino
+
+
+def token_file_id(path: Path) -> TokenFileId:
+    def identify(name: str) -> tuple[int, int] | None:
+        try:
+            return _device_and_inode(os.stat(name))
+        except OSError:
+            return None
+
+    target = os.path.realpath(path)
+    return TokenFileId(target, identify(os.path.dirname(target)), identify(target))
+
+
+def read_token_file(
+    path: Path, found: TokenFileId | None = None
+) -> dict[str, JsonValue]:
+    """Return the file's token object, {} if empty or missing from an existing directory.
+    Raises TokenFileError otherwise, TokenFileReplacedError if it is not ``found``."""
     try:
         with open(path) as f:
+            if found:
+                found.check_open_file(f.fileno())
             text = f.read()
         if not text.strip():
             return {}
         tokens: JsonValue = json.loads(text)
+    except TokenFileReplacedError:
+        raise
     except FileNotFoundError:
         # Follow links as the system does: realpath, which a save uses, drops a missing
         # directory before '..' and so could reach a file that this path does not
@@ -51,6 +100,8 @@ def read_token_file(path: Path) -> dict[str, JsonValue]:
             target = os.path.join(os.path.dirname(target), os.readlink(target))
         if not os.path.isdir(os.path.dirname(target) or '.'):
             raise TokenFileError(f'{path} goes through a missing directory') from None
+        if found and found.file:
+            raise TokenFileReplacedError(found.target) from None
         return {}
     except json.JSONDecodeError as e:
         raise TokenFileError(f'JSON decode error in {path}: {e}') from e
@@ -67,20 +118,23 @@ def read_token_file(path: Path) -> dict[str, JsonValue]:
 
 
 @contextmanager
-def token_file_locked(path: Path) -> Generator[bool]:
-    """Hold the lock on a sidecar ``.lock`` file from reading the tokens to saving them,
-    so a save cannot drop another one's. Without lock support it only warns. Yields
-    whether the file is missing, for the save to create it and not write over one."""
+def token_file_locked(
+    path: Path, seen: TokenFileId | None = None
+) -> Generator[TokenFileId]:
+    """Hold the sidecar ``.lock`` from the read to the save; only warns if it cannot.
+    Yields the file to use, or raises TokenFileReplacedError if it is not ``seen``."""
+    seen = seen or token_file_id(path)
     with ExitStack() as stack:
         try:
-            fd = os.open(
-                os.path.realpath(path) + '.lock', os.O_RDWR | os.O_CREAT, 0o600
-            )
+            fd = os.open(seen.target + '.lock', os.O_RDWR | os.O_CREAT, 0o600)
             stack.callback(os.close, fd)
             stack.enter_context(file_locked(fd))
         except OSError as e:
             logger.warning('Updating %s without a lock: %s', path, e)
-        yield not os.path.exists(path)
+        found = token_file_id(path)
+        if found.replaced_since(seen):
+            raise TokenFileReplacedError(os.fspath(path))
+        yield found
 
 
 def _sync(fd: int) -> None:
@@ -101,10 +155,11 @@ def _overwrite(fd: int, data: bytes) -> None:
     _sync(fd)
 
 
-def _write_in_place(data: bytes, target: str) -> None:
+def _write_in_place(data: bytes, path: Path, found: TokenFileId) -> None:
     """Write over an existing file, and put the old content back if that fails. Not
     atomic: a crash part way, or a restore that fails too, still loses content."""
-    with open(target, 'r+b', buffering=0) as f:
+    with open(path, 'r+b', buffering=0) as f:
+        found.check_open_file(f.fileno())
         old = f.read()
         try:
             _overwrite(f.fileno(), data)
@@ -131,20 +186,21 @@ def _remove_inherited_acl(fd: int) -> None:
             libc.acl_free(empty)
 
 
-def _create(data: bytes, target: str) -> None:
-    """Write a new owner-only file, and empty it if that fails: removing it by name could
-    remove a file that replaced it. Raises FileExistsError if another program created the
-    file first."""
+def _create(data: bytes, target: str, path: Path) -> None:
+    """Write a new owner-only file at target. Raises OSError if it exists or path leads
+    elsewhere. If writing fails, tries to empty it: an unlink could hit another file."""
     fd = os.open(
         target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600
     )
     try:
         try:
+            if not os.path.samestat(os.fstat(fd), os.stat(path)):
+                raise TokenFileReplacedError(os.fspath(path))
             _remove_inherited_acl(fd)
         except BaseException:
-            with suppress(FileNotFoundError):
+            with suppress(OSError):  # Windows does not remove an open file
                 if os.path.samestat(os.fstat(fd), os.stat(target)):
-                    os.unlink(target)  # the next save would write under that ACL
+                    os.unlink(target)  # still empty: misplaced or under that ACL
             raise
         try:
             _overwrite(fd, data)
@@ -157,18 +213,28 @@ def _create(data: bytes, target: str) -> None:
 
 
 def write_token_file(
-    tokens: Mapping[str, JsonValue], path: Path, create: bool = False
+    tokens: Mapping[str, JsonValue], path: Path, found: TokenFileId
 ) -> None:
-    """Write the tokens; a new file is owner-only from the start and an existing one is
-    written in place, so it keeps its mode, owner and links. With create, an existing
-    one raises FileExistsError. Windows ignores the mode, and the folder's ACL applies
-    there."""
+    """Write over the file found, which keeps its mode, owner and links, or create it
+    owner-only; on Windows the folder's ACL applies. Raises OSError for another file."""
     data = json.dumps(tokens, indent=2).encode()  # ASCII only
-    target = os.path.realpath(path)  # a symlink stays, and its target is written
-    if create or not os.path.exists(target):
-        _create(data, target)
-    else:
-        _write_in_place(data, target)
+    if found.file is None:  # O_EXCL refuses a symlink, so create its target
+        _create(data, found.target, path)
+    else:  # by path, not found.target: a symlink can have changed since
+        _write_in_place(data, path, found)
+
+
+def region_workspaces(
+    tokens: dict[str, JsonValue], region: str, path: Path
+) -> dict[str, JsonValue]:
+    """The region's workspaces, added to tokens if absent. Raises TokenFileError for a
+    value that is not an object, so it is not overwritten."""
+    workspaces = tokens.setdefault(region, {})
+    if not isinstance(workspaces, dict):
+        raise TokenFileError(
+            f"'{region}' in {path} must hold a JSON object of workspaces"
+        )
+    return workspaces
 
 
 def entry_with_token(entry: JsonValue, token: str) -> JsonValue:
@@ -178,18 +244,23 @@ def entry_with_token(entry: JsonValue, token: str) -> JsonValue:
 
 
 def _normalize_base_url(url: str) -> str:
-    """Add https:// to a scheme-less base URL and drop the trailing '/'."""
-    url = url.strip().rstrip('/')
-    if url and '://' not in url:
-        url = 'https://' + url
-    return url
+    """Add https:// to a scheme-less base URL and drop the trailing '/'. http: or https:
+    without a host, or with one slash, is not taken for a host."""
+    url = url.strip()
+    has_scheme = re.match(r'[^/?#]*://|https?:([/?#]|$)', url, re.IGNORECASE)
+    url = url.rstrip('/')
+    return url if has_scheme or not url else 'https://' + url
+
+
+def url_variable(region: str, workspace: str) -> str:
+    return f'ALPACON_MCP_{region.upper()}_{workspace.upper()}_URL'
 
 
 def pinned_urls(region: str, workspace: str, entry: JsonValue) -> list[str]:
     """The base URLs set for the workspace, the one in use first: the variable
     ALPACON_MCP_<REGION>_<WORKSPACE>_URL, then the entry's ``url``."""
     urls = [
-        os.getenv(f'ALPACON_MCP_{region.upper()}_{workspace.upper()}_URL'),
+        os.getenv(url_variable(region, workspace)),
         entry.get('url') if isinstance(entry, dict) else None,
     ]
     return [
@@ -210,8 +281,8 @@ class TokenManager:
             logger.info('Using specified config file: %s', self.token_file)
         else:
             # Check environment variable first
-            env_config_file = os.getenv('ALPACON_MCP_CONFIG_FILE')
-            if env_config_file:
+            env_config_file = os.getenv('ALPACON_MCP_CONFIG_FILE', '')
+            if env_config_file.strip():  # spaces can be in a name
                 # Expand ~ to home directory
                 expanded_path = os.path.expanduser(env_config_file)
                 self.token_file = Path(expanded_path)
@@ -259,34 +330,20 @@ class TokenManager:
         logger.info('Loaded tokens from %s: %s regions', self.token_file, len(tokens))
         return tokens
 
-    def _save_tokens_to_file(
-        self, tokens: dict[str, JsonValue], file_path: Path, create: bool = False
-    ) -> None:
-        """Write the tokens to file_path."""
-        # Ensure directory exists
-        file_path.parent.mkdir(exist_ok=True)
-        write_token_file(tokens, file_path, create)
-
-    def _save_tokens(self, create: bool = False) -> None:
-        """Persist the tokens to the config file."""
-        self._save_tokens_to_file(self.tokens, self.token_file, create)
-
     def set_token(self, region: str, workspace: str, token: str) -> dict[str, str]:
-        """Store the token under region and workspace, persisting to the config file;
-        an error dict if the file cannot be read, which leaves it unchanged."""
-        with token_file_locked(self.token_file) as missing:
+        """Store the token in the config file; an error dict if the file or the region's
+        value is unusable, which leaves the file unchanged."""
+        with token_file_locked(self.token_file) as found:
             try:
-                self.tokens = read_token_file(self.token_file)
+                tokens = read_token_file(self.token_file, found)
+                workspaces = region_workspaces(tokens, region, self.token_file)
             except TokenFileError as e:
                 return {'status': 'error', 'message': str(e)}
 
-            workspaces = self.tokens.get(region)
-            if not isinstance(workspaces, dict):  # absent, or not an object to add to
-                workspaces = self.tokens[region] = {}
-
             workspaces[workspace] = entry_with_token(workspaces.get(workspace), token)
 
-            self._save_tokens(create=missing)
+            write_token_file(tokens, self.token_file, found)
+            self.tokens = tokens
 
             return {
                 'status': 'success',
@@ -373,27 +430,29 @@ class TokenManager:
     def remove_token(self, region: str, workspace: str) -> dict[str, str]:
         """Delete the token, dropping an emptied region; an error dict if it is absent
         or the file cannot be read, which leaves the file unchanged."""
-        with token_file_locked(self.token_file):
+        with token_file_locked(self.token_file) as found:
             try:
-                self.tokens = read_token_file(self.token_file)
+                tokens = read_token_file(self.token_file, found)
             except TokenFileError as e:
                 return {'status': 'error', 'message': str(e)}
 
-            workspaces = self.tokens.get(region)
+            workspaces = tokens.get(region)
             if isinstance(workspaces, dict) and workspace in workspaces:
                 del workspaces[workspace]
 
                 # Clean up empty region
                 if not workspaces:
-                    del self.tokens[region]
+                    del tokens[region]
 
-                self._save_tokens()
+                write_token_file(tokens, self.token_file, found)
+                self.tokens = tokens
 
                 return {
                     'status': 'success',
                     'message': f'Token removed for {workspace}.{region}',
                 }
 
+            self.tokens = tokens
             return {
                 'status': 'error',
                 'message': f'No token found for {workspace}.{region}',

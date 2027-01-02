@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from http import HTTPStatus
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
+import anyio
 import httpx
 import pytest
 from mcp.server.context import ServerRequestContext
@@ -28,6 +29,7 @@ from utils.decorators import with_error_handling
 from utils.error_handler import MfaStepUpRequired, UpstreamAuthError
 from utils.http_client import AlpaconHTTPClient, http_client
 from utils.recovery_hints import _detect_error_domain, enrich_error_response
+from utils.token_manager import TokenManager
 
 SERVER_ID = '550e8400-e29b-41d4-a716-446655440123'
 
@@ -377,6 +379,33 @@ class TestURLConstruction:
         fake_tm.get_base_url_override.assert_called_once_with(
             'us1', 'renamed-workspace'
         )
+
+    @pytest.mark.parametrize('url', ['https://', 'https:', 'https:/a.example.com'])
+    async def test_a_base_url_without_a_host_sends_nothing(
+        self, monkeypatch, tmp_path, url
+    ):
+        """Else the token goes to a host named https."""
+        monkeypatch.setenv('ALPACON_MCP_AP1_PRODUCTION_URL', url)
+        manager = TokenManager(str(tmp_path / 'token.json'))
+        monkeypatch.setattr('utils.token_manager.get_token_manager', lambda: manager)
+        connect = AsyncMock(side_effect=OSError)
+        monkeypatch.setattr(anyio, 'connect_tcp', connect)
+        client = AlpaconHTTPClient()
+        client.retry_delay = 0
+
+        try:
+            result = await client.get(
+                region='ap1',
+                workspace='production',
+                endpoint='/api/test/',
+                token='test-token',
+            )
+        finally:
+            await client.close()
+
+        connect.assert_not_called()
+        assert isinstance(result, dict)
+        assert result['error'] == 'Request Error'
 
     def test_get_base_url_default_derivation(self):
         """With no override configured, the default Alpacon Cloud host is derived."""
