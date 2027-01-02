@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections.abc import MutableMapping
+from collections.abc import Mapping, MutableMapping
 from typing import TypedDict
 
 from tools.command.submission import _CommandRecord
@@ -89,11 +89,13 @@ _SCRIPT_BODY_HINT = (
     ' This command line carries a script body. To have the script reviewed by '
     'its content, move the body into a file and send it with execute_file and '
     'write_file=true; for code that runs inside a container or pod, put the '
-    'container command and the whole program in one host script (see '
-    '"Multi-step work inside a container" in the using-alpacon skill). An '
-    'approver can then mark that file standing so an unchanged re-run needs no '
-    'human. This held command stays queued and runs if approved: do not '
-    'resubmit it; tell the user, who can cancel it in the Alpacon console '
+    'container command and the whole program in one host script, feeding the '
+    'program to the interpreter in a quoted heredoc (such as kubectl exec -i '
+    "POD -- python - <<'PY'); a file copied into the container and run by its "
+    'path hides its code from the reviewer. An approver can then mark that '
+    'file standing so an unchanged re-run needs no human. This held command '
+    'stays queued and runs if approved: do not resubmit it; tell the user, '
+    'who can cancel it in the Alpacon console '
     '(Commands) before you send the script. No MCP tool cancels it.'
 )
 
@@ -329,10 +331,11 @@ def _attach_file_execution_suggestion(
     region: str,
     shell_lane: bool,
     stdin_fed: bool = False,
+    run_as: Mapping[str, str] | None = None,
 ) -> None:
     """Point a held shell-lane command at execute_file: read_from_server for a
     script path, write_file for a script body the server reported; a malformed
-    `file_execution_suggestion` is dropped whole."""
+    `file_execution_suggestion` is dropped whole. `run_as` wins over the row."""
     suggestion = result.get('file_execution_suggestion')
     if not isinstance(suggestion, dict):
         suggestion = {}
@@ -362,6 +365,10 @@ def _attach_file_execution_suggestion(
         and isinstance(args, list)
         and all(isinstance(a, str) for a in args)
     )
+    # The row fills in what the caller did not submit (state_command_purpose).
+    coordinates = {**_rerun_coordinates(result), **(run_as or {})}
+    if server_id:
+        coordinates['server_id'] = server_id
     # A script-path suggestion is the more specific form, so it wins. A run
     # fed stdin cannot move to execute_file, which has none.
     body = result.get('script_body_suggestion')
@@ -373,6 +380,15 @@ def _attach_file_execution_suggestion(
         and not _stdin_was_fed(result, stdin_fed)
     ):
         response['message'] += _SCRIPT_BODY_HINT
+        where = ', '.join(
+            f'{key}={value}' for key, value in coordinates.items() if value
+        )
+        response['message'] += (
+            " Keep the held command's server, account, group and Work Session"
+            f'{f" (known here: {where})" if where else ""}. With a personal '
+            'API token or an OAuth or browser sign-in, writing the file also needs '
+            'the webftp scope on that session.'
+        )
         response['script_body_suggestion'] = {'signal': signal}
         return
     if shell_lane or well_formed:
@@ -380,11 +396,8 @@ def _attach_file_execution_suggestion(
     # execute_file has no stdin, so a run fed data cannot be suggested as one.
     if not well_formed or _stdin_was_fed(result, stdin_fed):
         return
-    # The rest of the call comes off the polled row, so a caller that did not
-    # submit the command (state_command_purpose) still suggests the run held.
-    coordinates = _rerun_coordinates(result)
     arguments: dict[str, object] = {
-        'server_id': server_id or coordinates.get('server_id'),
+        'server_id': coordinates.get('server_id'),
         'path': path,
         'interpreter': interpreter,
         'args': args,

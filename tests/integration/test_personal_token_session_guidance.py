@@ -68,8 +68,6 @@ async def test_work_session_create_personal_token_guidance() -> None:
         'docs/api-reference.md',
         'docs/troubleshooting.md',
         'docs/examples.md',
-        'plugins/alpacon/skills/using-alpacon/SKILL.md',
-        'plugins/alpacon/skills/using-alpacon/references/work-sessions.md',
     ],
 )
 def test_public_help_does_not_promise_a_static_token_session_bypass(

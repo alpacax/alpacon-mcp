@@ -26,6 +26,13 @@ _CA_HOST_MANAGE_DESCRIPTION = (
     'on that server, or an owner or manager of a group containing it.'
 )
 
+_CERT_DECISION_CAUTION = (
+    'Call this only when the user explicitly asks you to decide this specific request.'
+)
+_CERT_APPROVAL_CAUTION = (
+    f'{_CERT_DECISION_CAUTION} Never approve a request you filed yourself.'
+)
+
 # ===============================
 # CERTIFICATE AUTHORITY TOOLS
 # ===============================
@@ -398,7 +405,7 @@ async def delete_sign_request(
 
 
 @mcp_tool_handler(
-    description=f'Approve a pending certificate signing request (CSR). The CA will then issue the certificate. Use list_sign_requests to find pending CSRs. Requires manage access to the server that hosts the CA. {_CA_HOST_MANAGE_DESCRIPTION}',
+    description=f'Approve a pending certificate signing request (CSR). The CA will then issue the certificate. Use list_sign_requests to find pending CSRs. Requires manage access to the server that hosts the CA. {_CA_HOST_MANAGE_DESCRIPTION} {_CERT_APPROVAL_CAUTION}',
     annotations=ADDITIVE,
     meta={'anthropic/searchHint': 'certificate CSR signing request approve'},
 )
@@ -424,7 +431,7 @@ async def approve_sign_request(
 
 
 @mcp_tool_handler(
-    description=f'Deny a certificate signing request (CSR) still awaiting a decision. The API refuses any other CSR with cert_request_in_progress, including one already being processed. The requester will be notified of the decision. Requires manage access to the server that hosts the CA. {_CA_HOST_MANAGE_DESCRIPTION}',
+    description=f'Deny a certificate signing request (CSR) still awaiting a decision. The API refuses any other CSR with cert_request_in_progress, including one already being processed. The requester will be notified of the decision. Requires manage access to the server that hosts the CA. {_CA_HOST_MANAGE_DESCRIPTION} {_CERT_DECISION_CAUTION}',
     annotations=DESTRUCTIVE,
     meta={'anthropic/searchHint': 'certificate CSR signing request deny reject'},
 )
@@ -681,7 +688,7 @@ async def get_revoke_request(
 
 
 @mcp_tool_handler(
-    description=f'Approve a pending certificate revocation request. The certificate will be revoked and added to the CRL (Certificate Revocation List) after approval. Requires manage access to the server that hosts the CA. {_CA_HOST_MANAGE_DESCRIPTION}',
+    description=f'Approve a pending certificate revocation request. The certificate will be revoked and added to the CRL (Certificate Revocation List) after approval. Requires manage access to the server that hosts the CA. {_CA_HOST_MANAGE_DESCRIPTION} {_CERT_APPROVAL_CAUTION}',
     annotations=DESTRUCTIVE,
     meta={'anthropic/searchHint': 'certificate revoke request approve'},
 )
@@ -707,7 +714,7 @@ async def approve_revoke_request(
 
 
 @mcp_tool_handler(
-    description=f'Deny a pending certificate revocation request. The certificate will remain valid. Requires manage access to the server that hosts the CA. {_CA_HOST_MANAGE_DESCRIPTION}',
+    description=f'Deny a pending certificate revocation request. The certificate will remain valid. Requires manage access to the server that hosts the CA. {_CA_HOST_MANAGE_DESCRIPTION} {_CERT_DECISION_CAUTION}',
     annotations=DESTRUCTIVE,
     meta={'anthropic/searchHint': 'certificate revoke request deny reject'},
 )

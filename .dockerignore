@@ -19,5 +19,4 @@ config/token.json
 config/token.json.lock
 .env
 .mcp.json
-.claude-plugin
 plugins

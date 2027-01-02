@@ -46,12 +46,10 @@ python -c "from server import mcp; print('ok')"   # import smoke check
 ```
 
 ## Non-obvious invariants
-Published client guidance, including tool descriptions, examples and plugin references,
-must distinguish a server release requirement from enforcement added by this client.
+Published client guidance, including tool descriptions and examples, must
+distinguish a server release requirement from enforcement added by this client.
 The Alpacon server enforces personal-token Work Session admission; this MCP server
 adds no local authorization check.
-Skill evals are kept locally under `plugins/alpacon/evals/` and are not committed;
-pin a skill's behavior that must hold with an ordinary pytest test instead.
 
 The legacy Auth0 environment variable names still work as fallbacks and will be removed in a later release; see `docs/configuration.md` for the mapping.
 
@@ -171,10 +169,10 @@ Things the code will not tell you at a glance:
 - **Desktop notifications fire only inside `server.run()`'s stdio run.**
   `utils/local_signal.py` runs the OS notifier on the MCP server's own host,
   so streamable-http and the hosted `mcp.alpacon.io` (including through
-  `mcp-remote` or the `alpacon` plugin) never notify. A stdio server in a
-  container or launched over SSH attempts delivery on that host, not on the
-  user's desktop. Never enable `stdio_transport()` outside that run; a
-  remote equivalent belongs in a client-side hook.
+  `mcp-remote`) never notify. A stdio server in a container or launched over
+  SSH attempts delivery on that host, not on the user's desktop. Never enable
+  `stdio_transport()` outside that run; a remote equivalent belongs in a
+  client-side hook.
 - **Pause guidance covers command rows as well as tool envelopes.** A
   pause denial code is historical; `work_session_paused` names the latest
   triggering command and can remain true after Resume.
@@ -227,7 +225,7 @@ Things the code will not tell you at a glance:
   logger's `logs/alpacon-mcp.log`, which `SharedRotatingFileHandler` locks per
   record. Depend on no state another test leaves behind; module-level state is
   per worker, not shared. A test that makes a directory unreadable restores its
-  mode (the `locked_dir` fixture), or pytest cannot remove it.
+  mode, or pytest cannot remove it.
 
 ## Language and writing style
 

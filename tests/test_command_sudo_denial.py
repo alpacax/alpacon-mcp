@@ -1,6 +1,5 @@
 """Tests for sudo denial and held-approval guidance."""
 
-from pathlib import Path
 from unittest.mock import ANY, MagicMock, patch
 
 import pytest
@@ -469,9 +468,6 @@ async def test_successful_sudo_keeps_its_result(
 @pytest.mark.asyncio
 async def test_sudo_retry_warning_reaches_agents():
     warning = 'If an earlier part of the command already ran and is unsafe to repeat, ask the user first.'
-    plugin = Path(__file__).parents[1] / 'plugins/alpacon/skills/using-alpacon'
-    for page in ('SKILL.md', 'references/approvals.md'):
-        assert warning in (plugin / page).read_text(encoding='utf-8')
     descriptions = await tool_descriptions()
     for tool in (
         'check_command_status',

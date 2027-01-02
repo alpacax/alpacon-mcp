@@ -125,7 +125,8 @@ reviews commands and records every action here.
    way around the reviewer.
 
 5. When the work is done, call `work_session_close` to mark it completed and trigger the
-   AI security analysis over the session.
+   AI security analysis over the session. Close only a session you opened: closing is final,
+   so leave a session you reused open for whoever opened it.
 """
 
 

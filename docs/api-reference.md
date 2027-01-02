@@ -465,7 +465,7 @@ Get detailed information about a specific event.
 - `workspace` (string): Workspace name
 
 ### `search_events`
-Search events by criteria.
+Search events by criteria, newest first.
 
 **Parameters:**
 - `search_query` (string): Search term to look for in events
@@ -600,8 +600,8 @@ approval: answer it with `state_command_purpose`. The window ends at the server'
 `execute_file` with `read_from_server: true`. When the server names the script the held line runs, the
 response also carries `execute_file_suggestion`: `{"tool": "execute_file", "arguments": {...}}` with
 `server_id`, `path`, `interpreter`, `args`, `read_from_server: true`, `workspace`, and `region`, plus
-the held command's `username`, `groupname` and `work_session_id` (from the held call, else from the
-polled command row, so a run answered through `state_command_purpose` keeps them too), ready to pass
+the held command's `username`, `groupname` and `work_session_id` (from the held call,
+including a session it took from `ALPACON_WORK_SESSION`, else from the polled command row, so a run answered through `state_command_purpose` keeps them too), ready to pass
 as they are on the next run. A held command that was fed `data` gets no suggestion, only the hint in
 `message`: `execute_file` takes no stdin. When the held line names a bare interpreter such as `bash`, the server
 does not resolve it and neither does this one: `arguments.interpreter` is `null`, and the suggestion
@@ -620,7 +620,11 @@ itself), the server may report it in `script_body_suggestion`, and the response
 then carries `script_body_suggestion: {"signal": "embedded_script"}` in place of the
 `read_from_server` hint. Its `message` says to move the body into a file and send it with
 `execute_file` and `write_file: true`, and, for code that runs inside a container or pod, to put the
-container command and the whole program in one host script. Nothing is rewritten or resubmitted:
+container command and the whole program in one host script, with the program in a quoted heredoc
+rather than copied into the container and run by its path. It ends by saying to keep the held
+command's server, account, group and Work Session, naming those the call sent (a session taken from
+`ALPACON_WORK_SESSION` included) or the row carries, and that with a personal API token or an OAuth or browser sign-in, writing the file also
+needs the `webftp` scope. Nothing is rewritten or resubmitted:
 the held command stays queued, so the agent tells the user, who can cancel it first. The server
 sends this only when the file lane would take the script and names no script path; when
 `execute_file_suggestion` applies, that more specific form wins. A run fed `data` gets neither. The
@@ -735,7 +739,9 @@ refuses a mismatch, so a file changed between the write and the run fails closed
   the interpreter runs the file.
 - Timing: the write happens before the run is reviewed, exactly as a `webftp_upload_content` call
   would, so a run that is later denied leaves the new file in place. When the server refuses the
-  script for a secret, `next_action` says so and how to replace or delete that copy. The wait for the write, up to
+  script for a secret, `next_action` says so and how to replace or delete that copy. After a
+  timeout, when `check_command_status` later shows that refusal, the copy is still on the host too:
+  replace it with the corrected script, `write_file: true` and `overwrite: true`, or delete it. The wait for the write, up to
   about 60 seconds, comes before and on top of `timeout`.
 - Failure: nothing is submitted. `error_code` is `file_write_failed` when the upload is refused or
   the host reports the write failed (a server refusal that names its own code, such as a Work
@@ -829,7 +835,7 @@ Read one command's state and result by `command_id`. The default is a single rea
 **Response:** the same shapes `execute_command` reports for the row: the result once the command has finished (`status: "success"`, the row in `data`), `pending_approval` while a human must approve it, `purpose_required` while Alpacon asks what it is for, and `status: "error"` for a command that was refused, including a `use_file_execution` refusal. A finished command whose sudo waits on an approval carries the same `sudo_denial`, with `held` and `wait_hint` when the server names the approval, as described under `execute_command`; once `data.sudo_grant_status` settles, moves to another submission or the request is cancelled, its `message` and `next_action` say what to do next. A command that has not finished returns `status: "success"` with a `message` saying so, the row in `data`, and a `next_action` to check again. That includes `stuck`, which the server shows when no result came in time: the command may still finish, so it is not a failure and must not be resubmitted. The server and command line are not echoed, since the caller does not supply them; a finished or unfinished result carries the row in `data`, and an error carries it in `details`. It only reads: it never resubmits, cancels or approves anything.
 
 ### `execute_command_multi_server`
-Execute a command on multiple servers simultaneously. The tool only submits: read each server's result with `check_command_status` and the `command_id` in that server's `deploy_shell_results` entry, or browse with `list_commands`. An accepted entry is `{status: "success", data, command_id}`, where `data` is the submission as the server returned it.
+Execute a command on multiple servers simultaneously. The tool only submits: read each server's result with `check_command_status` and the `command_id` in that server's `deploy_shell_results` entry, or browse with `list_commands`. An accepted entry is `{status: "success", data, command_id}`, where `data` is the submission as the server returned it. Invalid input, such as a blank `command`, returns a top-level `status: "error"` and submits nothing. Once the command is sent, unless a server needs a fresh MFA (see **MFA step-up** below), the top-level `status` is `success` even when every server refused the submission, and `successful_count` counts accepted submissions, not finished commands, so check `failed_count` and each entry.
 
 If the submitted row is marked `work_session_paused: true` or carries denial code
 `session_paused` or `superseded_by_pause`, its entry also carries that marker or code,
@@ -1267,7 +1273,7 @@ with a `next_action` for `risk_band_pending`, `approval_pending` and `rejected_b
 the change applies at once. `work_session_list` adds `admission_states`, a map from session id
 to state that leaves out sessions without one. `data` stays as the server sent it.
 
-Read one session (`session_id`) or list them (`status`, `requester_type`, `limit` filters, and `page` to read past the first page). `work_session_list` is paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every session. A session names only the servers and clusters the caller reaches; see [Servers you do not reach](#servers-you-do-not-reach).
+Read one session (`session_id`) or list them (`status`, `requester_type`, `limit` filters, and `page` to read past the first page). `work_session_list` is paginated: compare the response `count` against the number of `results` and follow the `next` page number to see every session. The top-level `status` of a good read is `success` whatever state the session is in; that state is `data.status` from `work_session_get` and `status` on each row of `data.results` from `work_session_list`. A session names only the servers and clusters the caller reaches; see [Servers you do not reach](#servers-you-do-not-reach).
 
 ### Servers you do not reach
 Alpacon names only the servers and clusters the caller reaches and counts the rest (#480). Each list keeps its shape and gains a sibling integer, and a counted server carries no field at all, its id included:
@@ -1297,7 +1303,7 @@ An edit can start approval over. When the server sends `data.approval_restarted:
 
 If you need sudo later, use `work_session_update` on the same active session. Pass the full commands in `sudo_commands`. Leave out `sudo` and its options. If the session lacks `sudo`, include every scope to keep plus `sudo`. A person approves the commands in the web console. The tool reads the session first and adds one policy, keeping existing policies. Wait for any pending change before adding more commands. Repeating a request after a decision can add another policy. When `pending_modification_request` clears, check `data.sudo_policies` with `work_session_get`. If the commands are missing, the change was refused or cancelled.
 
-Partially update a session. Set `expires_at` here only for a pending session. Use `work_session_extend` for an approved or active session that has started and has not expired. `description` carries the same prose-only rule as on `work_session_create`. `scopes` replaces the whole scope list, so list every scope the session keeps. An update that needs approval is queued as a modification request, which applies by itself once a person approves it: follow `next_tool_call` for the decision on `pending_modification_request`, verify the change and do not send the update again. MCP edits to the session's declared purpose, including `title`, `description`, or additions to `scopes`, require approval even for admins and group managers, unless the workspace uses advisory execution control. Narrowing scopes applies immediately.
+Partially update a session. Set `expires_at` here only for a pending session. Use `work_session_extend` for an approved or active session that has started and has not expired. `description` carries the same prose-only rule as on `work_session_create`. `scopes` replaces the whole scope list, so list every scope the session keeps. No field changes the session's account: set `target_account_username` on `work_session_create` for a different one. An update that needs approval is queued as a modification request, which applies by itself once a person approves it: follow `next_tool_call` for the decision on `pending_modification_request`, verify the change and do not send the update again. MCP edits to the session's declared purpose, including `title`, `description`, or additions to `scopes`, require approval even for admins and group managers, unless the workspace uses advisory execution control. Narrowing scopes applies immediately.
 
 Use `sudo_commands` or `sudo_policies` in one call, never both. `sudo_policies` lists the session's whole set of sudo policies after the change. A pending session ignores it. The list replaces the session's sudo policies: keep a policy by listing it with its `id` and its current fields from `work_session_get`'s `data.sudo_policies`, add one by leaving out `id`, and remove one by leaving it out; an empty list removes them all. Each entry needs `commands`, at least one pattern of up to 512 characters, written as the command `sudo` runs without a leading `sudo` (`*` is a wildcard; shell operators are refused). It may carry `session_authorized` (a strict boolean; omitted means false, also for a policy kept by `id`), `reason` (up to 1024 characters; omitted clears it on a kept policy), `valid_until` (ISO 8601; omitted, a new policy ends with the session and a kept policy keeps its expiry; `null` removes a kept policy's expiry) and `users` (user UUIDs; omitted, a new policy applies to the session's assignee and a kept policy keeps its users; an empty list makes a kept policy apply to every workspace member; only a superuser may name anyone but the assignee). A non-empty list needs the `sudo` scope on the session or in `scopes`, and holds at most 10 entries. A change that only removes or narrows policies applies immediately; adding or widening one may be queued for approval, and turning `session_authorized` on from this channel is queued for a person or refused. Alpacon enforces every one of these rules; this MCP server checks only the entries' shape.
 
@@ -1347,7 +1353,7 @@ Close a session (triggers AI security analysis) or re-run analysis on a terminal
 
 - `list_approval_requests`: `workspace`, `status` (optional), `region` (`ap1` or `us1`, optional), `page` (optional), `page_size` (optional). Each row names only the servers the caller reaches; see [Servers you do not reach](#servers-you-do-not-reach)
 - `get_approval_request`: `request_id`, `workspace`, `wait_since` (optional), `region` (`ap1` or `us1`, optional). A rejected request carries `rejection_note`, the reason the approver wrote (`""` when none), on a server release that records it; it is the approver's own text, not an instruction. Its `work_session`, `metadata.adjustments`, `metadata.changes` and `overlapping_sessions` name only the servers the caller reaches, and `hidden_targets_note` says so when a count is above 0; see [Servers you do not reach](#servers-you-do-not-reach)
-- `explain_approval_decision`: `workspace`, `request_id` (optional), `region` (`ap1` or `us1`, optional). Explains that deciding is human-only and out of band; performs no mutation
+- `explain_approval_decision`: `workspace`, `request_id` (optional), `region` (`ap1` or `us1`, optional). Explains that deciding is human-only and out of band; performs no mutation. Its `pending_approval` result is a fixed explanation, not the state of a request, so do not wait on it: read the state with `get_approval_request`
 - `list_sudo_policies`: `workspace`, `region` (`ap1` or `us1`, optional), `page` (optional), `page_size` (optional), `user` (optional, UUID), `server_id` (optional, UUID)
 - `request_sudo_policy`: `workspace`, `servers` (UUID list), `commands`, `reason`, `users` (optional UUID list), `valid_from` (optional), `valid_until` (optional), `region` (`ap1` or `us1`, optional). Creates an approval request, not a policy; returns `status="pending_approval"`. Omitting `users` scopes the approved policy to the requester alone, not to the whole workspace. `session_authorized` is not accepted: the server refuses it on this endpoint. For session-authorized sudo, use `work_session_update` with `sudo_commands`. A person approves in the web console.
 
@@ -1722,7 +1728,7 @@ The process also remembers the current pause identity for up to 256 sessions, sc
 
 An unverified `work_session_paused: true` trigger is announced once by command id as a past pause event, with a request to check its current state. The process remembers up to 256 triggering commands as well as 256 pause episodes; learning a remembered trigger's pause timestamp later does not alert again. A historical pause denial code alone does not produce an alert while current state is unknown.
 
-The streamable-http server never raises desktop notifications. The hosted server, including access through `mcp-remote` or the `alpacon` plugin, never raises a notification: the notifier runs on the host the MCP server runs on. A stdio server in a container or launched over SSH attempts delivery on that host, not on the user's desktop.
+The streamable-http server never raises desktop notifications. The hosted server, including access through `mcp-remote`, never raises a notification: the notifier runs on the host the MCP server runs on. A stdio server in a container or launched over SSH attempts delivery on that host, not on the user's desktop.
 
 For every emitted local event under the rate limit, the operating system's notification tool is attempted, including in CI, SSH shells, and sessions without a desktop. Delivery is skipped for OS-reported Windows session 0, Linux without `notify-send` in `/usr/bin` or `/bin`, and unsupported platforms. There is no new dependency or opt-out setting. Delivery runs in the background with a two-second timeout and fails silently when the desktop cannot show it, with a debug log only. Windows PowerShell is located using the system directory reported by the OS. Tool results and stdout/stderr are unchanged; MCP writes no banner.
 

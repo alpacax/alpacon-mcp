@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = 'docs/api-reference.md'
 EXAMPLES = 'docs/examples.md'
 # Inline calls here name tools or prompts; contributor docs also name helpers.
-USER_DOCS = ('README.md', 'docs/', 'plugins/')
+USER_DOCS = ('README.md', 'docs/')
 NAME = r'[a-z_][a-z_0-9]*'
 CODE_NAME = rf'`({NAME})`'
 HEADING = re.compile(r'^(#{1,6})\s+(.+)')
@@ -35,7 +35,7 @@ CONVENTION_EXCEPTIONS = {
 FENCE = re.compile(r'^\s*(`{3,}|~{3,})\s*(.*)$')
 INLINE_CODE = re.compile(r'`([^`]+)`')
 CALL_START = re.compile(rf'\b({NAME})\s*\(')
-MCP_TOOL_PREFIX = re.compile(r'^mcp__(?:alpacon|plugin_alpacon_alpacon)__')
+MCP_TOOL_PREFIX = re.compile(r'^mcp__alpacon__')
 RPC_CALL = re.compile(r'"method"\s*:\s*"tools/call"')
 
 Signature = dict[str, bool]  # True means required in the published schema.
@@ -548,27 +548,15 @@ def test_inline_call_to_a_helper_in_contributor_docs_is_not_a_tool_example():
     assert findings == []
 
 
-def test_inline_tool_call_in_numbered_plugin_instructions_is_checked():
-    path = 'plugins/example/SKILL.md'
-    markdown = '1. Run `inspect_host(workspace, old_name=True)`.'
-    schema = {'inspect_host': {'workspace': True, 'region': False}}
-
-    findings = call_findings(path, markdown, schema)
-
-    assert findings == [
-        'plugins/example/SKILL.md:1: inspect_host.old_name: example names a parameter outside the schema',
-    ]
-
-
-def test_plugin_client_prefix_is_resolved_to_the_published_tool_name():
-    markdown = 'Call `mcp__plugin_alpacon_alpacon__inspect_host(unknown=True)`.'
+def test_client_prefix_is_resolved_to_the_published_tool_name():
+    markdown = 'Call `mcp__alpacon__inspect_host(unknown=True)`.'
     schema = {'inspect_host': {'workspace': True}}
 
-    findings = call_findings('plugins/example/SKILL.md', markdown, schema)
+    findings = call_findings('docs/guide.md', markdown, schema)
 
     assert findings == [
-        'plugins/example/SKILL.md:1: inspect_host.unknown: example names a parameter outside the schema',
-        'plugins/example/SKILL.md:1: inspect_host.workspace: required parameter missing from example',
+        'docs/guide.md:1: inspect_host.unknown: example names a parameter outside the schema',
+        'docs/guide.md:1: inspect_host.workspace: required parameter missing from example',
     ]
 
 

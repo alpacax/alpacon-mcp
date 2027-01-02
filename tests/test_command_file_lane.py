@@ -238,11 +238,108 @@ class TestHeldCommandSuggestsTheFileLane:
         assert result['status'] == 'pending_approval'
         assert result['script_body_suggestion'] == {'signal': 'embedded_script'}
         assert 'write_file=true' in result['message']
-        assert 'Multi-step work inside a container' in result['message']
+        assert 'the whole program in one host script' in result['message']
+        assert "kubectl exec -i POD -- python - <<'PY'" in result['message']
         # The generic read_from_server hint gives way to the specific one.
         assert 'read_from_server=true' not in result['message']
         assert 'execute_file_suggestion' not in result
         assert 'Do not resubmit the command' in result['message']
+
+    @pytest.mark.asyncio
+    async def test_the_script_body_hint_prefers_the_values_the_call_sent(
+        self, mock_http_client, mock_token_manager
+    ):
+        session_id = '550e8400-e29b-41d4-a716-446655440009'
+        result = await self._held(
+            {
+                'server': _OTHER_SERVER_ID,
+                'username': 'row-user',
+                'groupname': 'row-group',
+                'work_session': '550e8400-e29b-41d4-a716-446655440008',
+                'script_body_suggestion': {'signal': 'embedded_script'},
+            },
+            username='deploy',
+            groupname='ops',
+            work_session_id=session_id,
+        )
+
+        assert (
+            f'(known here: server_id={VALID_SERVER_ID}, username=deploy, '
+            f'groupname=ops, work_session_id={session_id})'
+        ) in result['message']
+
+    @pytest.mark.asyncio
+    async def test_a_held_script_is_sent_back_with_the_default_session_it_ran_in(
+        self, mock_http_client, mock_token_manager, monkeypatch
+    ):
+        session_id = '550e8400-e29b-41d4-a716-446655440009'
+        monkeypatch.setenv('ALPACON_WORK_SESSION', session_id)
+        mock_http_client.post.return_value = {'id': 'cmd-910'}
+        held = {
+            'id': 'cmd-910',
+            'status': 'awaiting_approval',
+            'handled_at': None,
+            'server': VALID_SERVER_ID,
+        }
+        body_row = {**held, 'script_body_suggestion': {'signal': 'embedded_script'}}
+        path_row = {
+            **held,
+            'file_execution_suggestion': {
+                'path': '/opt/deploy.sh',
+                'interpreter': '/bin/bash',
+            },
+        }
+
+        with patch(
+            'tools.command.results._get_command_result',
+            side_effect=[body_row, path_row],
+        ):
+            by_body, by_path = [
+                await execute_command(
+                    server_id=VALID_SERVER_ID,
+                    command='bash /opt/deploy.sh',
+                    workspace='testworkspace',
+                    region='ap1',
+                    timeout=10,
+                )
+                for _ in range(2)
+            ]
+
+        assert [
+            call.kwargs['data']['work_session']
+            for call in mock_http_client.post.call_args_list
+        ] == [session_id, session_id]
+        assert (
+            f'(known here: server_id={VALID_SERVER_ID}, work_session_id={session_id})'
+        ) in by_body['message']
+        arguments = by_path['execute_file_suggestion']['arguments']
+        assert arguments['work_session_id'] == session_id
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('blank_session', ['', '   '])
+    async def test_blank_inputs_leave_the_row_values_in_the_script_body_hint(
+        self, mock_http_client, mock_token_manager, monkeypatch, blank_session
+    ):
+        monkeypatch.delenv('ALPACON_WORK_SESSION', raising=False)
+        session_id = '550e8400-e29b-41d4-a716-446655440008'
+
+        result = await self._held(
+            {
+                'server': VALID_SERVER_ID,
+                'username': 'row-user',
+                'groupname': 'row-group',
+                'work_session': session_id,
+                'script_body_suggestion': {'signal': 'embedded_script'},
+            },
+            username='',
+            groupname='',
+            work_session_id=blank_session,
+        )
+
+        assert (
+            f'(known here: server_id={VALID_SERVER_ID}, username=row-user, '
+            f'groupname=row-group, work_session_id={session_id})'
+        ) in result['message']
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -518,6 +615,35 @@ class TestHeldCommandSuggestsTheFileLane:
         assert result['status'] == 'pending_approval'
         assert result['script_body_suggestion'] == {'signal': 'embedded_script'}
         assert 'write_file=true' in result['message']
+        assert 'known here' not in result['message']
+        assert 'personal API token' in result['message']
+        assert 'the webftp scope' in result['message']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('nested', [False, True])
+    async def test_the_script_body_hint_names_where_the_held_command_runs(
+        self, mock_http_client, mock_token_manager, nested
+    ):
+        session_id = '550e8400-e29b-41d4-a716-446655440009'
+        row = {
+            'id': 'cmd-910',
+            'status': 'awaiting_approval',
+            'handled_at': None,
+            'server': {'id': VALID_SERVER_ID} if nested else VALID_SERVER_ID,
+            'username': 'deploy',
+            'groupname': 'ops',
+            'work_session': {'id': session_id} if nested else session_id,
+            'script_body_suggestion': {'signal': 'embedded_script'},
+        }
+        with patch('tools.command.results._get_command_result', return_value=row):
+            result = await check_command_status(
+                command_id='cmd-910', workspace='testworkspace', region='ap1'
+            )
+
+        assert (
+            f'(known here: server_id={VALID_SERVER_ID}, username=deploy, groupname=ops, '
+            f'work_session_id={session_id})'
+        ) in result['message']
 
 
 _OTHER_SERVER_ID = '550e8400-e29b-41d4-a716-446655440002'
