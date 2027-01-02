@@ -180,17 +180,18 @@ def security_audit(work_session_id: str = '', server_id: str = '') -> str:
 
 Lenses 1, 2 and 4 read cursor-paginated lists—`work_session_timeline`,
 `list_server_logs`, `list_webftp_logs`, `list_activity_logs`. Each call follows the
-server's cursor for a bounded number of requests, so what you get back may be a prefix
-of the record rather than the record. Read `pagination.stopped_because` before you
-conclude anything: only `page_bound` means more remains, and you keep reading with
-`pagination.next_cursor` as `cursor` until it does not. `complete: false` on its own is
-not that signal—a call resumed from a `cursor` reports it with nothing left to read, and
-a failed walk reports it with `next_cursor` as a retry point.
+server's cursor for a bounded number of requests. Read `pagination.stopped_because`
+before you conclude anything. Only `page_bound` means more available records remain.
+In that case, continue with `pagination.next_cursor` as `cursor`. A resumed call can
+reach the end with `complete: false`, and a failed walk gives `next_cursor` as a
+retry point.
 
-Never characterize activity from a prefix. The timeline walk in particular reads
-forward, so a result stopped at the bound holds the start of the session and omits how
-it ended—which is where an audit's answer usually is. Say what you could not read
-instead of answering from what you could.
+The timeline walk reads forward. A result stopped at the bound omits later entries.
+Do not read it as what the session ended up doing. An audit's answer is usually at
+the end.
+When `pagination.history_start` is set, the available timeline begins at that time.
+Say that earlier activity wasn't available. Reading on only reaches later entries.
+Say what you could not read before drawing conclusions from an incomplete result.
 
 Start from the anchor above, then link findings back to the Work Session that contains
 each event—the session is the primary primitive for the audit story.
