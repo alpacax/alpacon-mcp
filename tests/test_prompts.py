@@ -150,9 +150,14 @@ async def test_security_audit_names_every_lens_that_walks_a_cursor():
 @pytest.mark.asyncio
 async def test_security_audit_says_a_bounded_timeline_omits_the_sessions_end():
     text = await _render('security_audit', {'work_session_id': 'sess-9'})
+    prose = ' '.join(text.split())
 
     assert 'reads' in text and 'forward' in text
-    assert 'start of the session' in text
+    assert 'omits later entries' in prose
+    assert "An audit's answer is usually at the end." in prose
+    assert '`pagination.history_start`' in text
+    assert "earlier activity wasn't available" in prose
+    assert 'Only `page_bound` means more available records remain' in prose
 
 
 @pytest.mark.asyncio
